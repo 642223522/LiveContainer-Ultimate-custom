@@ -601,53 +601,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             
             .navigationTitle("容器".loc)
             .toolbar {
-                // Custom v11: store / view-mode / add live at the original
-                // top-right toolbar position (v10 floating rail blocked
-                // list-card launch buttons; device feedback 2026-12-15).
-                ToolbarItem(placement: .topBarTrailing) {
-                    if !shouldRenderBuiltInAnimeTheme {
-                        HStack(spacing: 16) {
-                            Button {
-                                storePresent = true
-                            } label: {
-                                Image(systemName: "storefront")
-                            }
-                            .accessibilityLabel("商店".loc)
-                            Button {
-                                containerViewMode = containerViewMode == "grid" ? "list" : "grid"
-                            } label: {
-                                Image(systemName: containerViewMode == "grid" ? "list.bullet" : "square.grid.2x2")
-                            }
-                            .accessibilityLabel("列表/网格切换".loc)
-                            if sharedModel.multiLCStatus != 2 {
-                                if installprogressVisible {
-                                    ProgressView().progressViewStyle(.circular)
-                                } else {
-                                    Menu {
-                                        Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus") {
-                                            choosingIPA = true
-                                        }
-                                        Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus") {
-                                            Task { await startInstallFromUrl() }
-                                        }
-                                        Button("lc.appList.openLink".loc, systemImage: "link") {
-                                            Task { await onOpenWebViewTapped() }
-                                        }
-                                        // Custom v30: ID-sign install
-                                        // (file only) below the three
-                                        // container install options.
-                                        Button("ID 签名安装", systemImage: "person.badge.key") {
-                                            choosingIDIPA = true
-                                        }
-                                    } label: {
-                                        Label("add", systemImage: "plus")
-                                    }
-                                    .accessibilityLabel("添加".loc)
-                                }
-                            }
-                        }
-                    }
-                }
                 ToolbarItem(placement: .topBarLeading) {
                     if UserDefaults.sideStoreExist() || UserDefaults.stikDebugExist() {
                         HStack(spacing: 12) {
@@ -706,6 +659,66 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
                 
+            }
+            .overlay(alignment: .trailing) {
+                // Custom V6 (user 2026-12-18 22:22): container
+                // store / view-mode / add move from the top
+                // toolbar to a right-edge vertical rail, same
+                // style as the cert-sign section rail.
+                if !shouldRenderBuiltInAnimeTheme {
+                    VStack(spacing: 4) {
+                        Button {
+                            storePresent = true
+                        } label: {
+                            Image(systemName: "storefront")
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("商店".loc)
+                        Button {
+                            containerViewMode = containerViewMode == "grid" ? "list" : "grid"
+                        } label: {
+                            Image(systemName: containerViewMode == "grid" ? "list.bullet" : "square.grid.2x2")
+                                .frame(width: 44, height: 44)
+                        }
+                        .accessibilityLabel("列表/网格切换".loc)
+                        if sharedModel.multiLCStatus != 2 {
+                            if installprogressVisible {
+                                ProgressView().progressViewStyle(.circular)
+                                    .frame(width: 44, height: 44)
+                            } else {
+                                Menu {
+                                    Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus") {
+                                        choosingIPA = true
+                                    }
+                                    Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus") {
+                                        Task { await startInstallFromUrl() }
+                                    }
+                                    Button("lc.appList.openLink".loc, systemImage: "link") {
+                                        Task { await onOpenWebViewTapped() }
+                                    }
+                                    Button("ID 签名安装", systemImage: "person.badge.key") {
+                                        choosingIDIPA = true
+                                    }
+                                } label: {
+                                    Label("add", systemImage: "plus")
+                                        .labelStyle(.iconOnly)
+                                        .frame(width: 44, height: 44)
+                                }
+                                .accessibilityLabel("添加".loc)
+                            }
+                        }
+                    }
+                    .padding(6)
+                    .modifier { content in
+                        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
+                            content.glassEffect(.regular, in: Capsule())
+                        } else {
+                            content.background(Capsule().fill(.ultraThinMaterial))
+                        }
+                    }
+                    .shadow(radius: 6)
+                    .padding(.trailing, 10)
+                }
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
