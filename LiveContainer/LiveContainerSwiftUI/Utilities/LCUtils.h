@@ -60,10 +60,6 @@ typedef NS_ENUM(NSInteger, GeneratedIconStyle){
 
 @interface UIImage(LiveContainer)
 + (instancetype)generateIconForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder;
-// Custom V4: @try/@catch wrapper — private IconServices can throw
-// NSException on incomplete/foreign bundles; cert-sign icon
-// extraction must never crash the tab. Returns nil on exception.
-+ (instancetype)lc_generateIconSafelyForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder NS_SWIFT_NAME(lc_generateIconSafely(forBundleURL:style:hasBorder:));
 @end
 BOOL saveCGImage(CGImageRef image, NSURL *url);
 CGImageRef loadCGImageFromURL(NSURL *url);

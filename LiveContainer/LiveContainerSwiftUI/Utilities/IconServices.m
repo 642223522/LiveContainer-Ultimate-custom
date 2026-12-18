@@ -280,22 +280,6 @@ CGImageRef loadCGImageFromURL(NSURL *url) {
 
 @implementation UIImage(LiveContainer)
 
-// Custom V4: exception-proof entry point for untrusted bundles
-// (cert-sign icon extraction). NSException from private
-// IconServices becomes nil instead of crashing the app.
-+ (instancetype)lc_generateIconSafelyForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder {
-    if (!url) return nil;
-    @try {
-        return [self generateIconForBundleURL:url style:style hasBorder:hasBorder];
-    } @catch (NSException *exception) {
-        NSLog(@"[LCCertSignIcon] generateIcon exception: %@", exception);
-        return nil;
-    } @catch (id exception) {
-        NSLog(@"[LCCertSignIcon] generateIcon unknown exception");
-        return nil;
-    }
-}
-
 + (instancetype)generateIconForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder {
     if (!url) return nil;
     static dispatch_once_t onceToken;
