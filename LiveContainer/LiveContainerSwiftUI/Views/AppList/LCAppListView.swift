@@ -544,6 +544,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 } else {
                     // Custom v10: Gnoix-style container home.
                     ZStack {
+                        // Custom V2: container wallpaper behind
+                        // grid and list alike.
+                        LCContainerWallpaperBackground()
                         VStack(spacing: 10) {
                             containerHeader
                             categoryChipsRow
@@ -1958,7 +1961,7 @@ extension LCAppListView {
                     LCSandboxSettingsView()
                 }
             } label: {
-                Label("沙盒设置".loc, systemImage: "shield.lefthalf.filled")
+                Label("容器设置".loc, systemImage: "shield.lefthalf.filled")
                     .font(.system(size: 14, weight: .semibold))
                     .padding(.horizontal, 12)
                     .padding(.vertical, 9)

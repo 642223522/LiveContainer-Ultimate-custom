@@ -67,6 +67,7 @@ struct ShareExtensionRootView: View {
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                 if showsInstallAction {
                     ShareInstallGridEntry(viewModel: viewModel, extensionContext: extensionContext)
+                    ShareCertSignGridEntry(viewModel: viewModel, extensionContext: extensionContext)
                 }
                 if apps.isEmpty && !showsInstallAction {
                     ShareSuggestedPlaceholderLabel()
@@ -203,6 +204,35 @@ private struct ShareInstallGridEntry: View {
                     .background(Color(.secondarySystemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 52 * 0.2667, style: .continuous))
                 Text("lc.common.install".loc)
+                    .font(.caption)
+                    .multilineTextAlignment(.center)
+                    .lineLimit(2)
+                    .foregroundStyle(.primary)
+                    .frame(width: 64, height: 32, alignment: .top)
+            }
+            .frame(width: 64)
+        }
+        .buttonStyle(.plain)
+    }
+}
+
+// Custom V2: 导入证书签名 entry in the 推荐 row.
+private struct ShareCertSignGridEntry: View {
+    @ObservedObject var viewModel: ShareExtensionViewModel
+    let extensionContext: NSExtensionContext?
+
+    var body: some View {
+        Button {
+            Task { await viewModel.importSharedFileToCertSign(context: extensionContext) }
+        } label: {
+            VStack(spacing: 7) {
+                Image(systemName: "checkmark.seal")
+                    .font(.system(size: 25, weight: .semibold))
+                    .frame(width: 52, height: 52)
+                    .foregroundStyle(.primary)
+                    .background(Color(.secondarySystemBackground))
+                    .clipShape(RoundedRectangle(cornerRadius: 52 * 0.2667, style: .continuous))
+                Text("导入证书签名")
                     .font(.caption)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)

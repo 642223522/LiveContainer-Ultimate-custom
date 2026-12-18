@@ -9,6 +9,8 @@
 
 import SwiftUI
 import UIKit
+import PhotosUI
+import UniformTypeIdentifiers
 
 // MARK: - Categories
 
@@ -152,6 +154,7 @@ struct LCJITIconBadge: View {
 
 struct LCAppGridCell: View {
     @ObservedObject var model: LCAppModel
+    @ObservedObject private var wallpaper = LCWallpaperManager.shared
     @ObservedObject private var runningRegistry = LCRunningGuestRegistry.shared
     // Custom v12: alive in either multitask mode, not just launching.
     private var isRunning: Bool {
@@ -202,6 +205,8 @@ struct LCAppGridCell: View {
                 }
                 Text(model.displayName)
                     .font(.system(size: 12))
+                    .foregroundStyle(wallpaper.hasWallpaper ? Color.white : Color.primary)
+                    .shadow(color: wallpaper.hasWallpaper ? Color.black.opacity(0.6) : Color.clear, radius: 2)
             }
                 .lineLimit(2)
                 .multilineTextAlignment(.center)
@@ -291,6 +296,74 @@ struct LCAppListCard: View {
                 .fill(Color(uiColor: UIColor.secondarySystemBackground))
         )
         .contentShape(Rectangle())
+    }
+}
+
+
+// MARK: - Container wallpaper (Custom V2)
+
+/// 容器页壁纸： image persisted in Documents, downscaled on
+/// import. Shared singleton so settings and the container page
+/// stay in sync live.
+final class LCWallpaperManager: ObservableObject {
+    static let shared = LCWallpaperManager()
+    @Published private(set) var image: UIImage?
+
+    private var fileURL: URL {
+        LCPath.docPath.appendingPathComponent("ContainerWallpaper.jpg")
+    }
+
+    private init() {
+        image = UIImage(contentsOfFile: fileURL.path)
+    }
+
+    var hasWallpaper: Bool { image != nil }
+
+    func setWallpaper(from picked: UIImage) {
+        let maxDimension: CGFloat = 2048
+        let size = picked.size
+        let scale = min(1, maxDimension / max(size.width, size.height))
+        let target = CGSize(width: size.width * scale, height: size.height * scale)
+        let renderer = UIGraphicsImageRenderer(size: target)
+        let resized = renderer.image { _ in
+            picked.draw(in: CGRect(origin: .zero, size: target))
+        }
+        guard let data = resized.jpegData(compressionQuality: 0.85) else { return }
+        try? data.write(to: fileURL, options: .atomic)
+        image = resized
+    }
+
+    func setWallpaper(fromFile url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url),
+              let picked = UIImage(data: data) else { return }
+        setWallpaper(from: picked)
+    }
+
+    func clearWallpaper() {
+        try? FileManager.default.removeItem(at: fileURL)
+        image = nil
+    }
+}
+
+/// Full-bleed wallpaper behind the container grid/list, with a
+/// slight dim so icon labels stay readable.
+struct LCContainerWallpaperBackground: View {
+    @ObservedObject private var manager = LCWallpaperManager.shared
+
+    var body: some View {
+        if let image = manager.image {
+            GeometryReader { geometry in
+                Image(uiImage: image)
+                    .resizable()
+                    .scaledToFill()
+                    .frame(width: geometry.size.width, height: geometry.size.height)
+                    .clipped()
+                    .overlay(Color.black.opacity(0.18))
+            }
+            .ignoresSafeArea()
+        }
     }
 }
 
@@ -421,11 +494,49 @@ struct LCCategoryManageView: View {
     }
 }
 
-// MARK: - Sandbox settings hub （沙盒设置）
+// MARK: - Container settings hub （容器设置， Custom V2 renamed from 沙盒设置）
 
 struct LCSandboxSettingsView: View {
+    @ObservedObject private var wallpaper = LCWallpaperManager.shared
+    @State private var choosingWallpaperPhoto = false
+    @State private var choosingWallpaperFile = false
+
     var body: some View {
         Form {
+            Section {
+                if let image = wallpaper.image {
+                    Image(uiImage: image)
+                        .resizable()
+                        .scaledToFill()
+                        .frame(height: 140)
+                        .frame(maxWidth: .infinity)
+                        .clipped()
+                        .cornerRadius(12)
+                        .listRowInsets(EdgeInsets())
+                }
+                Button {
+                    choosingWallpaperPhoto = true
+                } label: {
+                    Label("选择壁纸".loc, systemImage: "photo.on.rectangle")
+                }
+                Button {
+                    choosingWallpaperFile = true
+                } label: {
+                    Label("从文件选择壁纸".loc, systemImage: "folder")
+                }
+                if wallpaper.hasWallpaper {
+                    Button(role: .destructive) {
+                        wallpaper.clearWallpaper()
+                    } label: {
+                        Label("恢复默认背景".loc, systemImage: "arrow.counterclockwise")
+                    }
+                }
+            } header: {
+                Text("容器壁纸".loc)
+            } footer: {
+                Text("壁纸显示在容器页背景，图标浮在上面，跟手机桌面一样。".loc)
+            }
+
             Section {
                 NavigationLink {
                     LCLazyNavigationDestination {
@@ -451,10 +562,65 @@ struct LCSandboxSettingsView: View {
                     Label("游戏设置".loc, systemImage: "gamecontroller")
                 }
             } header: {
-                Text("沙盒设置".loc)
+                Text("容器设置".loc)
             }
         }
-        .navigationTitle("沙盒设置".loc)
+        .navigationTitle("容器设置".loc)
         .navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $choosingWallpaperPhoto) {
+            LCWallpaperPhotoPicker { picked in
+                wallpaper.setWallpaper(from: picked)
+            }
+        }
+        .betterFileImporter(isPresented: $choosingWallpaperFile, types: [.image], multiple: false, callback: { urls in
+            if let url = urls.first {
+                wallpaper.setWallpaper(fromFile: url)
+            }
+        }, onDismiss: {
+            choosingWallpaperFile = false
+        })
+    }
+}
+
+
+/// PHPicker wrapper (iOS 14+, no PhotosPicker availability
+/// dance against the iOS 15 deployment target).
+struct LCWallpaperPhotoPicker: UIViewControllerRepresentable {
+    let onPick: (UIImage) -> Void
+    @Environment(\.dismiss) private var dismiss
+
+    func makeUIViewController(context: Context) -> PHPickerViewController {
+        var configuration = PHPickerConfiguration()
+        configuration.filter = .images
+        configuration.selectionLimit = 1
+        let picker = PHPickerViewController(configuration: configuration)
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ uiViewController: PHPickerViewController, context: Context) {}
+
+    func makeCoordinator() -> Coordinator {
+        Coordinator(onPick: onPick, dismiss: { dismiss() })
+    }
+
+    final class Coordinator: NSObject, PHPickerViewControllerDelegate {
+        let onPick: (UIImage) -> Void
+        let dismiss: () -> Void
+
+        init(onPick: @escaping (UIImage) -> Void, dismiss: @escaping () -> Void) {
+            self.onPick = onPick
+            self.dismiss = dismiss
+        }
+
+        func picker(_ picker: PHPickerViewController, didFinishPicking results: [PHPickerResult]) {
+            dismiss()
+            guard let provider = results.first?.itemProvider,
+                  provider.canLoadObject(ofClass: UIImage.self) else { return }
+            provider.loadObject(ofClass: UIImage.self) { object, _ in
+                guard let image = object as? UIImage else { return }
+                DispatchQueue.main.async { self.onPick(image) }
+            }
+        }
     }
 }

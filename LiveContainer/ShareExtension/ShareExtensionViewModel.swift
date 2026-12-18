@@ -473,6 +473,39 @@ final class ShareExtensionViewModel: ObservableObject {
         }
     }
 
+    // Custom V2: 导入证书签名 — copy the shared IPA into the
+    // host's CertSignInbox (adopted into 项目 on cert tab appear)
+    // and open the host on the 证书签名 tab.
+    func importSharedFileToCertSign(context: NSExtensionContext?) async {
+        if isLaunching { return }
+        guard case .file(let fileURL) = payload.kind else { return }
+        isLaunching = true
+        defer { isLaunching = false }
+        do {
+            guard let privateDocURL else {
+                throw ShareExtensionError("无法访问容器文件，请先打开一次缝合怪再试。")
+            }
+            let inbox = privateDocURL.appendingPathComponent("CertSignInbox", isDirectory: true)
+            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
+            let accessed = fileURL.startAccessingSecurityScopedResource()
+            defer { if accessed { fileURL.stopAccessingSecurityScopedResource() } }
+            var destination = inbox.appendingPathComponent(fileURL.lastPathComponent)
+            if FileManager.default.fileExists(atPath: destination.path) {
+                let base = fileURL.deletingPathExtension().lastPathComponent
+                let ext = fileURL.pathExtension
+                destination = inbox.appendingPathComponent("\(base)-\(Int(Date().timeIntervalSince1970)).\(ext)")
+            }
+            try FileManager.default.copyItem(at: fileURL, to: destination)
+            guard let url = URL(string: "livecontainer://cert-sign") else {
+                throw ShareExtensionError("Unable to build cert-sign URL.")
+            }
+            LCShareExtensionLauncher.openURL(fromShareExtension: url)
+            (context ?? currentContext)?.completeRequest(returningItems: nil, completionHandler: nil)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+
     private func preparePayloadForLaunch() throws -> String? {
         switch payload.kind {
         case .url(let url):

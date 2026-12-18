@@ -937,62 +937,55 @@ final class LCCertSignModel: ObservableObject {
 
 // MARK: - View
 
-/// Custom v36: container-tab style glass capsule background
-/// (same glassEffect approach as LCWebViewGlassBackground).
-private struct LCCertSignGlassCapsule: ViewModifier {
-    @ViewBuilder
-    func body(content: Content) -> some View {
-        if #available(iOS 26.0, *) {
-            content.glassEffect(.regular.interactive(), in: Capsule())
-        } else {
-            content
-                .background(.regularMaterial, in: Capsule())
-                .overlay(Capsule().stroke(Color.primary.opacity(0.08), lineWidth: 0.5))
-                .shadow(color: Color.black.opacity(0.12), radius: 8, y: 2)
-        }
-    }
-}
-
 struct LCCertSignView: View {
     @StateObject private var model = LCCertSignModel()
+    @EnvironmentObject private var sharedModel: SharedModel
     @State private var choosingIPA = false
 
     var body: some View {
         NavigationView {
-            VStack(spacing: 0) {
-                HStack(spacing: 12) {
-                    Text("证书签名")
-                        .font(.headline)
-                    Spacer(minLength: 0)
-                }
-                .padding(.leading, 20)
-                .padding(.trailing, 16)
-                .padding(.vertical, 8)
-                // Custom v37: toolbar is a VERTICAL glass capsule
-                // on the right edge, like the 模块 page capsule
-                // (user ask). The horizontal top pill didn't
-                // right-align on the narrow outer screen and
-                // 项目/应用 wrapped vertically. Trailing space is
-                // reserved in layout, so it never covers content
-                // in any screen form (inner/outer/split).
-                HStack(alignment: .top, spacing: 0) {
-                    Group {
-                        switch model.section {
-                        case .projects:
-                            projectsList
-                        case .apps:
-                            appsList
-                        case .settings:
-                            LCCertSignSettingsView(model: model)
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    toolbarPill
-                        .padding(.trailing, 10)
-                        .padding(.top, 4)
+            // Custom V2: system toolbar (Liquid Glass grouping on
+            // iOS 26, same as 容器/模块 pages) instead of the
+            // hand-drawn capsule. 项目/应用/设置/+ are native
+            // topBarTrailing items: right side, adaptive to
+            // narrow/wide screens, never covering content.
+            Group {
+                switch model.section {
+                case .projects:
+                    projectsList
+                case .apps:
+                    appsList
+                case .settings:
+                    LCCertSignSettingsView(model: model)
                 }
             }
-            .navigationBarHidden(true)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .navigationTitle("证书签名")
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 16) {
+                        ForEach(LCCertSignModel.Section.allCases, id: \.self) { section in
+                            Button {
+                                model.section = section
+                            } label: {
+                                Label(section.rawValue, systemImage: section.icon)
+                                    .labelStyle(.iconOnly)
+                            }
+                            .foregroundStyle(model.section == section ? Color.accentColor : Color.primary)
+                            .accessibilityLabel(section.rawValue)
+                        }
+                        if model.section == .projects {
+                            Button {
+                                choosingIPA = true
+                            } label: {
+                                Label("导入 IPA", systemImage: "plus")
+                                    .labelStyle(.iconOnly)
+                            }
+                            .accessibilityLabel("导入 IPA")
+                        }
+                    }
+                }
+            }
             .overlay(alignment: .bottom) {
                 if let toast = model.toast {
                     Text(toast)
@@ -1038,51 +1031,16 @@ struct LCCertSignView: View {
                 model.reloadAll()
                 model.section = .projects
             }
+            .onChange(of: sharedModel.deepLink) { link in
+                // Custom V2: livecontainer://cert-sign from the
+                // share extension; inbox IPA becomes a project.
+                guard link?.host?.lowercased() == "cert-sign" else { return }
+                sharedModel.deepLink = nil
+                model.reloadAll()
+                model.section = .projects
+            }
         }
         .navigationViewStyle(StackNavigationViewStyle())
-    }
-
-    /// Vertical toolbar capsule （项目/应用/设置/+), right edge,
-    /// glass like the 模块 page capsule. No + outside 项目.
-    private var toolbarPill: some View {
-        VStack(spacing: 4) {
-            ForEach(LCCertSignModel.Section.allCases, id: \.self) { section in
-                Button {
-                    model.section = section
-                } label: {
-                    VStack(spacing: 2) {
-                        Image(systemName: section.icon)
-                            .font(.system(size: 16))
-                        Text(section.rawValue)
-                            .font(.system(size: 11))
-                            .lineLimit(1)
-                            .fixedSize()
-                    }
-                    .frame(width: 52, height: 52)
-                    .foregroundStyle(model.section == section ? Color.white : Color.primary)
-                    .background(
-                        Capsule().fill(model.section == section
-                                       ? Color.accentColor
-                                       : Color.clear)
-                    )
-                }
-                .buttonStyle(.plain)
-            }
-            if model.section == .projects {
-                Button {
-                    choosingIPA = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 17, weight: .semibold))
-                        .frame(width: 52, height: 52)
-                        .foregroundStyle(Color.primary)
-                }
-                .buttonStyle(.plain)
-                .accessibilityLabel("导入 IPA")
-            }
-        }
-        .padding(5)
-        .modifier(LCCertSignGlassCapsule())
     }
 
     private var projectsList: some View {
@@ -1092,7 +1050,7 @@ struct LCCertSignView: View {
                     VStack(alignment: .leading, spacing: 8) {
                         Text("还没有项目")
                             .foregroundStyle(.secondary)
-                        Text("点右边 + 导入 IPA，或者在商店下载完成后选「移动到p12签名」。导入的项目会保留着，重开软件还在。")
+                        Text("点右上角 + 导入 IPA，或者在商店下载完成后选「移动到p12签名」。导入的项目会保留着，重开软件还在。")
                             .font(.caption)
                             .foregroundStyle(.secondary)
                     }

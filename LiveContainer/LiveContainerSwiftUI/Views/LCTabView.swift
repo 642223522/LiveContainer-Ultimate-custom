@@ -152,6 +152,9 @@ struct LCTabView: View {
                 sharedModel.selectedTab = .apps
             case "certificate":
                 sharedModel.selectedTab = .settings
+            case "cert-sign":
+                // Custom V2: share-extension 导入证书签名 lands here.
+                sharedModel.selectedTab = .certSign
             case "source":
                 // Store is a sheet on the container page now.
                 sharedModel.selectedTab = .apps
