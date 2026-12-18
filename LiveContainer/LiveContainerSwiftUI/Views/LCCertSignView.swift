@@ -1324,12 +1324,13 @@ struct LCCertSignView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle("证书签名")
             .toolbar {
-                // Custom V6 (user correction 2026-12-18 22:22):
-                // + stays alone at the top; 项目/应用/设置 move to
-                // the right screen edge (sectionRail overlay), so
-                // switching sections never shifts a 4-item group
-                // to 3. + is always present; importing from
-                // 应用/设置 jumps back to 项目.
+                // Custom V7 (user 2026-12-18 23:08): each
+                // section is its OWN topBarTrailing item, like
+                // the 模块 page — the system then puts them in
+                // the top-right edge rail under the battery
+                // instead of a floating mid-screen capsule
+                // (V6 overlay). + is always present too, so
+                // the group never shifts 4 -> 3.
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         choosingIPA = true
@@ -1339,10 +1340,15 @@ struct LCCertSignView: View {
                     }
                     .accessibilityLabel("导入 IPA")
                 }
-            }
-            .overlay(alignment: .trailing) {
-                sectionRail
-                    .padding(.trailing, 10)
+                ToolbarItem(placement: .topBarTrailing) {
+                    sectionButton(.projects)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    sectionButton(.apps)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    sectionButton(.settings)
+                }
             }
             .overlay(alignment: .bottom) {
                 if let toast = model.toast {
@@ -1404,38 +1410,17 @@ struct LCCertSignView: View {
         .navigationViewStyle(StackNavigationViewStyle())
     }
 
-    // Custom V6: 项目/应用/设置 vertical rail on the right
-    // screen edge, like the modules page edge capsule.
-    // Icon-only compact capsule; system Liquid Glass on
-    // iOS 26+, material fallback below.
-    private var sectionRail: some View {
-        VStack(spacing: 4) {
-            ForEach(LCCertSignModel.Section.allCases, id: \.self) { section in
-                Button {
-                    model.section = section
-                } label: {
-                    Label(section.rawValue, systemImage: section.icon)
-                        .labelStyle(.iconOnly)
-                        .frame(width: 44, height: 44)
-                        .background(
-                            Circle().fill(model.section == section
-                                ? Color.accentColor.opacity(0.18)
-                                : Color.clear)
-                        )
-                }
-                .foregroundStyle(model.section == section ? Color.accentColor : Color.primary)
-                .accessibilityLabel(section.rawValue)
-            }
+    // Custom V7: one section button per toolbar item (see
+    // toolbar above); selected section accent-highlighted.
+    private func sectionButton(_ section: LCCertSignModel.Section) -> some View {
+        Button {
+            model.section = section
+        } label: {
+            Label(section.rawValue, systemImage: section.icon)
+                .labelStyle(.iconOnly)
         }
-        .padding(6)
-        .modifier { content in
-            if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
-                content.glassEffect(.regular, in: Capsule())
-            } else {
-                content.background(Capsule().fill(.ultraThinMaterial))
-            }
-        }
-        .shadow(radius: 6)
+        .foregroundStyle(model.section == section ? Color.accentColor : Color.primary)
+        .accessibilityLabel(section.rawValue)
     }
 
     private var projectsList: some View {

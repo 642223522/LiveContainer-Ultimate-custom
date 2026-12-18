@@ -184,9 +184,12 @@ final class AltStoreSourcesViewModel: ObservableObject {
     // Custom v36: per-repo 显示开关 — hidden repos stay added
     // (and reorderable) but leave the store home + chips.
     @Published private(set) var hiddenGitHubRepos: Set<String> = []
+    // Custom V7: per-repo 备注 (custom display name).
+    @Published private(set) var githubRepoRemarks: [String: String] = [:]
     private let disabledDefaultsKey = "LCAltStoreDisabledSourceURLs"
     private let githubReposDefaultsKey = "LCGitHubRepoSources"
     private let hiddenGitHubReposDefaultsKey = "LCGitHubHiddenRepoSources"
+    private let githubRepoRemarksDefaultsKey = "LCGitHubRepoRemarks"
 
     func isEnabled(_ item: SourceItem) -> Bool {
         !disabledSourceURLs.contains(item.url.absoluteString)
@@ -226,9 +229,28 @@ final class AltStoreSourcesViewModel: ObservableObject {
         UserDefaults.standard.set(githubRepos, forKey: githubReposDefaultsKey)
     }
 
+    // Custom V7: remark shown as the source name everywhere;
+    // empty remark falls back to owner/repo.
+    func gitHubRepoDisplayName(_ repo: String) -> String {
+        let remark = githubRepoRemarks[repo]?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+        return remark.isEmpty ? repo : remark
+    }
+
+    func setGitHubRepoRemark(_ remark: String, repo: String) {
+        let trimmed = remark.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed.isEmpty {
+            githubRepoRemarks.removeValue(forKey: repo)
+        } else {
+            githubRepoRemarks[repo] = trimmed
+        }
+        UserDefaults.standard.set(githubRepoRemarks, forKey: githubRepoRemarksDefaultsKey)
+    }
+
     func removeGitHubRepo(_ repo: String) {
         githubRepos.removeAll { $0 == repo }
         hiddenGitHubRepos.remove(repo)
+        githubRepoRemarks.removeValue(forKey: repo)
+        UserDefaults.standard.set(githubRepoRemarks, forKey: githubRepoRemarksDefaultsKey)
         githubHome[repo] = nil
         UserDefaults.standard.set(githubRepos, forKey: githubReposDefaultsKey)
         UserDefaults.standard.set(Array(hiddenGitHubRepos), forKey: hiddenGitHubReposDefaultsKey)
@@ -452,6 +474,7 @@ final class AltStoreSourcesViewModel: ObservableObject {
         disabledSourceURLs = Set(defaults.array(forKey: disabledDefaultsKey) as? [String] ?? [])
         githubRepos = defaults.array(forKey: githubReposDefaultsKey) as? [String] ?? []
         hiddenGitHubRepos = Set(defaults.array(forKey: hiddenGitHubReposDefaultsKey) as? [String] ?? [])
+        githubRepoRemarks = defaults.dictionary(forKey: githubRepoRemarksDefaultsKey) as? [String: String] ?? [:]
         let stored = defaults.array(forKey: defaultsKey) as? [String] ?? []
         let urls = stored.compactMap { URL(string: $0) }
         self.sources = urls.map { SourceItem(url: $0, isLoading: false) }
@@ -900,6 +923,7 @@ struct LCSourcesView: View {
                             ForEach(visibleGitHubRepos, id: \.self) { repo in
                                 LCGitHubHomeSectionView(
                                     repo: repo,
+                                    displayName: viewModel.gitHubRepoDisplayName(repo),
                                     item: viewModel.githubHome[repo],
                                     isExpanded: expandedGitHubRepos.contains(repo) || selectedGitHubRepo == repo,
                                     onRefresh: { Task { await viewModel.refreshGitHubRepo(repo) } },
@@ -1053,7 +1077,7 @@ struct LCSourcesView: View {
                 }
                 // Custom v27: one chip per added GitHub repo.
                 ForEach(viewModel.githubRepos.filter { viewModel.isGitHubRepoVisible($0) }, id: \.self) { repo in
-                    LCCategoryChip(title: repo,
+                    LCCategoryChip(title: viewModel.gitHubRepoDisplayName(repo),
                                    selected: selectedGitHubRepo == repo) {
                         selectedSourceURL = nil
                         selectedGitHubRepo = selectedGitHubRepo == repo ? nil : repo
@@ -1183,6 +1207,9 @@ private struct ManageSourcesSheet: View {
     @State private var githubRepoValue = ""
     @State private var githubError: String? = nil
     @State private var githubRepoToOpen: String? = nil
+    // Custom V7: remark editing.
+    @State private var remarkRepo: String? = nil
+    @State private var remarkValue = ""
     @State private var addingRecommendedURL: String? = nil
     // Custom v26: GitHub token setting.
     @State private var githubTokenValue = ""
@@ -1409,12 +1436,13 @@ private struct ManageSourcesSheet: View {
                                     .frame(width: 36, height: 36)
                                     .foregroundStyle(.secondary)
                                 VStack(alignment: .leading, spacing: 4) {
-                                    Text(repo)
+                                    Text(viewModel.gitHubRepoDisplayName(repo))
                                         .bold()
                                         .lineLimit(1)
-                                    Text("GitHub 仓库源".loc)
+                                    Text(viewModel.gitHubRepoDisplayName(repo) == repo ? "GitHub 仓库源".loc : repo)
                                         .font(.caption)
                                         .foregroundStyle(.secondary)
+                                        .lineLimit(1)
                                 }
                                 Spacer()
                                 Button("发行版".loc) {
@@ -1429,6 +1457,15 @@ private struct ManageSourcesSheet: View {
                                 .labelsHidden()
                                 .accessibilityLabel("在商店显示".loc)
                             }
+                            .swipeActions(edge: .leading) {
+                                Button {
+                                    remarkValue = viewModel.githubRepoRemarks[repo] ?? ""
+                                    remarkRepo = repo
+                                } label: {
+                                    Label("备注".loc, systemImage: "pencil")
+                                }
+                                .tint(.orange)
+                            }
                             .swipeActions(edge: .trailing) {
                                 Button(role: .destructive) {
                                     viewModel.removeGitHubRepo(repo)
@@ -1436,12 +1473,20 @@ private struct ManageSourcesSheet: View {
                                     Label("lc.sources.removeSource".loc, systemImage: "trash")
                                 }
                             }
+                            .contextMenu {
+                                Button {
+                                    remarkValue = viewModel.githubRepoRemarks[repo] ?? ""
+                                    remarkRepo = repo
+                                } label: {
+                                    Label("改备注".loc, systemImage: "pencil")
+                                }
+                            }
                         }
                         .onMove { viewModel.moveGitHubRepos(fromOffsets: $0, toOffset: $1) }
                     } header: {
                         Text("GitHub 仓库源".loc)
                     } footer: {
-                        Text("点右上角「编辑」拖动排序；开关关掉的仓库不在商店首页显示。".loc)
+                        Text("点右上角「编辑」拖动排序；左滑或长按改备注；开关关掉的仓库不在商店首页显示。".loc)
                     }
                 }
 
@@ -1491,6 +1536,23 @@ private struct ManageSourcesSheet: View {
                     EditButton()
                 }
             }
+        }
+        .alert("改备注".loc, isPresented: Binding<Bool>(
+            get: { remarkRepo != nil },
+            set: { if !$0 { remarkRepo = nil } }
+        )) {
+            TextField("备注名（清空恢复仓库名）".loc, text: $remarkValue)
+            Button("lc.common.cancel".loc, role: .cancel) {
+                remarkRepo = nil
+            }
+            Button("保存".loc) {
+                if let remarkRepo {
+                    viewModel.setGitHubRepoRemark(remarkValue, repo: remarkRepo)
+                }
+                remarkRepo = nil
+            }
+        } message: {
+            Text(remarkRepo ?? "")
         }
         .confirmationDialog(
             "lc.sources.removeConfirmation.title".loc,
@@ -2338,6 +2400,8 @@ private struct LCTranslationTaskModifier18: ViewModifier {
 // runs here with install/export + temp-cleanup toast.
 private struct LCGitHubHomeSectionView: View {
     let repo: String
+    // Custom V7: remark if set, else owner/repo.
+    var displayName: String = ""
     let item: AltStoreSourcesViewModel.GitHubHomeItem?
     let isExpanded: Bool
     let onRefresh: () -> Void
@@ -2363,9 +2427,17 @@ private struct LCGitHubHomeSectionView: View {
                         Image(systemName: "chevron.left.forwardslash.chevron.right")
                             .frame(width: 36, height: 36)
                             .background(RoundedRectangle(cornerRadius: 8).fill(Color(uiColor: UIColor.secondarySystemBackground)))
-                        Text(repo)
-                            .font(.system(.title2).bold())
-                            .lineLimit(1)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(displayName.isEmpty ? repo : displayName)
+                                .font(.system(.title2).bold())
+                                .lineLimit(1)
+                            if !displayName.isEmpty && displayName != repo {
+                                Text(repo)
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
+                                    .lineLimit(1)
+                            }
+                        }
                     }
                 }
                 .buttonStyle(.plain)

@@ -659,32 +659,34 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
                 
-            }
-            .overlay(alignment: .trailing) {
-                // Custom V6 (user 2026-12-18 22:22): container
-                // store / view-mode / add move from the top
-                // toolbar to a right-edge vertical rail, same
-                // style as the cert-sign section rail.
+                // Custom V7 (user 2026-12-18 23:08): store /
+                // view-mode / add as separate topBarTrailing
+                // items like the 模块 page, so the system puts
+                // them in the top-right edge rail under the
+                // battery (V6 floating overlay covered apps).
                 if !shouldRenderBuiltInAnimeTheme {
-                    VStack(spacing: 4) {
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             storePresent = true
                         } label: {
-                            Image(systemName: "storefront")
-                                .frame(width: 44, height: 44)
+                            Label("商店".loc, systemImage: "storefront")
+                                .labelStyle(.iconOnly)
                         }
                         .accessibilityLabel("商店".loc)
+                    }
+                    ToolbarItem(placement: .topBarTrailing) {
                         Button {
                             containerViewMode = containerViewMode == "grid" ? "list" : "grid"
                         } label: {
-                            Image(systemName: containerViewMode == "grid" ? "list.bullet" : "square.grid.2x2")
-                                .frame(width: 44, height: 44)
+                            Label("列表/网格切换".loc, systemImage: containerViewMode == "grid" ? "list.bullet" : "square.grid.2x2")
+                                .labelStyle(.iconOnly)
                         }
                         .accessibilityLabel("列表/网格切换".loc)
-                        if sharedModel.multiLCStatus != 2 {
+                    }
+                    if sharedModel.multiLCStatus != 2 {
+                        ToolbarItem(placement: .topBarTrailing) {
                             if installprogressVisible {
                                 ProgressView().progressViewStyle(.circular)
-                                    .frame(width: 44, height: 44)
                             } else {
                                 Menu {
                                     Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus") {
@@ -702,22 +704,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 } label: {
                                     Label("add", systemImage: "plus")
                                         .labelStyle(.iconOnly)
-                                        .frame(width: 44, height: 44)
                                 }
                                 .accessibilityLabel("添加".loc)
                             }
                         }
                     }
-                    .padding(6)
-                    .modifier { content in
-                        if #available(iOS 26.0, *), SharedModel.isLiquidGlassEnabled {
-                            content.glassEffect(.regular, in: Capsule())
-                        } else {
-                            content.background(Capsule().fill(.ultraThinMaterial))
-                        }
-                    }
-                    .shadow(radius: 6)
-                    .padding(.trailing, 10)
                 }
             }
         }
