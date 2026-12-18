@@ -135,11 +135,11 @@ index 11b9bfb..c020307 100644
          try await DatabaseManager.shared.start()
          
 diff --git a/SideStore/Core/Auth/AuthManager.swift b/SideStore/Core/Auth/AuthManager.swift
-index 2ba5d1b..f007770 100644
+index 080e4a5..0ef0db0 100644
 --- a/SideStore/Core/Auth/AuthManager.swift
 +++ b/SideStore/Core/Auth/AuthManager.swift
-@@ -587,3 +587,50 @@ public final class LCHeadlessSignIn: NSObject {
-         }
+@@ -1027,3 +1027,50 @@ extension LCHeadlessSignIn {
+         try data.write(to: url, options: .atomic)
      }
  }
 +
