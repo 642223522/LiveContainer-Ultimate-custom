@@ -73,6 +73,10 @@ echo "==> Applying SideStore p12 certificate-signing facade patch (custom v32)"
 git -C "$TARGET_DIR" apply --check "$SCRIPT_DIR/sidestore-6c257acf-certsign.patch"
 git -C "$TARGET_DIR" apply "$SCRIPT_DIR/sidestore-6c257acf-certsign.patch"
 
+echo "==> Applying SideStore session-share patch (custom V8: keychain dedupe + silent re-login on expired token)"
+git -C "$TARGET_DIR" apply --check "$SCRIPT_DIR/sidestore-6c257acf-session-share.patch"
+git -C "$TARGET_DIR" apply "$SCRIPT_DIR/sidestore-6c257acf-session-share.patch"
+
 echo "==> Verifying applied diffs"
 git -C "$TARGET_DIR/Dependencies/SideSign" diff --stat
 git -C "$TARGET_DIR" diff --stat

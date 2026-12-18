@@ -1,0 +1,191 @@
+diff --git a/AltStore/Core/Components/Keychain.swift b/AltStore/Core/Components/Keychain.swift
+index bb4133f..28a977e 100644
+--- a/AltStore/Core/Components/Keychain.swift
++++ b/AltStore/Core/Components/Keychain.swift
+@@ -7,28 +7,98 @@
+ //
+ 
+ import Foundation
++import Security
+ private import KeychainAccess
+ import SideSign
+ 
++// Custom V8: one shared session between host headless login and
++// embedded Side UI. The guest runs in two process shapes (classic
++// in host process / LiveProcess extension) whose default keychain
++// access groups can differ, so the same service+account can exist
++// as duplicate items in different groups. Apple keeps one live
++// Xcode token: a login in one shape invalidates the token copy
++// held by the other, and a plain get may return the stale copy
++// ("session has expired" after logging in on the other side).
++// Fix at the storage layer: reads return the NEWEST item across
++// all entitled groups; writes delete every copy first, then add
++// one. Both shapes then always see the same latest token/adi.pb.
++enum LCKeychainDedupe
++{
++    static var service: String { Bundle.Info.appbundleIdentifier }
++
++    static func newestData(account: String) -> Data?
++    {
++        let query: [String: Any] = [
++            kSecClass as String: kSecClassGenericPassword,
++            kSecAttrService as String: service,
++            kSecAttrAccount as String: account,
++            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
++            kSecReturnData as String: true,
++            kSecReturnAttributes as String: true,
++            kSecMatchLimit as String: kSecMatchLimitAll,
++        ]
++        var result: CFTypeRef?
++        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
++              let items = result as? [[String: Any]], !items.isEmpty
++        else { return nil }
++        let sorted = items.sorted {
++            let a = ($0[kSecAttrModificationDate as String] as? Date) ?? ($0[kSecAttrCreationDate as String] as? Date) ?? .distantPast
++            let b = ($1[kSecAttrModificationDate as String] as? Date) ?? ($1[kSecAttrCreationDate as String] as? Date) ?? .distantPast
++            return a > b
++        }
++        return sorted.first?[kSecValueData as String] as? Data
++    }
++
++    static func setData(_ data: Data?, account: String)
++    {
++        // Delete every copy across groups first (no access-group
++        // in query = all entitled groups), then add a single one.
++        let deleteQuery: [String: Any] = [
++            kSecClass as String: kSecClassGenericPassword,
++            kSecAttrService as String: service,
++            kSecAttrAccount as String: account,
++            kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
++        ]
++        SecItemDelete(deleteQuery as CFDictionary)
++        guard let data else { return }
++        let addQuery: [String: Any] = [
++            kSecClass as String: kSecClassGenericPassword,
++            kSecAttrService as String: service,
++            kSecAttrAccount as String: account,
++            kSecValueData as String: data,
++            kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
++            kSecAttrSynchronizable as String: true,
++        ]
++        let status = SecItemAdd(addQuery as CFDictionary, nil)
++        if status != errSecSuccess
++        {
++            // Fallback: previous KeychainAccess path.
++            Keychain.shared.keychain[data: account] = data
++        }
++    }
++}
++
+ @propertyWrapper
+ public struct KeychainItem<Value>
+ {
+     public let key: String
+-    
++
+     public var wrappedValue: Value? {
+         get {
+             switch Value.self
+             {
+-            case is Data.Type: return try? Keychain.shared.keychain.getData(self.key) as? Value
+-            case is String.Type: return try? Keychain.shared.keychain.getString(self.key) as? Value
++            case is Data.Type: return LCKeychainDedupe.newestData(account: self.key) as? Value
++            case is String.Type:
++                guard let data = LCKeychainDedupe.newestData(account: self.key) else { return nil }
++                return String(data: data, encoding: .utf8) as? Value
+             default: return nil
+             }
+         }
+         set {
+             switch Value.self
+             {
+-            case is Data.Type: Keychain.shared.keychain[data: self.key] = newValue as? Data
+-            case is String.Type: Keychain.shared.keychain[self.key] = newValue as? String
++            case is Data.Type: LCKeychainDedupe.setData(newValue as? Data, account: self.key)
++            case is String.Type: LCKeychainDedupe.setData((newValue as? String)?.data(using: .utf8), account: self.key)
+             default: break
+             }
+         }
+diff --git a/AltStore/Intents/App Intents/RefreshAllAppsIntent.swift b/AltStore/Intents/App Intents/RefreshAllAppsIntent.swift
+index 11b9bfb..c020307 100644
+--- a/AltStore/Intents/App Intents/RefreshAllAppsIntent.swift	
++++ b/AltStore/Intents/App Intents/RefreshAllAppsIntent.swift	
+@@ -188,6 +188,23 @@ struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Predictab
+ private extension RefreshAllAppsIntent
+ {
+     func refreshAllApps() async throws
++    {
++        // Custom V8: stored token rotated/expired (login on the
++        // other shape) -> silent re-login with stored credentials
++        // and retry once, instead of failing the 06:30 refresh.
++        do
++        {
++            try await self.refreshAllAppsOnce()
++        }
++        catch
++        {
++            guard AuthManager.lcIsSessionExpiredError(error) else { throw error }
++            try await AuthManager.shared.lcReloginWithStoredCredentials()
++            try await self.refreshAllAppsOnce()
++        }
++    }
++
++    func refreshAllAppsOnce() async throws
+     {
+         try await DatabaseManager.shared.start()
+         
+diff --git a/SideStore/Core/Auth/AuthManager.swift b/SideStore/Core/Auth/AuthManager.swift
+index 2ba5d1b..f007770 100644
+--- a/SideStore/Core/Auth/AuthManager.swift
++++ b/SideStore/Core/Auth/AuthManager.swift
+@@ -587,3 +587,50 @@ public final class LCHeadlessSignIn: NSObject {
+         }
+     }
+ }
++
++// Custom V8: silent re-login with stored credentials when Apple
++// reports the stored Xcode token expired (e.g. the other login
++// shape rotated it). Reuses the headless handler; a 2FA code
++// prompt cancels (background refresh cannot ask), so this only
++// succeeds when the existing adi.pb identity is still trusted,
++// which is the normal case. Certificate/device provisioning are
++// skipped: this only refreshes the session token in keychain.
++extension AuthManager
++{
++    public func lcReloginWithStoredCredentials() async throws
++    {
++        guard let email = self.currentAppleID, !email.isEmpty,
++              let password = self.password, !password.isEmpty
++        else { throw OperationError.notAuthenticated }
++        let handler = LCHeadlessSignInHandler(
++            email: email,
++            password: password,
++            verificationCodeProvider: { _, reply in reply(nil) },
++            twoFactorMethodProvider: { _, reply in reply(nil) },
++            progressProvider: { _ in }
++        )
++        let dbBackgroundContext = DatabaseManager.shared.persistentContainer.newBackgroundContext()
++        let context = StandaloneOperationContext(
++            steps: .signIn,
++            dbBackgroundContext: dbBackgroundContext
++        )
++        let operation = try SignInOperation(
++            context: context,
++            signInHandler: handler,
++            anisetteServerHandler: handler,
++            skipDeviceRegistration: true,
++            skipCertificateProvisioning: true,
++            skipResign: true,
++            skipHowTos: true
++        )
++        let result = try await operation.execute()
++        self.team = result.team
++        self.session = result.session
++    }
++
++    public static func lcIsSessionExpiredError(_ error: Error) -> Bool
++    {
++        let text = (error as NSError).localizedDescription.lowercased()
++        return text.contains("session has expired") || text.contains("session expired")
++    }
++}
