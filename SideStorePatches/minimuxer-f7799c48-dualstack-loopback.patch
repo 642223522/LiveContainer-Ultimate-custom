@@ -1,0 +1,85 @@
+diff --git a/Sources/Services/DeviceConnectionManager.swift b/Sources/Services/DeviceConnectionManager.swift
+index 1111111..2222222 100644
+--- a/Sources/Services/DeviceConnectionManager.swift
++++ b/Sources/Services/DeviceConnectionManager.swift
+@@ -206,11 +206,18 @@ actor DeviceConnectionManager {
+     static func resolveCandidateTunnels(from interfaces: Set<NetInfo>) -> [TunnelNetInfo] {
+         interfaces
+             .compactMap { $0 as? TunnelNetInfo }
+-            .filter { 
+-                $0.tunnelType == .utun && 
+-                !$0.interfaceAddresses.v4.isEmpty && $0.interfaceAddresses.v6.isEmpty 
++            .filter {
++                $0.tunnelType == .utun &&
++                !$0.interfaceAddresses.v4.isEmpty
+             }
+-            .sorted { $0.name < $1.name }
++            .sorted { lhs, rhs in
++                let lhsV4Only = lhs.interfaceAddresses.v6.isEmpty
++                let rhsV4Only = rhs.interfaceAddresses.v6.isEmpty
++                if lhsV4Only != rhsV4Only {
++                    return lhsV4Only
++                }
++                return lhs.name < rhs.name
++            }
+     }
+ 
+     static func resolveCandidatePeers(from interfaces: Set<NetInfo>) -> [CandidatePeer] {
+@@ -222,19 +229,29 @@ actor DeviceConnectionManager {
+         let candidates = Self.resolveCandidatePeers(from: interfaces)
+         guard !candidates.isEmpty else { return (nil, nil, false) }
+ 
+-        // parallelized tcp service port probing on all candidate ips
+-        let resolved = await withTaskGroup(of: CandidatePeer?.self, returning: CandidatePeer?.self) { group in
+-            for candidate in candidates {
+-                group.addTask { await self.tcpProbe(candidate.ip) ? candidate : nil }
+-            }
+-            for await case let candidate? in group {
+-                group.cancelAll()
+-                return candidate
++        // Probe standard loopback peers (10.7.0.1 / 10.7.*) BEFORE non-10.7 proxy gateway IPs
++        // so proxy TUN fake-accept gateways (e.g. Shadowrocket/Clash 198.18.x.x) never win the TCP race.
++        let preferred = candidates.filter { $0.ip == "10.7.0.1" || $0.ip.hasPrefix("10.7.") }
++        let fallback = candidates.filter { $0.ip != "10.7.0.1" && !$0.ip.hasPrefix("10.7.") }
++
++        func probeBatch(_ batch: [CandidatePeer]) async -> CandidatePeer? {
++            guard !batch.isEmpty else { return nil }
++            return await withTaskGroup(of: CandidatePeer?.self, returning: CandidatePeer?.self) { group in
++                for candidate in batch {
++                    group.addTask { await self.tcpProbe(candidate.ip) ? candidate : nil }
++                }
++                for await case let candidate? in group {
++                    group.cancelAll()
++                    return candidate
++                }
++                return nil
+             }
+-            return nil
+         }
+ 
+-        if let resolved {
++        if let resolved = await probeBatch(preferred) {
++            return (resolved.tunnel, resolved, true)
++        }
++        if let resolved = await probeBatch(fallback) {
+             return (resolved.tunnel, resolved, true)
+         }
+ 
+@@ -247,6 +264,8 @@ actor DeviceConnectionManager {
+                ip != "default",             // reject default    addr (not unicast connectable)
+                ip != "255.255.255.255",     // reject broadcast  addr (not unicast connectable)
+               !ip.hasPrefix("127."),        // reject localhost  addr (not preferred coz ourself)
++              !ip.hasPrefix("198.18."),     // reject proxy Fake-IP benchmark range (Shadowrocket/Stash/Clash)
++              !ip.hasPrefix("198.19."),     // reject proxy Fake-IP benchmark range
+               !ip.hasPrefix("224."),        // reject multicast  addr (not unicast connectable)
+               !ip.hasPrefix("239.") else    // private multicast addr (not unicast connectable)
+         {
+@@ -268,6 +287,8 @@ actor DeviceConnectionManager {
+             candidates.append(candidate)
+         }
+ 
++        // Priority 0: Standard loopback peer IP (LocalDevVPN/Shadowrocket/Stash/Surge/Loon/ClashMi/Karing)
++        addCandidate("10.7.0.1", mask: "255.255.255.255")
+         // Priority 1: Destination Gateway from route table
+         for route in tunnel.destinationRoutes {
+             addCandidate(route.gatewayIPv4, mask: "255.255.255.255")

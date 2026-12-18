@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "Willkommen zur Nutzung SideStore。";
+"SNU-tv-8Au.text" = "Sie haben sich Apple ID 以开始使用。";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "Passwort";
+"2N5-zd-fUj.normalTitle" = "Einloggen";
+"p9U-0q-Kn8.text" = "Warum Sie sich anmelden müssen Apple ID？";
+"on2-62-waY.text" = "Ich bin nicht sicher. Apple ID Die App ist nur für die Installation von Signatur-Zertifikaten für Apple verwendet, und die Konto-Zertifizierung wird nur in der Schlüsselliste des Geräts gespeichert.";
+"nDc-Zs-wnK.title" = "Schließen";
+"XKD-XH-eB0.text" = "Start SideStore";
+"6HP-Xh-sAH.text" = "Sie halten SideStore 在设备后台运行。";
+"esj-pD-D4A.text" = "Wird das Wi-Fi mit dem lokalen Rundgang verbunden";
+"4rk-ge-FSj.text" = "Einige der beiden Gruppen haben sich in der Regel in die LocalDevVPNSie ist immer und überall SideStore。";
+"JeJ-bk-UCA.text" = "Download und Installation von Apps";
+"M7T-9j-uyt.text" = "Sie sind in der SideStore 中浏览并安装应用。";
+"nvb-Aq-sYa.text" = "Automatisierte Erneuerungen";
+"HU5-Hv-E3d.text" = "Sie können die Lokal-Ring- oder LocalDevVPN Die App kann automatisch im Hintergrund erneuert werden!";
+"qZ9-AR-2zK.normalTitle" = "Ich weiß.";
+"bCq-Jq-gf1.title" = "Prinzipien und Richtlinien";
+"xcg-hT-tDe.normalTitle" = "Sofort wieder unterschreiben";
+"qua-VA-asJ.normalTitle" = "Sie werden später wieder unterschrieben.";
+"5nk-NR-jtV.title" = "Wiederveröffentlichung SideStore";
+"qxJ-Go-OPq.title" = "Auswahl eines Entwicklerteams";

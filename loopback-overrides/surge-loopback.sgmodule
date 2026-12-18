@@ -1,0 +1,10 @@
+#!name=LiveContainer / SideStore 本地回环 (10.7.0.1)
+#!desc=仅启用 10.7.0.1 本地回环反射（需 Surge iOS 5.23.0+ 并开启 VIF/增强模式），供 SideStore 刷新与 StikJIT 使用，完全不影响原有节点订阅与翻墙分流规则。
+#!requirement=CORE_VERSION>=6010000 && SYSTEM=='iOS'
+
+[General]
+ipv6-vif = disabled
+tun-included-routes = %INSERT% 10.7.0.1/32
+
+[IP Rewrite]
+10.7.0.1 = reflect

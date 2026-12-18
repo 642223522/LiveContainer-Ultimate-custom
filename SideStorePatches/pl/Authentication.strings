@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "Witamy do użytku SideStore。";
+"SNU-tv-8Au.text" = "Wpis do swojego Apple ID W tym samym czasie, w którym zaczęliśmy używać.";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "Hasło";
+"2N5-zd-fUj.normalTitle" = "Wpis";
+"p9U-0q-Kn8.text" = "Dlaczego trzeba się zalogować? Apple ID？";
+"on2-62-waY.text" = "Twoja. Apple ID W przypadku aplikacji, które są używane wyłącznie do aplikacji Apple, dokumenty konta są bezpiecznie przechowywane tylko w łańcuchu kluczowym.";
+"nDc-Zs-wnK.title" = "Zamknij";
+"XKD-XH-eB0.text" = "Rozpoczęcie SideStore";
+"6HP-Xh-sAH.text" = "Trzymaj się SideStore Wykonane w tle urządzeń.";
+"esj-pD-D4A.text" = "Wi-Fi i lokalne połączenia";
+"4rk-ge-FSj.text" = "Włączamy lokalny okrąg agenta lub LocalDevVPNWykorzystując je w dowolnym miejscu SideStore。";
+"JeJ-bk-UCA.text" = "Załatwienie aplikacji";
+"M7T-9j-uyt.text" = "Wystarczy SideStore Włączenie aplikacji do przeglądania i instalacji.";
+"nvb-Aq-sYa.text" = "Automatyczne aplikacje do odnowienia";
+"HU5-Hv-E3d.text" = "Włączając lokalne okrągły lub LocalDevVPN W przypadku, gdy aplikacja jest automatycznie odnawiana w poparciu!";
+"qZ9-AR-2zK.normalTitle" = "- Wiem.";
+"bCq-Jq-gf1.title" = "Zasady i wskazówki";
+"xcg-hT-tDe.normalTitle" = "Wystarczy natychmiastowa rezygnacja";
+"qua-VA-asJ.normalTitle" = "Wreszcie podpiszono";
+"5nk-NR-jtV.title" = "Znowu podpisane SideStore";
+"qxJ-Go-OPq.title" = "Wybierz grupę rozwojową";

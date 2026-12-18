@@ -1,0 +1,385 @@
+diff --git a/SideStore/Core/Auth/AuthManager.swift b/SideStore/Core/Auth/AuthManager.swift
+index c426783..3df5f16 100644
+--- a/SideStore/Core/Auth/AuthManager.swift
++++ b/SideStore/Core/Auth/AuthManager.swift
+@@ -13,6 +13,8 @@ import CoreData
+ 
+ public final class AuthManager: @unchecked Sendable {
+     public static let shared = AuthManager()
++    // Custom v26: retain headless facade class against dead-strip.
++    static let lcHeadlessSignInAnchor: AnyClass = LCHeadlessSignIn.self
+     
+     private var portalProxy: DeveloperPortalProxyWithAuth {
+         DeveloperPortalProxy.shared as! DeveloperPortalProxyWithAuth
+@@ -217,3 +219,371 @@ fileprivate extension DatabaseManager {
+         }
+     }
+ }
++
++// Custom v21/v26: LC headless sign-in facade, appended to
++// AuthManager.swift (existing compiled file). v25 put it in its
++// own file and the class was not resolvable at runtime on
++// device (dead-stripped / not retained); keep it here.
++// core without presenting guest UI. Same account/keychain/cert pool
++// as the embedded SideStore UI; no parallel identity is created.
++// Revocation always keeps existing certificates, resign is never
++// performed, and provisioning/device errors skip instead of
++// blocking login, so an existing certificate is preserved.
++
++final class LCHeadlessSignInHandler: SignInHandler, AnisetteServerHandler, @unchecked Sendable {
++    private let email: String
++    private let password: String
++    private let verificationCodeProvider: (String, @escaping (String?) -> Void) -> Void
++    private let twoFactorMethodProvider: (String, @escaping (String?) -> Void) -> Void
++    private let progressProvider: (String) -> Void
++    private var credentialsUsed = false
++    private(set) var lastError: Error?
++
++    init(email: String,
++         password: String,
++         verificationCodeProvider: @escaping (String, @escaping (String?) -> Void) -> Void,
++         twoFactorMethodProvider: @escaping (String, @escaping (String?) -> Void) -> Void,
++         progressProvider: @escaping (String) -> Void) {
++        self.email = email
++        self.password = password
++        self.verificationCodeProvider = verificationCodeProvider
++        self.twoFactorMethodProvider = twoFactorMethodProvider
++        self.progressProvider = progressProvider
++    }
++
++    func credentials() async throws -> (String, String) {
++        progressProvider(credentialsUsed ? "客人：登录核心再次索取凭据（上一轮失败）" : "客人：登录核心索取凭据，开始验证密码 / Anisette")
++        // SignInOperation loops back here after a failed attempt.
++        // Surface the real failure instead of retrying silently.
++        if credentialsUsed {
++            throw lastError ?? CancellationError()
++        }
++        credentialsUsed = true
++        return (email, password)
++    }
++
++    func verificationCode(for request: TwoFactorRequest) async throws -> TwoFactorResponse {
++        switch request {
++        case .selectDeliveryMethod(let preferredMode, let phoneNumbers):
++            // Custom v23: Gnoix-style non-blocking selection. The
++            // blocking chooser bridged over XPC never presented on
++            // device for fresh login (v21/v22 hang). Auto-select the
++            // preferred mode; Apple pushes the code, host only
++            // prompts for entry. SMS/voice remain reachable via the
++            // embedded Side UI fallback.
++            progressProvider("客人：需要二次验证，自动选择接收方式（\(preferredMode)）")
++            if preferredMode == .sms, let first = phoneNumbers.first {
++                return .requestSMS(phoneID: first.id)
++            }
++            if preferredMode == .voice, let first = phoneNumbers.first {
++                return .requestVoice(phoneID: first.id)
++            }
++            return .requestTrustedDevice
++        case .trustedDevice:
++            progressProvider("客人：验证码已发送到受信任设备，等待宿主输码")
++            return await prompt(promptText(request: request, fallback: "请输入发送到你 Apple 设备的 6 位验证码"))
++        case .sms(let phoneNumbers, let activeID, _):
++            progressProvider("客人：短信验证码已发送，等待宿主输码")
++            let number = phoneNumbers.first(where: { $0.id == activeID })?.number ?? ""
++            let fallback = number.isEmpty
++                ? "请输入短信发送的 6 位验证码"
++                : "请输入短信发送到 \(number) 的 6 位验证码"
++            return await prompt(promptText(request: request, fallback: fallback))
++        case .voice(let phoneNumbers, let activeID, _):
++            progressProvider("客人：电话验证码已播报，等待宿主输码")
++            let number = phoneNumbers.first(where: { $0.id == activeID })?.number ?? ""
++            let fallback = number.isEmpty
++                ? "请输入电话播报的 6 位验证码"
++                : "请输入电话 \(number) 播报的 6 位验证码"
++            return await prompt(promptText(request: request, fallback: fallback))
++        }
++    }
++
++    private func promptText(request: TwoFactorRequest, fallback: String) -> String {
++        if let error = request.error, !error.isEmpty {
++            return "\(error)\n\(fallback)"
++        }
++        return fallback
++    }
++
++    private func prompt(_ text: String) async -> TwoFactorResponse {
++        // Custom v22: never wait forever for a code that may never
++        // be presented; cancel after 120s so login fails honestly.
++        let code: String? = await withCheckedContinuation { continuation in
++            var resumed = false
++            let resume: (String?) -> Void = { code in
++                if !resumed { resumed = true; continuation.resume(returning: code) }
++            }
++            DispatchQueue.main.asyncAfter(deadline: .now() + 120) { resume(nil) }
++            verificationCodeProvider(text) { code in
++                resume(code)
++            }
++        }
++        guard let code, !code.isEmpty else {
++            return .cancel
++        }
++        return .verificationCode(code)
++    }
++
++    func accountRepair(url: URL, message: String) async -> AccountRepairDecision {
++        // Never silently skip account repair/terms headlessly.
++        progressProvider("客人：账号需要修复/同意条款，无头登录取消，请用内嵌 SideStore 登录")
++        return .cancel
++    }
++
++    func handleSignInResult(_ result: Result<(ALTAccount, ALTAppleAPISession), Error>) async {
++        switch result {
++        case .success:
++            progressProvider("客人：Apple ID 验证通过，处理团队/证书")
++        case .failure(let error):
++            progressProvider("客人：Apple ID 验证失败：\(error.localizedDescription)")
++            lastError = error
++        }
++    }
++
++    func resolveTeam(_ teams: [ALTTeam]) async throws -> ALTTeam {
++        progressProvider("客人：选择开发团队（优先免费团队）")
++        if let freeTeam = teams.first(where: { $0.type == .free }) {
++            return freeTeam
++        }
++        guard let team = teams.first else {
++            throw DeveloperPortalError.noTeams
++        }
++        return team
++    }
++
++    func resolveProvisioningError(_ error: Error) async -> ProvisioningErrorDecision {
++        // Keep the existing certificate; login itself still succeeds.
++        lastError = error
++        return .skip
++    }
++
++    func resolveDeviceRegistrationErrors(_ error: Error) async -> ProvisioningErrorDecision {
++        lastError = error
++        return .skip
++    }
++
++    func resolveRevocation(certificates: [ALTX509Certificate], teamType: ALTTeamType) async throws -> RevokeDecision {
++        return .keepExisting
++    }
++
++    func resolveResign(mismatchReason: CodeSignValidationReason, context: StandaloneOperationContext) async throws -> Bool {
++        return false
++    }
++
++    func resolvePostAuth() async {}
++    func showCertificateSkipAcknowledgment() async {}
++    func showDeviceRegistrationSkipAcknowledgment() async {}
++    func complete() async {}
++
++    func warnOutdatedAnisetteServer() async throws -> Bool {
++        progressProvider("客人：Anisette 节点版本提示，继续使用所选节点")
++        // The host user picked the node explicitly in the signing page.
++        return true
++    }
++}
++
++@objc(LCHeadlessSignIn)
++public final class LCHeadlessSignIn: NSObject {
++    // Custom v27: pin the ObjC selector explicitly. Device v26:
++    // class resolved but respondsToSelector failed — Swift's
++    // inferred selector did not match XPCClient's lookup.
++    @objc(signInWithEmail:password:verificationCode:twoFactorMethod:progress:completion:)
++    public static func signIn(email: String,
++                                    password: String,
++                                    verificationCode: @escaping (String, @escaping (String?) -> Void) -> Void,
++                                    twoFactorMethod: @escaping (String, @escaping (String?) -> Void) -> Void,
++                                    progress: @escaping (String) -> Void,
++                                    completion: @escaping (String?) -> Void) {
++        // Custom v25: report entry asynchronously so a wedged
++        // XPC progress send cannot block the entry itself.
++        DispatchQueue.global(qos: .userInitiated).async {
++            progress("客人：无头登录入口已进入")
++        }
++        let handler = LCHeadlessSignInHandler(
++            email: email,
++            password: password,
++            verificationCodeProvider: { prompt, reply in
++                verificationCode(prompt, reply)
++            },
++            twoFactorMethodProvider: { optionsJSON, reply in
++                twoFactorMethod(optionsJSON, reply)
++            },
++            progressProvider: { stage in
++                progress(stage)
++            }
++        )
++        // Custom v24: detached so no executor/actor context from
++        // the XPC caller thread can wedge the operation, with a
++        // progress marker per sub-step for hang localization.
++        Task.detached(priority: .userInitiated) {
++            do {
++                progress("客人：准备数据库上下文")
++                let dbBackgroundContext = DatabaseManager.shared.persistentContainer.newBackgroundContext()
++                let context = StandaloneOperationContext(
++                    steps: .signIn,
++                    dbBackgroundContext: dbBackgroundContext
++                )
++                progress("客人：创建登录操作")
++                let operation = try SignInOperation(
++                    context: context,
++                    signInHandler: handler,
++                    anisetteServerHandler: handler,
++                    skipDeviceRegistration: false,
++                    skipCertificateProvisioning: false,
++                    skipResign: true,
++                    skipHowTos: true
++                )
++                progress("客人：登录操作已启动（Anisette / SRP 验证）")
++                let result = try await operation.execute()
++                progress("客人：登录操作完成")
++                _ = result
++                completion(nil)
++            } catch {
++                let message = handler.lastError?.localizedDescription ?? error.localizedDescription
++                completion(message)
++            }
++        }
++    }
++
++    // Custom v30: read-only signed-apps snapshot for the host
++    // signing page （已激活 / 剩余 App ID / 查看 App ID), mirroring
++    // My Apps. Local CoreData only; App ID sync stays with the
++    // guest UI / refresh pipeline.
++    @objc(signedAppsWithCompletion:)
++    public static func signedApps(completion: @escaping (String?) -> Void) {
++        DispatchQueue.main.async {
++            let context = DatabaseManager.shared.viewContext
++            let apps = InstalledApp.all(in: context)
++            let team = Team.first(satisfying: NSPredicate(format: "%K == YES", #keyPath(Team.isActiveTeam)), in: context)
++                ?? Team.all(in: context).first
++            var appIDs: [[String: Any]] = []
++            var remaining = -1
++            if let team {
++                appIDs = team.appIDs.map { appID in
++                    var entry: [String: Any] = [
++                        "name": appID.name,
++                        "bundleIdentifier": appID.bundleIdentifier,
++                    ]
++                    if let expiration = appID.expirationDate {
++                        entry["expiration"] = expiration.timeIntervalSince1970
++                    }
++                    return entry
++                }.sorted { ($0["bundleIdentifier"] as? String ?? "") < ($1["bundleIdentifier"] as? String ?? "") }
++                if team.type == .free {
++                    remaining = Team.maximumFreeAppIDs - team.appIDs.count
++                }
++            }
++            let payload: [String: Any] = [
++                "apps": apps.map { app in
++                    [
++                        "name": app.name,
++                        "bundleIdentifier": app.bundleIdentifier,
++                        "version": app.version,
++                        "expiration": app.expirationDate.timeIntervalSince1970,
++                        "isActive": app.isActive,
++                    ] as [String: Any]
++                }.sorted { ($0["expiration"] as? Double ?? 0) < ($1["expiration"] as? Double ?? 0) },
++                "remainingAppIDs": remaining,
++                "appIDs": appIDs,
++                // Custom v31: guest's own defaults readback; host
++                // plist writes get overwritten by the guest's
++                // cfprefsd cache, so this is the truth for display.
++                "menuAnisetteURL": UserDefaults.standard.string(forKey: "menuAnisetteURL") ?? "",
++            ]
++            if let data = try? JSONSerialization.data(withJSONObject: payload),
++               let json = String(data: data, encoding: .utf8) {
++                completion(json)
++            } else {
++                completion(nil)
++            }
++        }
++    }
++
++    // Custom v31: set Anisette node through the guest's own
++    // UserDefaults so cfprefsd stays consistent (host writing the
++    // guest plist directly was overwritten on guest flush and the
++    // selection reverted to SideStore (New) on re-entry).
++    @objc(setAnisetteURL:completion:)
++    public static func setAnisetteURL(_ url: String,
++                                      completion: @escaping (String?) -> Void) {
++        DispatchQueue.main.async {
++            UserDefaults.standard.set(url, forKey: "menuAnisetteURL")
++            UserDefaults.standard.synchronize()
++            completion(UserDefaults.standard.string(forKey: "menuAnisetteURL"))
++        }
++    }
++
++    // Custom v30: ID-sign install from the host container menu.
++    // The host copies the picked IPA into guest Documents/
++    // LCInstallInbox and passes only the file name; install runs
++    // the exact AppManager pipeline the guest UI uses, same
++    // account/cert pool. No presenter headlessly: decisions that
++    // need UI fail honestly instead of hanging.
++    @objc(installIPAWithFileName:extensionChoice:progress:completion:)
++    public static func installIPA(fileName: String,
++                                  extensionChoice: String,
++                                  progress: @escaping (Double) -> Void,
++                                  completion: @escaping (String?) -> Void) {
++        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
++        guard let documents else {
++            completion("找不到内嵌 SideStore 文档目录")
++            return
++        }
++        let fileURL = documents
++            .appendingPathComponent("LCInstallInbox", isDirectory: true)
++            .appendingPathComponent((fileName as NSString).lastPathComponent)
++        guard FileManager.default.fileExists(atPath: fileURL.path) else {
++            completion("安装文件不存在：\(fileName)")
++            return
++        }
++        // Custom v31: headless guest may touch CertificateManager
++        // before keychain is readable, caching a nil active cert
++        // ("Active certificate is missing" on every install).
++        // Reload explicitly with retries + warm the auth session
++        // like refresh/login do, then install.
++        Task { @MainActor in
++            var loaded = CertificateManager.shared.activeCertificate != nil
++            for _ in 0..<4 where !loaded {
++                loaded = ((try? CertificateManager.shared.loadActiveCertificate()) ?? nil) != nil
++                if !loaded { try? await Task.sleep(nanoseconds: 1_000_000_000) }
++            }
++            if CertificateManager.shared.activeCertificate == nil {
++                _ = try? CertificateManager.shared.loadActiveCertificate()
++            }
++            guard CertificateManager.shared.activeCertificate != nil else {
++                completion("活动证书未加载：请先打开内嵌 SideStore 确认已登录，或在签名页重新登录后再装")
++                return
++            }
++            // Custom v33: host asked keep/remove extensions
++            // (headless presenter is nil, so the pipeline would
++            // silently remove excess extensions). Preset the
++            // fixed decision for this install, restore after.
++            let previousChoice = UserDefaults.standard.customizeAppExtensions
++            if let choice = AppExtensionCustomization(rawValue: extensionChoice),
++               choice != .promptUser {
++                UserDefaults.standard.customizeAppExtensions = choice
++            }
++            let group = AppManager.shared.install(.url(fileURL), presentingViewController: nil) { result in
++                UserDefaults.standard.customizeAppExtensions = previousChoice
++                switch result {
++                case .success(let installedApp):
++                    completion(nil)
++                    _ = installedApp
++                case .failure(let error):
++                    completion(error.localizedDescription)
++                }
++            }
++            let observation = group.progress.observe(\.fractionCompleted, options: [.new]) { observed, _ in
++                progress(observed.fractionCompleted)
++            }
++            // Keep the observation alive until the group finishes.
++            DispatchQueue.global(qos: .utility).async {
++                while !group.progress.isFinished && !group.progress.isCancelled {
++                    Thread.sleep(forTimeInterval: 1)
++                }
++                observation.invalidate()
++            }
++        }
++    }
++}

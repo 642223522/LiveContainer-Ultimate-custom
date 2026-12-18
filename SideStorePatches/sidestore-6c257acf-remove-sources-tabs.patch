@@ -1,0 +1,222 @@
+diff --git a/AltStore/LaunchViewController.swift b/AltStore/LaunchViewController.swift
+index 2a34628..d52a4ce 100644
+--- a/AltStore/LaunchViewController.swift
++++ b/AltStore/LaunchViewController.swift
+@@ -166,8 +166,7 @@ final class LaunchViewController: UIViewController {
+         #if !os(tvOS)
+             if !UserDefaults.standard.hasCompletedOnboarding {
+                 await AppManager.shared.reconcileInstalledApps()
+-                AppManager.shared.updateAllSources { _ in }
+-                updateKnownSources()
++                // ultimate custom: sources removed - no source update on launch.
+                 didFinishLaunching = true
+                 return
+             }
+@@ -177,19 +176,8 @@ final class LaunchViewController: UIViewController {
+         
+         splashViewModel.updateStatus(NSLocalizedString("Loading apps…", comment: ""))
+         await AppManager.shared.reconcileInstalledApps()
+-        splashViewModel.updateStatus(NSLocalizedString("Updating sources…", comment: ""))
+-        AppManager.shared.updateAllSources { result in
+-            guard case .failure(let error) = result else { return }
+-            debugLog("Failed to update sources on launch. \(error.localizedDescription)")
+-            
+-            let errorDesc = ErrorProcessing(.fullError).getDescription(error: error as NSError)
+-            debugLog("Failed to update sources on launch. \(errorDesc)")
+-            
+-            let toastView = ToastView(text: NSLocalizedString("Some sources were unable to load", comment: ""), detailText: nil)
+-            toastView.addTarget(self.destinationViewController, action: #selector(TabBarController.presentSources), for: .touchUpInside)
+-            toastView.show(in: self.destinationViewController!.selectedViewController ?? self.destinationViewController!)
+-        }
+-        updateKnownSources()
++        // ultimate custom: sources removed - skip the launch-time source update
++        // (and its "Some sources were unable to load" toast) entirely.
+         splashViewModel.updateStatus(NSLocalizedString("Almost there…", comment: ""))
+ 
+         let elapsed = abs(startTime.timeIntervalSinceNow)
+@@ -236,29 +224,7 @@ final class LaunchViewController: UIViewController {
+         }
+     }
+ 
+-    func updateKnownSources() {
+-        AppManager.shared.updateKnownSources { result in
+-            switch result {
+-            case .failure(let error): debugLog("[SideStore] Failed to update known sources: \(error)")
+-            case .success((_, let blockedSources)):
+-                DatabaseManager.shared.persistentContainer.performBackgroundTask { context in
+-                    let blockedSourceIDs = Set(blockedSources.lazy.map { $0.identifier })
+-                    let blockedSourceURLs = Set(blockedSources.lazy.compactMap { $0.sourceURL })
+-                    let predicate = NSPredicate(format: "%K IN %@ OR %K IN %@", #keyPath(Source.identifier), blockedSourceIDs, #keyPath(Source.sourceURL), blockedSourceURLs)
+-                    let sourceErrors = Source.all(satisfying: predicate, in: context).map { source in
+-                        let blocked = blockedSources.first { $0.identifier == source.identifier }
+-                        return SourceError.blocked(source, bundleIDs: blocked?.bundleIDs, existingSource: source)
+-                    }
+-                    guard !sourceErrors.isEmpty else { return }
+-                    Task {
+-                        for error in sourceErrors {
+-                            let title = String(format: NSLocalizedString("“%@” Blocked", comment: ""), error.$source.name)
+-                            let message = [error.localizedDescription, error.recoverySuggestion].compactMap { $0 }.joined(separator: "\n\n")
+-                            await self.presentAlert(title: title, message: message)
+-                        }
+-                    }
+-                }
+-            }
+-        }
+-    }
++    // ultimate custom: the launch-time known/blocked-sources check was removed
++    // together with the rest of the sources feature.
++
+ }
+diff --git a/AltStore/My Apps/MyAppsViewController.swift b/AltStore/My Apps/MyAppsViewController.swift
+index 19863a5..b84586f 100644
+--- a/AltStore/My Apps/MyAppsViewController.swift	
++++ b/AltStore/My Apps/MyAppsViewController.swift	
+@@ -1845,81 +1845,13 @@ private extension MyAppsViewController
+         guard !self.isCheckingForUpdates else { return }
+         self.isCheckingForUpdates = true
+         
+-        Task.detached {
+-            do
+-            {
+-                // async-let so the for-loop below runs first, ensuring we catch didFetchSourceNotification.
+-                async let result = try await AppManager.shared.fetchSources()
+-                                
+-                // .map { $0.name } to avoid "non-sendable type 'Notification?' cannot cross actor boundary" warning.
+-                for await _ in NotificationCenter.default.notifications(named: AppManager.didFetchSourceNotification).map({ $0.name })
+-                {
+-                    // Wait until _after_ didFetchSourceNotification
+-                    // to prevent incorrect update() animations.
+-                    break
+-                }
+-                
+-                do
+-                {
+-                    do
+-                    {
+-                        let (_, context) = try await result
+-                        
+-                        try await context.performAsync {
+-                            try context.save()
+-                        }
+-                    }
+-                    catch let error as AppManager.FetchSourcesError
+-                    {
+-                        debugLog("\(error)")
+-                        try await error.managedObjectContext?.performAsync {
+-                            try error.managedObjectContext?.save()
+-                        }
+-                        
+-                        throw error
+-                    }
+-                }
+-                catch let mergeError as MergeError
+-                {
+-                    guard let sourceID = mergeError.sourceID else { throw mergeError }
+-                    
+-                    let sanitizedError = (mergeError as NSError).sanitizedForSerialization()
+-                    await DatabaseManager.shared.persistentContainer.performBackgroundTask { context in
+-                        do
+-                        {
+-                            guard let source = Source.first(satisfying: NSPredicate(format: "%K == %@", #keyPath(Source.identifier), sourceID), in: context) else { return }
+-                            
+-                            source.error = sanitizedError
+-                            try context.save()
+-                        }
+-                        catch
+-                        {
+-                            debugLog("[SideStore] Failed to assign error \(sanitizedError.localizedErrorCode) to source \(sourceID). \(error)")
+-                        }
+-                    }
+-                    
+-                    throw mergeError
+-                }
+-            }
+-            catch let error as NSError
+-            {
+-                debugLog("\(error)")
+-                await MainActor.run {
+-                    let toastView = ToastView(error: error.withLocalizedTitle(NSLocalizedString("Unable to Check for Updates", comment: "")))
+-                    toastView.addTarget(nil, action: #selector(TabBarController.presentSources), for: .touchUpInside)
+-                    toastView.show(in: self)
+-                }
+-            }
+-            
+-            await MainActor.run {
+-                self.isCheckingForUpdates = false
+-                
+-                // Call update() _after_ setting isCheckingForUpdates to false so it will actually update collection view,
+-                // but _before_ calling sender.endRefreshing() to avoid weird animation.
+-                self.update()
+-                
+-                completion?()
+-            }
++        // ultimate custom: sources removed, so there is nothing to check.
++        // Just refresh the list UI (previously this fetched all sources and
++        // surfaced their errors as a toast).
++        Task { @MainActor in
++            self.isCheckingForUpdates = false
++            self.update()
++            completion?()
+         }
+     }
+     
+diff --git a/AltStore/TabBarController.swift b/AltStore/TabBarController.swift
+index b345c07..633d9ca 100644
+--- a/AltStore/TabBarController.swift
++++ b/AltStore/TabBarController.swift
+@@ -48,6 +48,12 @@ final class TabBarController: UITabBarController
+         
+         let sourcesNavigationController = self.viewControllers![Tab.sources.rawValue] as! UINavigationController
+         self.sourcesViewController = sourcesNavigationController.viewControllers.first as? SourcesViewController
++
++        let newsViewController = self.viewControllers![Tab.news.rawValue]
++
++        // ultimate custom: remove News, Sources and Browse tabs; keep only My Apps and Settings
++        // (tab indices after removal: myApps 0, settings 1)
++        self.viewControllers = self.viewControllers?.filter { $0 !== sourcesNavigationController && $0 !== newsViewController && $0 !== browseNavigationController }
+     }
+     
+     override func viewDidAppear(_ animated: Bool)
+@@ -65,7 +71,8 @@ final class TabBarController: UITabBarController
+         
+         if UserDefaults.standard.bool(forKey: "LCUltimatePendingRefreshAll")
+         {
+-            self.selectedIndex = Tab.myApps.rawValue
++            // ultimate custom: myApps index is 0 after News/Sources/Browse removal (was 3)
++            self.selectedIndex = Tab.myApps.rawValue - 3
+         }
+     }
+     
+@@ -98,7 +105,8 @@ extension TabBarController
+             self.sourcesViewController?.deepLinkSourceURL = sourceURL
+         }
+         
+-        self.selectedIndex = Tab.sources.rawValue
++        // ultimate custom: Sources tab removed; ignore add-source deep links
++        return
+     }
+ }
+ 
+@@ -106,16 +114,19 @@ private extension TabBarController
+ {
+     @objc func importApp(_ notification: Notification)
+     {
+-        self.selectedIndex = Tab.myApps.rawValue
++        // ultimate custom: myApps index is 0 after News/Sources/Browse removal (was 3)
++        self.selectedIndex = Tab.myApps.rawValue - 3
+     }
+     
+     @objc func handleRefreshAllDeepLink(_ notification: Notification)
+     {
+-        self.selectedIndex = Tab.myApps.rawValue
++        // ultimate custom: myApps index is 0 after News/Sources/Browse removal (was 3)
++        self.selectedIndex = Tab.myApps.rawValue - 3
+     }
+ 
+     @objc func openErrorLog(_ notification: Notification)
+     {
+-        self.selectedIndex = Tab.settings.rawValue
++        // ultimate custom: settings index is 1 after News/Sources/Browse removal (was 4)
++        self.selectedIndex = Tab.settings.rawValue - 3
+     }
+ }

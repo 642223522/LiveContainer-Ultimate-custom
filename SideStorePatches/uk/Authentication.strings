@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "Вітаємо SideStore。";
+"SNU-tv-8Au.text" = "Запишіть свій Apple ID Уперше, я був у \"Більгійському\"";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "Код";
+"2N5-zd-fUj.normalTitle" = "Завісніть";
+"p9U-0q-Kn8.text" = "Чому потрібно зареєструватися Apple ID？";
+"on2-62-waY.text" = "Я хочу, щоб ви Apple ID Використовується лише для того, щоб подати заявку на підписання на Apple для встановлення додатків, а кваліфікати рахунку зберігаються тільки в ключівому шнурі машини.";
+"nDc-Zs-wnK.title" = "Заключення";
+"XKD-XH-eB0.text" = "Початок SideStore";
+"6HP-Xh-sAH.text" = "Затримуйте SideStore 在设备后台运行。";
+"esj-pD-D4A.text" = "Виконання Wi-Fi з місцевим кругом";
+"4rk-ge-FSj.text" = "Ви можете відкрити місцевий орієнтир або LocalDevVPNВикористовуйте в будь-якому місці SideStore。";
+"JeJ-bk-UCA.text" = "Завантаження та установка додатків";
+"M7T-9j-uyt.text" = "Це не так. SideStore Використовуйте і встановлюйте додатки.";
+"nvb-Aq-sYa.text" = "Автоматичні додатки до відновлення";
+"HU5-Hv-E3d.text" = "Ви можете отримати інформацію з LocalDevVPN 时，应用可在后台自动续签！";
+"qZ9-AR-2zK.normalTitle" = "Я знаю.";
+"bCq-Jq-gf1.title" = "Принципи і керівництво";
+"xcg-hT-tDe.normalTitle" = "Невідкладна переподпитання";
+"qua-VA-asJ.normalTitle" = "Позже перезапишуємо";
+"5nk-NR-jtV.title" = "Перезапис SideStore";
+"qxJ-Go-OPq.title" = "Вибирайте команду розробки";

@@ -1,0 +1,25 @@
+/* SideStore 0.7.0 (044bd72a) Authentication.strings Simplified Chinese (zh-Hans) */
+
+"EI2-V3-zQZ.text" = "欢迎使用 SideStore。";
+"SNU-tv-8Au.text" = "登录你的 Apple ID 以开始使用。";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "密码";
+"2N5-zd-fUj.normalTitle" = "登录";
+"p9U-0q-Kn8.text" = "为什么需要登录 Apple ID？";
+"on2-62-waY.text" = "你的 Apple ID 仅用于向苹果申请签名证书以安装应用，账号凭据只会安全保存在本机钥匙串中。";
+"nDc-Zs-wnK.title" = "关闭";
+"XKD-XH-eB0.text" = "启动 SideStore";
+"6HP-Xh-sAH.text" = "保持 SideStore 在设备后台运行。";
+"esj-pD-D4A.text" = "连接 Wi-Fi 与本地回环";
+"4rk-ge-FSj.text" = "开启代理本地回环或 LocalDevVPN，随时随地使用 SideStore。";
+"JeJ-bk-UCA.text" = "下载与安装应用";
+"M7T-9j-uyt.text" = "直接在 SideStore 中浏览并安装应用。";
+"nvb-Aq-sYa.text" = "自动续签应用";
+"HU5-Hv-E3d.text" = "在连接本地回环或 LocalDevVPN 时，应用可在后台自动续签！";
+"qZ9-AR-2zK.normalTitle" = "知道了";
+"bCq-Jq-gf1.title" = "使用原理与指南";
+"xcg-hT-tDe.normalTitle" = "立即重签";
+"qua-VA-asJ.normalTitle" = "稍后重签";
+"5nk-NR-jtV.title" = "重签 SideStore";
+"qxJ-Go-OPq.title" = "选择开发团队";

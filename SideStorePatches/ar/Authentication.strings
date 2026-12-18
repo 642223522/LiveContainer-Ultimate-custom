@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "مرحباً بكم في استخدامها SideStore。";
+"SNU-tv-8Au.text" = "تسجيل الدخول Apple ID منذ البدء";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "رمز";
+"2N5-zd-fUj.normalTitle" = "الإدخال";
+"p9U-0q-Kn8.text" = "لماذا تحتاج إلى تسجيل الدخول Apple ID？";
+"on2-62-waY.text" = "أنت Apple ID يستخدم فقط لتقديم طلبات التوقيع إلى أبل لتثبيت التطبيقات، ويتم حفظ وثائق الحساب آمنة فقط في سلسلة مفتاحات جهاز التطبيق.";
+"nDc-Zs-wnK.title" = "إغلاق";
+"XKD-XH-eB0.text" = "البدء SideStore";
+"6HP-Xh-sAH.text" = "الحفاظ SideStore في الخلفية من الجهاز.";
+"esj-pD-D4A.text" = "التواصل مع Wi-Fi المحلي";
+"4rk-ge-FSj.text" = "إطلاق دورة محلية وكالة أو LocalDevVPNفي أي وقت، في أي مكان SideStore。";
+"JeJ-bk-UCA.text" = "تنزيل وتثبيت التطبيقات";
+"M7T-9j-uyt.text" = "في الواقع SideStore التصفح وتثبيت التطبيقات";
+"nvb-Aq-sYa.text" = "تطبيقات تجديد الذاتية";
+"HU5-Hv-E3d.text" = "في محيط المحيط أو LocalDevVPN ويمكن التطبيقات التجديد تلقائيًا في الخلفية!";
+"qZ9-AR-2zK.normalTitle" = "-أعلم";
+"bCq-Jq-gf1.title" = "استخدام المبادئ والإرشادات";
+"xcg-hT-tDe.normalTitle" = "إعادة التوقيع على الفور";
+"qua-VA-asJ.normalTitle" = "إعادة التوقيع لاحقاً";
+"5nk-NR-jtV.title" = "إعادة التوقيع SideStore";
+"qxJ-Go-OPq.title" = "اختيار فريق التطوير";

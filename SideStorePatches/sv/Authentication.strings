@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "Välkommen att använda SideStore。";
+"SNU-tv-8Au.text" = "Logga in din Apple ID Det är en bra idé.";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "En kod";
+"2N5-zd-fUj.normalTitle" = "Logga in";
+"p9U-0q-Kn8.text" = "Varför behöver du logga in Apple ID？";
+"on2-62-waY.text" = "- Du är en Apple ID Användning av undertecknande intyg till Apple är endast för att installera applikationer, och kontocertifikatet lagras endast i en nyckelsträng på den här maskinen.";
+"nDc-Zs-wnK.title" = "Stäng";
+"XKD-XH-eB0.text" = "Inledningen SideStore";
+"6HP-Xh-sAH.text" = "Håll fast SideStore Det är en bra idé att göra det.";
+"esj-pD-D4A.text" = "Om du vill ha en mobil, så kan du använda den här typen av nätverk.";
+"4rk-ge-FSj.text" = "Om du vill ha en lokal ring eller LocalDevVPNAnvändning när som helst och var som helst SideStore。";
+"JeJ-bk-UCA.text" = "Ladda ner och installera appar";
+"M7T-9j-uyt.text" = "Det är en SideStore 中浏览并安装应用。";
+"nvb-Aq-sYa.text" = "Automatiska förnyelseapplikationer";
+"HU5-Hv-E3d.text" = "Om du vill ha en lokal ring eller LocalDevVPN Appen kan automatiskt förnyas i bakgrunden!";
+"qZ9-AR-2zK.normalTitle" = "Jag vet.";
+"bCq-Jq-gf1.title" = "Användning av principer och riktlinjer";
+"xcg-hT-tDe.normalTitle" = "Omedelbart omsignade";
+"qua-VA-asJ.normalTitle" = "Omskrivning senare";
+"5nk-NR-jtV.title" = "Återskrivning SideStore";
+"qxJ-Go-OPq.title" = "Utvalda utvecklingsgrupper";

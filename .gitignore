@@ -1,0 +1,13 @@
+.DS_Store
+*.ipa
+*.xcarchive
+*.xcarchive.tar
+build/
+dist/
+DerivedData/
+SideStore-patched/
+LiveContainer/Dependencies/
+*.p12
+*.mobiledevicepairing
+*pairingFile*
+*.mobileprovision

@@ -1,0 +1,179 @@
+diff --git a/SideStore/Views/Settings/Advanced/UserCustomizations/UserCustomizationsView.swift b/SideStore/Views/Settings/Advanced/UserCustomizations/UserCustomizationsView.swift
+--- a/SideStore/Views/Settings/Advanced/UserCustomizations/UserCustomizationsView.swift
++++ b/SideStore/Views/Settings/Advanced/UserCustomizations/UserCustomizationsView.swift
+@@ -534,12 +534,12 @@
+     private func toggleRow(title: String, subtitle: String? = nil, isOn: Binding<Bool>) -> some View {
+         HStack {
+             VStack(alignment: .leading, spacing: 2) {
+-                Text(title)
++                Text(NSLocalizedString(title, comment: ""))
+                     .font(.system(size: 17, weight: .bold))
+                     .foregroundColor(.white)
+                     .fixedSize(horizontal: false, vertical: true)
+                 if let subtitle = subtitle {
+-                    Text(subtitle)
++                    Text(NSLocalizedString(subtitle, comment: ""))
+                         .font(.system(size: 12, weight: .regular))
+                         .foregroundColor(Color.white.opacity(0.6))
+                         .fixedSize(horizontal: false, vertical: true)
+@@ -566,12 +566,12 @@
+         SwiftUI.Button(action: onTap) {
+             VStack(alignment: .leading, spacing: 6) {
+                 VStack(alignment: .leading, spacing: 2) {
+-                    Text(title)
++                    Text(NSLocalizedString(title, comment: ""))
+                         .font(.system(size: 17, weight: .bold))
+                         .foregroundColor(.white)
+                         .fixedSize(horizontal: false, vertical: true)
+                     if let subtitle = subtitle {
+-                        Text(subtitle)
++                        Text(NSLocalizedString(subtitle, comment: ""))
+                             .font(.system(size: 12, weight: .regular))
+                             .foregroundColor(Color.white.opacity(0.6))
+                             .fixedSize(horizontal: false, vertical: true)
+diff --git a/SideStore/Views/Settings/Diagnostics/DeveloperOptionsView.swift b/SideStore/Views/Settings/Diagnostics/DeveloperOptionsView.swift
+--- a/SideStore/Views/Settings/Diagnostics/DeveloperOptionsView.swift
++++ b/SideStore/Views/Settings/Diagnostics/DeveloperOptionsView.swift
+@@ -788,7 +788,7 @@
+     
+     private func toggleRow(title: String, isOn: Binding<Bool>) -> some View {
+         HStack {
+-            Text(title)
++            Text(NSLocalizedString(title, comment: ""))
+                 .font(.system(size: 17, weight: .bold))
+                 .foregroundColor(.white)
+                 .fixedSize(horizontal: false, vertical: true)
+diff --git a/SideStore/Views/Settings/Diagnostics/ExperimentalFeaturesView.swift b/SideStore/Views/Settings/Diagnostics/ExperimentalFeaturesView.swift
+--- a/SideStore/Views/Settings/Diagnostics/ExperimentalFeaturesView.swift
++++ b/SideStore/Views/Settings/Diagnostics/ExperimentalFeaturesView.swift
+@@ -96,7 +96,7 @@
+ 
+     private func toggleRow(title: String, isOn: Binding<Bool>) -> some View {
+         HStack {
+-            Text(title)
++            Text(NSLocalizedString(title, comment: ""))
+                 .font(.system(size: 17, weight: .bold))
+                 .foregroundColor(.white)
+                 .fixedSize(horizontal: false, vertical: true)
+diff --git a/SideStore/Views/Settings/Advanced/PairingFile/PairingFileManagementView.swift b/SideStore/Views/Settings/Advanced/PairingFile/PairingFileManagementView.swift
+--- a/SideStore/Views/Settings/Advanced/PairingFile/PairingFileManagementView.swift
++++ b/SideStore/Views/Settings/Advanced/PairingFile/PairingFileManagementView.swift
+@@ -391,7 +391,7 @@
+             viewModel.toggleReveal(for: fieldKey)
+         } label: {
+             HStack {
+-                Text(label)
++                Text(NSLocalizedString(label, comment: ""))
+                     .font(.system(size: 14))
+                     .foregroundColor(Color.white.opacity(0.6))
+                 Spacer()
+@@ -407,11 +407,11 @@
+ 
+     private func infoRow(label: String, value: String, isMonospaced: Bool = false) -> some View {
+         HStack {
+-            Text(label)
++            Text(NSLocalizedString(label, comment: ""))
+                 .font(.system(size: 14))
+                 .foregroundColor(Color.white.opacity(0.6))
+             Spacer()
+-            Text(value)
++            Text(NSLocalizedString(value, comment: ""))
+                 .font(.system(size: 13, weight: .medium, design: isMonospaced ? .monospaced : .default))
+                 .foregroundColor(Color.white.opacity(0.85))
+                 .lineLimit(1)
+diff --git a/SideStore/Views/Settings/Advanced/PairingFile/PairingFileDetailView.swift b/SideStore/Views/Settings/Advanced/PairingFile/PairingFileDetailView.swift
+--- a/SideStore/Views/Settings/Advanced/PairingFile/PairingFileDetailView.swift
++++ b/SideStore/Views/Settings/Advanced/PairingFile/PairingFileDetailView.swift
+@@ -208,7 +208,7 @@
+ 
+     private func metadataRow(label: String, value: String, valueColor: Color = .white) -> some View {
+         HStack {
+-            Text(label)
++            Text(NSLocalizedString(label, comment: ""))
+                 .font(.system(size: 15))
+                 .foregroundColor(Color.white.opacity(0.7))
+             Spacer()
+diff --git a/SideStore/Views/Settings/Advanced/Certificates/CertificateDetailView.swift b/SideStore/Views/Settings/Advanced/Certificates/CertificateDetailView.swift
+--- a/SideStore/Views/Settings/Advanced/Certificates/CertificateDetailView.swift
++++ b/SideStore/Views/Settings/Advanced/Certificates/CertificateDetailView.swift
+@@ -337,7 +337,7 @@
+     
+     private func detailRow(title: String, value: String) -> some View {
+         HStack {
+-            Text(title)
++            Text(NSLocalizedString(title, comment: ""))
+                 .font(.subheadline)
+                 .foregroundColor(.primary)
+             Spacer()
+@@ -353,7 +353,7 @@
+     
+     private func detailRowWithCopy(title: String, value: String, isCopied: Binding<Bool>) -> some View {
+         HStack {
+-            Text(title)
++            Text(NSLocalizedString(title, comment: ""))
+                 .font(.subheadline)
+                 .foregroundColor(.primary)
+             Spacer()
+diff --git a/SideStore/Views/Settings/Advanced/Anisette/AnisetteDataView.swift b/SideStore/Views/Settings/Advanced/Anisette/AnisetteDataView.swift
+--- a/SideStore/Views/Settings/Advanced/Anisette/AnisetteDataView.swift
++++ b/SideStore/Views/Settings/Advanced/Anisette/AnisetteDataView.swift
+@@ -717,7 +717,7 @@
+     }
+     
+     private func sectionHeader(_ title: String) -> some View {
+-        Text(title)
++        Text(NSLocalizedString(title, comment: ""))
+             .font(.system(size: 13, weight: .semibold))
+             .foregroundColor(Color.white.opacity(0.6))
+             .padding(.horizontal, 16)
+diff --git a/SideStore/Views/Settings/Advanced/UserCustomizations/SideSign/SideSignConfigurationView.swift b/SideStore/Views/Settings/Advanced/UserCustomizations/SideSign/SideSignConfigurationView.swift
+--- a/SideStore/Views/Settings/Advanced/UserCustomizations/SideSign/SideSignConfigurationView.swift
++++ b/SideStore/Views/Settings/Advanced/UserCustomizations/SideSign/SideSignConfigurationView.swift
+@@ -493,7 +493,7 @@
+     }
+ 
+     private func sectionHeader(_ title: String) -> some View {
+-        Text(title)
++        Text(NSLocalizedString(title, comment: ""))
+             .font(.system(size: 13, weight: .semibold))
+             .foregroundColor(Color.white.opacity(0.6))
+             .padding(.horizontal, 16)
+diff --git a/SideStore/Views/Components/InfoPlistCustomizationCoreView.swift b/SideStore/Views/Components/InfoPlistCustomizationCoreView.swift
+--- a/SideStore/Views/Components/InfoPlistCustomizationCoreView.swift
++++ b/SideStore/Views/Components/InfoPlistCustomizationCoreView.swift
+@@ -949,7 +949,7 @@
+         HStack(spacing: 5) {
+             Image(systemName: icon)
+                 .font(.system(size: 11, weight: .semibold))
+-            Text(title)
++            Text(NSLocalizedString(title, comment: ""))
+                 .font(.caption)
+                 .fontWeight(.semibold)
+         }
+diff --git a/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckView.swift b/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckView.swift
+--- a/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckView.swift
++++ b/SideStore/Views/Settings/TechyThings/HealthCheck/HealthCheckView.swift
+@@ -181,9 +181,9 @@
+     var body: some View {
+         HStack {
+             VStack(alignment: .leading, spacing: 4) {
+-                Text(title)
++                Text(NSLocalizedString(title, comment: ""))
+                     .font(.body)
+-                Text(subtitle)
++                Text(NSLocalizedString(subtitle, comment: ""))
+                     .font(.caption)
+                     .foregroundColor(.secondary)
+             }
+@@ -217,9 +217,9 @@
+     
+     var body: some View {
+         HStack {
+-            Text(label)
++            Text(NSLocalizedString(label, comment: ""))
+             Spacer()
+-            Text(value ?? "N/A")
++            Text(value.map { NSLocalizedString($0, comment: "") } ?? "N/A")
+                 .foregroundColor(.secondary)
+         }
+     }

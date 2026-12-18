@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "Bienvenido a usar SideStore。";
+"SNU-tv-8Au.text" = "Ingrese a su Apple ID El uso de la tecnología en la actualidad.";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "El código";
+"2N5-zd-fUj.normalTitle" = "Ingrese";
+"p9U-0q-Kn8.text" = "¿Por qué se necesita un registro? Apple ID？";
+"on2-62-waY.text" = "¿Qué es eso? Apple ID Los certificados de firma son sólo para la instalación de aplicaciones y los credenciales de cuenta se guardan en la cadena de llaves de la máquina.";
+"nDc-Zs-wnK.title" = "Cierra";
+"XKD-XH-eB0.text" = "El inicio SideStore";
+"6HP-Xh-sAH.text" = "Mantenerse SideStore El equipo funciona en el fondo.";
+"esj-pD-D4A.text" = "Conectar Wi-Fi con el circuito local";
+"4rk-ge-FSj.text" = "开启代理本地回环或 LocalDevVPNSe utiliza en cualquier momento y en cualquier lugar SideStore。";
+"JeJ-bk-UCA.text" = "Descargar y instalar aplicaciones";
+"M7T-9j-uyt.text" = "¿Qué es eso? SideStore Explorar y instalar aplicaciones en el sitio.";
+"nvb-Aq-sYa.text" = "Aplicaciones de renovación automática";
+"HU5-Hv-E3d.text" = "Los circuitos de conexión locales o LocalDevVPN ¡Las aplicaciones se renuevan automáticamente en el fondo!";
+"qZ9-AR-2zK.normalTitle" = "¿Qué es eso?";
+"bCq-Jq-gf1.title" = "Principios y guías de uso";
+"xcg-hT-tDe.normalTitle" = "Refirmar inmediatamente";
+"qua-VA-asJ.normalTitle" = "Refirmar más tarde";
+"5nk-NR-jtV.title" = "Refirmar SideStore";
+"qxJ-Go-OPq.title" = "Seleccionar el equipo de desarrollo";

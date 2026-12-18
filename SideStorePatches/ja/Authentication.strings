@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "歓迎する SideStore。";
+"SNU-tv-8Au.text" = "登録する Apple ID ⁇ 田市で";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "暗号";
+"2N5-zd-fUj.normalTitle" = "登録";
+"p9U-0q-Kn8.text" = "登録の必要性 Apple ID？";
+"on2-62-waY.text" = "ありがとうございました Apple ID 署名証明書をアップルに申請する際にのみ,アプリケーションをインストールするために使用され,アカウント証明書は本機の鍵盤にのみ安全に保存されます.";
+"nDc-Zs-wnK.title" = "閉じる";
+"XKD-XH-eB0.text" = "スタート SideStore";
+"6HP-Xh-sAH.text" = "保持する SideStore コンピュータのバックグラウンドで動作する";
+"esj-pD-D4A.text" = "ローカル回路とWi-Fi接続";
+"4rk-ge-FSj.text" = "代理ローカル回路を開くか LocalDevVPNどこにでも使える SideStore。";
+"JeJ-bk-UCA.text" = "ダウンロード・インストール";
+"M7T-9j-uyt.text" = "直接 SideStore ブラウザをインストールする";
+"nvb-Aq-sYa.text" = "自転更新アプリ";
+"HU5-Hv-E3d.text" = "接続するローカル回路または LocalDevVPN 更新は後台で自動でできます!";
+"qZ9-AR-2zK.normalTitle" = "知っている";
+"bCq-Jq-gf1.title" = "原則とガイドライン";
+"xcg-hT-tDe.normalTitle" = "すぐ再署名";
+"qua-VA-asJ.normalTitle" = "署名が再開される";
+"5nk-NR-jtV.title" = "署名 SideStore";
+"qxJ-Go-OPq.title" = "開発チームを選択";

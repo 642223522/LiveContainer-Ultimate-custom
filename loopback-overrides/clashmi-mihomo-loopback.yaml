@@ -1,0 +1,6 @@
+# LiveContainer Ultimate - ClashMi / Mihomo 10.7.0.1 本地回环最小覆写
+# 仅追加 loopback-address，不覆盖原有 TUN / 节点订阅 / 分流规则
+# 导入后务必在 ClashMi「我的配置 -> 当前订阅 -> 编辑配置」中勾选启用本覆写，并断开重连 VPN
+tun:
+  loopback-address:
+    - 10.7.0.1

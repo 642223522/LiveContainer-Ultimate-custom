@@ -1,0 +1,10 @@
+name: 'LiveContainer / SideStore 本地回环 (10.7.0.1)'
+desc: '为 Stash 追加 TUN 10.7.0.1 本地回环与直连放行规则，供内置 SideStore 刷新与内置 StikDebug/StikJIT 使用（导入启用后需断开重连 Stash）。'
+
+ipv6: false
+tun:
+  enable: true
+  loopback-address:
+    - 10.7.0.1
+rules:
+  - IP-CIDR,10.7.0.1/32,DIRECT,no-resolve

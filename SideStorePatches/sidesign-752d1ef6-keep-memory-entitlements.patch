@@ -1,0 +1,53 @@
+diff --git a/Sources/CodeSigning/CodeSignerAPI.swift b/Sources/CodeSigning/CodeSignerAPI.swift
+index c43fd90..1575fa1 100644
+--- a/Sources/CodeSigning/CodeSignerAPI.swift
++++ b/Sources/CodeSigning/CodeSignerAPI.swift
+@@ -60,6 +60,18 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
+         self.keyStore = keyStore
+     }
+ 
++    /// Capabilities authorized for the App ID in the provisioning profile (e.g. via SideStore portal
++    /// registration or GetMoreRam) that the app's own ad-hoc signature may not have declared.
++    /// Keeping them whenever the provisioning profile actually grants them prevents first install,
++    /// resign, auto-refresh, self-refresh, and app updates from silently stripping memory capabilities.
++    /// Unauthorized capabilities are never added because this only filters keys already present in
++    /// `matchedProfile.entitlements`.
++    static let profileOnlyEntitlements: Set<String> = [
++        "com.apple.developer.kernel.increased-memory-limit",
++        "com.apple.developer.kernel.increased-debugging-memory-limit",
++        "com.apple.developer.kernel.extended-virtual-addressing",
++    ]
++
+     public func signApp(at appURL: URL, provisioningProfiles profiles: [ProvisioningProfile], progress: Progress? = nil) async throws
+     {
+         debugLog("[SideSign] AppBundleSigner.signApp called")
+@@ -116,9 +128,12 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
+                     }
+                 } else if key != "application-identifier"               &&
+                           key != "com.apple.developer.team-identifier"  &&
+-                          key != "get-task-allow" 
++                          key != "get-task-allow"                       &&
++                          !Self.profileOnlyEntitlements.contains(key)
+                 {
+                     filteredEntitlements.removeValue(forKey: key)
++                } else if Self.profileOnlyEntitlements.contains(key) {
++                    debugLog("[SideSign] Preserved profile-authorized memory entitlement '\(key)' for \(app.bundleIdentifier)")
+                 }
+             }
+ 
+diff --git a/Sources/Models/Feature.swift b/Sources/Models/Feature.swift
+index 554fc75..628ce8f 100644
+--- a/Sources/Models/Feature.swift
++++ b/Sources/Models/Feature.swift
+@@ -77,7 +77,10 @@ public extension Feature {
+ 
+     static let freeFeatures: Set<Feature> = [
+         .appGroups,
+-        .interAppAudio
++        .interAppAudio,
++        .increasedMemoryLimit,
++        .extendedVirtualAddressing,
++        .increasedDebuggingMemoryLimit
+     ]
+ 
+     static let paidFeatures: Set<Feature> = [

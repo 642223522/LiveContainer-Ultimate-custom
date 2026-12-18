@@ -1,0 +1,93 @@
+diff --git a/SideStore/Core/Operations/PipelineOperations/FetchProvisioningProfilesOperation.swift b/SideStore/Core/Operations/PipelineOperations/FetchProvisioningProfilesOperation.swift
+index e0e2399..f0ebb23 100644
+--- a/SideStore/Core/Operations/PipelineOperations/FetchProvisioningProfilesOperation.swift
++++ b/SideStore/Core/Operations/PipelineOperations/FetchProvisioningProfilesOperation.swift
+@@ -267,6 +267,20 @@ private extension FetchProvisioningProfilesOperation{
+                 droppedFeatures.insert(feature)
+             }
+         }
++
++        // Preserve any memory capabilities already authorized on the portal for this App ID
++        // so resign / auto-refresh / self-refresh / version updates never turn them off.
++        let currentFeatures = appID.features
++        let preservedMemoryFeatures: [ALTFeature] = [
++            .increasedMemoryLimit,
++            .extendedVirtualAddressing,
++            .increasedDebuggingMemoryLimit,
++        ]
++        for memFeature in preservedMemoryFeatures {
++            if currentFeatures[memFeature] == "true", targetFeatures[memFeature] == nil {
++                targetFeatures[memFeature] = "true"
++            }
++        }
+         
+         if !droppedFeatures.isEmpty {
+             let bulleted = droppedFeatures.map { "  • \($0.rawValue)" }.joined(separator: "\n")
+@@ -274,7 +288,6 @@ private extension FetchProvisioningProfilesOperation{
+         }
+         
+         // check if we really need to make a update on portal
+-        let currentFeatures = appID.features
+         let needsUpdate = targetFeatures.contains { feature, targetValue in
+             // if not available yet assume feature = off
+             let currentValue = currentFeatures[feature] ?? "false"
+@@ -285,7 +298,8 @@ private extension FetchProvisioningProfilesOperation{
+             return appID 
+         }
+         
+-        // set for requesting and send request
++        // set for requesting and send request (with graceful tiered fallback for free accounts
++        // when Apple's portal rejects one or more optional memory capabilities)
+         var appID = appID
+         appID.features = targetFeatures
+         
+@@ -294,7 +308,48 @@ private extension FetchProvisioningProfilesOperation{
+             self.verboseLog("[FetchProvisioningProfiles] Updated features for App ID \(updated.bundleIdentifier).")
+             return updated
+         } catch {
+-            self.debugLog("[FetchProvisioningProfiles] Failed to update features for App ID \(appID.bundleIdentifier). \(error.localizedDescription)")
++            self.debugLog("[FetchProvisioningProfiles] Initial updateAppID failed for \(appID.bundleIdentifier): \(error.localizedDescription)")
++
++            let fallbackTiers: [[ALTFeature]] = [
++                [.extendedVirtualAddressing, .increasedDebuggingMemoryLimit],
++                [.extendedVirtualAddressing, .increasedDebuggingMemoryLimit, .increasedMemoryLimit],
++            ]
++
++            for droppedTier in fallbackTiers {
++                let tierHasAny = droppedTier.contains { targetFeatures[$0] == "true" }
++                guard tierHasAny else { continue }
++
++                var reducedFeatures = targetFeatures
++                for optionalFeature in droppedTier {
++                    if let existing = currentFeatures[optionalFeature] {
++                        reducedFeatures[optionalFeature] = existing
++                    } else {
++                        reducedFeatures.removeValue(forKey: optionalFeature)
++                    }
++                }
++
++                let stillNeedsUpdate = reducedFeatures.contains { feature, targetValue in
++                    let currentValue = currentFeatures[feature] ?? "false"
++                    return currentValue != targetValue
++                }
++                if !stillNeedsUpdate {
++                    var unchangedAppID = appID
++                    unchangedAppID.features = currentFeatures
++                    self.debugLog("[FetchProvisioningProfiles] Fallback succeeded without portal update for \(unchangedAppID.bundleIdentifier) (kept existing App ID features after dropping \(droppedTier.map(\.rawValue))).")
++                    return unchangedAppID
++                }
++
++                var retryAppID = appID
++                retryAppID.features = reducedFeatures
++                do {
++                    let updated = try await DeveloperPortalProxy.shared.updateAppID(retryAppID, team: team)
++                    self.debugLog("[FetchProvisioningProfiles] Fallback updateAppID succeeded for \(updated.bundleIdentifier) after dropping optional memory features: \(droppedTier.map(\.rawValue)).")
++                    return updated
++                } catch {
++                    self.debugLog("[FetchProvisioningProfiles] Fallback tier dropping \(droppedTier.map(\.rawValue)) also failed: \(error.localizedDescription)")
++                }
++            }
++
+             throw error
+         }
+     }

@@ -1,0 +1,53 @@
+diff --git a/Sources/CodeSigning/CodeSignerAPI.swift b/Sources/CodeSigning/CodeSignerAPI.swift
+--- a/Sources/CodeSigning/CodeSignerAPI.swift
++++ b/Sources/CodeSigning/CodeSignerAPI.swift
+@@ -137,4 +137,49 @@ public struct AppBundleSigner: CodeSignerAPI, Sendable {
+             }
+ 
++            // Custom v32: purchased/shared certificates usually carry a
++            // wildcard provisioning profile (application-identifier
++            // TEAM.*). Signing entitlements must name the concrete app,
++            // otherwise installd rejects the app. Substitute the app's
++            // bundle identifier wherever the profile used a wildcard.
++            // Explicit (free-team) profiles contain no wildcard and are
++            // untouched.
++            if let appID = filteredEntitlements["application-identifier"] as? String,
++               appID.contains("*") {
++                filteredEntitlements["application-identifier"] =
++                    matchedProfile.teamIdentifier + "." + app.bundleIdentifier
++            }
++            if let groups = filteredEntitlements["keychain-access-groups"] as? [String] {
++                filteredEntitlements["keychain-access-groups"] = groups.map { group in
++                    group.contains("*")
++                        ? matchedProfile.teamIdentifier + "." + app.bundleIdentifier
++                        : group
++                }
++            }
++            // Custom v33: custom entitlements file from the host
++            // cert-sign tab. Only keys the provisioning profile
++            // authorizes are merged (installd rejects the rest);
++            // application-identifier/team stay from the profile.
++            if let customPlist = UserDefaults.standard.string(forKey: "lcCustomEntitlementsPlist"),
++               let customData = customPlist.data(using: .utf8),
++               let custom = (try? PropertyListSerialization.propertyList(
++                   from: customData, options: [], format: nil)) as? [String: Any] {
++                for (key, value) in custom
++                where matchedProfile.entitlements[key] != nil
++                    && key != "application-identifier"
++                    && key != "com.apple.developer.team-identifier" {
++                    switch value {
++                    case let string as String:
++                        filteredEntitlements[key] = string
++                    case let bool as Bool:
++                        filteredEntitlements[key] = bool
++                    case let int as Int:
++                        filteredEntitlements[key] = int
++                    case let strings as [String]:
++                        filteredEntitlements[key] = strings
++                    default:
++                        break
++                    }
++                }
++            }
+             verboseLog("[SideSign] Filtered entitlements for signing: \(filteredEntitlements)")
+ 

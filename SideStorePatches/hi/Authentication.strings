@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "स्वागत है SideStore。";
+"SNU-tv-8Au.text" = "अपने में लॉग इन करें Apple ID यह एक बहुत ही अच्छा तरीका है।";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "पासवर्ड";
+"2N5-zd-fUj.normalTitle" = "लॉगिन करें";
+"p9U-0q-Kn8.text" = "क्यों लॉगिन करना आवश्यक है Apple ID？";
+"on2-62-waY.text" = "आपका Apple ID केवल एप्लिकेशन इंस्टॉल करने के लिए Apple से हस्ताक्षर प्रमाण पत्र के आवेदन के लिए उपयोग किया जाता है, खाता प्रमाण पत्र केवल इस मशीन की कुंजीपटल में सुरक्षित रूप से संग्रहीत किया जाता है।";
+"nDc-Zs-wnK.title" = "बंद करें";
+"XKD-XH-eB0.text" = "शुरू करें SideStore";
+"6HP-Xh-sAH.text" = "रखो SideStore यह डिवाइस के पीछे चल रहा है।";
+"esj-pD-D4A.text" = "स्थानीय रिंग के साथ वाई-फाई कनेक्ट करें";
+"4rk-ge-FSj.text" = "स्थानीय रिंग को चालू करें या LocalDevVPNकिसी भी समय, कहीं भी उपयोग करें SideStore。";
+"JeJ-bk-UCA.text" = "डाउनलोड और इंस्टॉल करें";
+"M7T-9j-uyt.text" = "सीधे SideStore ब्राउज़ करें और ऐप इंस्टॉल करें।";
+"nvb-Aq-sYa.text" = "स्वचालित नवीकरण अनुप्रयोग";
+"HU5-Hv-E3d.text" = "स्थानीय रिंक या LocalDevVPN 时，应用可在后台自动续签！";
+"qZ9-AR-2zK.normalTitle" = "पता है";
+"bCq-Jq-gf1.title" = "सिद्धांतों और दिशानिर्देशों का उपयोग";
+"xcg-hT-tDe.normalTitle" = "तुरंत फिर से हस्ताक्षर करें";
+"qua-VA-asJ.normalTitle" = "बाद में फिर से हस्ताक्षर";
+"5nk-NR-jtV.title" = "पुनः हस्ताक्षर SideStore";
+"qxJ-Go-OPq.title" = "विकास टीम चुनें";

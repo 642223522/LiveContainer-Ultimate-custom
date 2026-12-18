@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "Welkom bij gebruik SideStore。";
+"SNU-tv-8Au.text" = "Log in bij jou Apple ID Het is een van de meest gebruikte.";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "Passwoorden";
+"2N5-zd-fUj.normalTitle" = "Inloggen";
+"p9U-0q-Kn8.text" = "Waarom je moet loggen Apple ID？";
+"on2-62-waY.text" = "Je bent een Apple ID De applicatie is alleen voor het installeren van een applicatie die een handtekening aanvraagt bij Apple, en de account credentials worden alleen veilig bewaard in de sleutels van de app.";
+"nDc-Zs-wnK.title" = "Sluit";
+"XKD-XH-eB0.text" = "Start SideStore";
+"6HP-Xh-sAH.text" = "Behoud SideStore De installatie is in de achtergrond.";
+"esj-pD-D4A.text" = "Wi-Fi verbinding met lokale loop";
+"4rk-ge-FSj.text" = "De lokale agent-ring wordt geopend of LocalDevVPNGebruikt op elk moment en overal SideStore。";
+"JeJ-bk-UCA.text" = "Download en installeren van apps";
+"M7T-9j-uyt.text" = "Het is een SideStore Browse en installeer apps.";
+"nvb-Aq-sYa.text" = "Automatische verlenging van de toepassing";
+"HU5-Hv-E3d.text" = "De lokale loop is een LocalDevVPN De app kan automatisch worden verlengd in de achtergrond!";
+"qZ9-AR-2zK.normalTitle" = "Dat weet ik.";
+"bCq-Jq-gf1.title" = "Gebruik van principes en richtlijnen";
+"xcg-hT-tDe.normalTitle" = "立即重签";
+"qua-VA-asJ.normalTitle" = "Later opnieuw ondertekend";
+"5nk-NR-jtV.title" = "Herondertekening SideStore";
+"qxJ-Go-OPq.title" = "Ontwikkelingsteam kiezen";

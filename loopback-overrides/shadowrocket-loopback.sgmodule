@@ -1,0 +1,10 @@
+#!name=LiveContainer / SideStore 本地回环 (10.7.0.1)
+#!desc=为 Shadowrocket (2.2.91+) 启用 10.7.0.1/32 包含路由与本地反射，供内置 SideStore 刷新与 StikJIT 使用。导入后请在小火箭「配置 -> 模块」开启并重连代理，或直接在「设置 -> 其它」打开「包含路由 10.7.0.1/32」。
+#!system=ios
+
+[General]
+ipv6-vif = disabled
+tun-included-routes = %INSERT% 10.7.0.1/32
+
+[IP Rewrite]
+10.7.0.1 = reflect

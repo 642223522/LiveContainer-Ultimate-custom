@@ -1,0 +1,3 @@
+// Ultimate Edition: LiveContainer 3.8.15 + Patched SideStore 0.7.0 (6c257acf) + Built-in StikJIT 2.0.1 + Game Mode + Memory Retention + Diagnostics Hub
+GCC_PREPROCESSOR_DEFINITIONS = $(inherited) LC_ENABLE_BUILTIN_STIKJIT=1
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited) LC_ENABLE_BUILTIN_STIKJIT

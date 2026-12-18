@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "ยินดีต้อนรับ SideStore。";
+"SNU-tv-8Au.text" = "เข้าสู่ระบบของคุณ Apple ID ราคาถูก";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "รหัสผ่าน";
+"2N5-zd-fUj.normalTitle" = "เข้าระบบ";
+"p9U-0q-Kn8.text" = "ทําไมต้องลงทะเบียน Apple ID？";
+"on2-62-waY.text" = "คุณ Apple ID สําหรับการสมัครหนังสือรับรองการสัญญากับ Apple เพื่อติดตั้งแอพพลิเคชั่นเท่านั้น การรับรองบัญชีจะถูกเก็บไว้ในเชือกกุญแจของเครื่องนี้เท่านั้น";
+"nDc-Zs-wnK.title" = "ปิด";
+"XKD-XH-eB0.text" = "เริ่มต้น SideStore";
+"6HP-Xh-sAH.text" = "จัดการ SideStore ภายในระบบ";
+"esj-pD-D4A.text" = "การเชื่อมต่อ Wi-Fi กับวงการกลับที่ตั้ง";
+"4rk-ge-FSj.text" = "เปิดตัวแทนในรอบกลับที่ตั้ง LocalDevVPNใช้งานได้ทุกที่ SideStore。";
+"JeJ-bk-UCA.text" = "ดาวน์โหลดและติดตั้งแอป";
+"M7T-9j-uyt.text" = "สื่อที่ SideStore การใช้งานและการติดตั้ง";
+"nvb-Aq-sYa.text" = "การใช้งานต่ออายุอัตโนมัติ";
+"HU5-Hv-E3d.text" = "การเชื่อมต่อรอบในพื้นที่ LocalDevVPN และการใช้งานสามารถถูกย้อนรับได้โดยอัตโนมัติในช่วงหลัง";
+"qZ9-AR-2zK.normalTitle" = "รู้แล้ว";
+"bCq-Jq-gf1.title" = "กติกาและแนวทาง";
+"xcg-hT-tDe.normalTitle" = "ยืนยันการลงนามทันที";
+"qua-VA-asJ.normalTitle" = "ลงนามใหม่";
+"5nk-NR-jtV.title" = "การลงทะเบียนใหม่ SideStore";
+"qxJ-Go-OPq.title" = "เลือกทีมพัฒนา";

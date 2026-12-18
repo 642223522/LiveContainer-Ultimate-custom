@@ -1,0 +1,453 @@
+diff --git a/SideStore/Core/Auth/AuthManager.swift b/SideStore/Core/Auth/AuthManager.swift
+--- a/SideStore/Core/Auth/AuthManager.swift
++++ b/SideStore/Core/Auth/AuthManager.swift
+@@ -570,9 +570,449 @@
+             DispatchQueue.global(qos: .utility).async {
+                 while !group.progress.isFinished && !group.progress.isCancelled {
+                     Thread.sleep(forTimeInterval: 1)
+                 }
+                 observation.invalidate()
+             }
+         }
+     }
+ }
++
++
++// Custom v32: p12 certificate signing facade for the host
++// 证书签名 tab. The host copies the IPA (and, when signing, the
++// p12 + mobileprovision) into guest Documents/LCCertSignInbox and
++// passes only file names + options JSON; the certificate password
++// transits local XPC once and is never logged or stored here.
++// Signing uses the embedded SideSign signer (the same engine that
++// signs ID installs); desktop install reuses the minimuxer AFC
++// pipeline (sendAppBundleAfc + installAppBundle), so a p12-signed
++// app lands on the home screen without being re-signed by the
++// Apple ID certificate. Export / container install zip the result
++// into guest Documents/LCCertSignOutbox for the host to pick up.
++extension LCHeadlessSignIn {
++    @objc(certSignWithOptionsJSON:progress:completion:)
++    public static func certSign(optionsJSON: String,
++                                progress: @escaping (String) -> Void,
++                                completion: @escaping (String?) -> Void) {
++        Task.detached(priority: .userInitiated) {
++            let result = await lcCertSignRun(optionsJSON: optionsJSON, progress: progress)
++            completion(result)
++        }
++    }
++
++    private static func lcCertSignJSON(_ dict: [String: Any]) -> String {
++        if let data = try? JSONSerialization.data(withJSONObject: dict),
++           let json = String(data: data, encoding: .utf8) {
++            return json
++        }
++        return "{\"ok\":false,\"error\":\"结果序列化失败\"}"
++    }
++
++    private static func lcCertSignRun(optionsJSON: String,
++                                      progress: @escaping (String) -> Void) async -> String {
++        let fm = FileManager.default
++        guard let documents = fm.urls(for: .documentDirectory, in: .userDomainMask).first else {
++            return lcCertSignJSON(["ok": false, "error": "找不到内嵌 SideStore 文档目录"])
++        }
++        guard let optionsData = optionsJSON.data(using: .utf8),
++              let options = (try? JSONSerialization.jsonObject(with: optionsData)) as? [String: Any],
++              let ipaName = options["ipa"] as? String, !ipaName.isEmpty else {
++            return lcCertSignJSON(["ok": false, "error": "签名参数无效"])
++        }
++        let action = options["action"] as? String ?? "export"
++        // Custom v35: 压缩级别 快速 = stored, 标准 = deflate 6.
++        let compressionLevel: FileManager.CompressionLevel =
++            (options["compression"] as? String) == "标准" ? .standard : .none
++        let inbox = documents.appendingPathComponent("LCCertSignInbox", isDirectory: true)
++        let outbox = documents.appendingPathComponent("LCCertSignOutbox", isDirectory: true)
++        let work = documents
++            .appendingPathComponent("LCCertSignWork", isDirectory: true)
++            .appendingPathComponent(UUID().uuidString, isDirectory: true)
++        defer { try? fm.removeItem(at: work) }
++
++        let ipaURL = inbox.appendingPathComponent((ipaName as NSString).lastPathComponent)
++        guard fm.fileExists(atPath: ipaURL.path) else {
++            return lcCertSignJSON(["ok": false, "error": "IPA 文件不存在：\(ipaName)"])
++        }
++
++        do {
++            try fm.createDirectory(at: work, withIntermediateDirectories: true)
++            try fm.createDirectory(at: outbox, withIntermediateDirectories: true)
++
++            progress("解包 IPA…")
++            let appURL = try fm.unzipAppBundle(at: ipaURL, to: work)
++
++            // Custom v33: already-signed output installing to
++            // desktop skips config edits and signing entirely.
++            let alreadySigned = options["alreadySigned"] as? Bool == true
++            let willSign = !alreadySigned && (options["p12"] as? String)?.isEmpty == false
++            let finalBundleID: String
++            if alreadySigned {
++                let info = try lcCertSignReadPlist(appURL.appendingPathComponent("Info.plist"))
++                finalBundleID = info?["CFBundleIdentifier"] as? String ?? ""
++            } else {
++                progress("修改配置…")
++                finalBundleID = try lcCertSignApplyConfig(appURL: appURL, options: options, inbox: inbox, stripSignature: willSign)
++            }
++
++            if let p12Name = options["p12"] as? String, !p12Name.isEmpty,
++               let provisionName = options["provision"] as? String, !provisionName.isEmpty {
++                progress("证书签名中…")
++                let p12Data = try Data(contentsOf: inbox.appendingPathComponent((p12Name as NSString).lastPathComponent))
++                let provisionData = try Data(contentsOf: inbox.appendingPathComponent((provisionName as NSString).lastPathComponent))
++                let password = options["password"] as? String ?? ""
++                let certificate = try ALTCertificate(p12Data: p12Data, password: password)
++                let profile = try ALTProvisioningProfile(data: provisionData)
++                let team = ALTTeam(identifier: profile.teamIdentifier,
++                                   name: profile.teamName,
++                                   type: .organization)
++                let signer = ALTSigner(team: team, certificate: certificate)
++                // Custom v33: custom entitlements file (host
++                // passes plist text). SideSign merges only keys
++                // the provisioning profile authorizes.
++                if let entitlementsPlist = options["entitlementsPlist"] as? String,
++                   !entitlementsPlist.isEmpty {
++                    UserDefaults.standard.set(entitlementsPlist, forKey: "lcCustomEntitlementsPlist")
++                } else {
++                    UserDefaults.standard.removeObject(forKey: "lcCustomEntitlementsPlist")
++                }
++                defer { UserDefaults.standard.removeObject(forKey: "lcCustomEntitlementsPlist") }
++                try await signer.signApp(at: appURL, provisioningProfiles: [profile], progress: nil)
++            }
++
++            // Custom v33: 移除 Embedded toggle.
++            let config = options["config"] as? [String: Any] ?? [:]
++            if config["removeEmbedded"] as? Bool == true {
++                try? fm.removeItem(at: appURL.appendingPathComponent("embedded.mobileprovision"))
++            }
++
++            if action == "installDesktop" {
++                progress("安装到桌面…（需要回环 VPN 在线）")
++                try await ensureMinimuxerReady()
++                // Custom v34: send the signed IPA itself (the
++                // preferResignedIPA path). The app-bundle path
++                // staged under a name installAppBundle then
++                // tried to remove as /PublicStaging/<ipa name>,
++                // failing on device.
++                let ipaBytes: Data
++                if alreadySigned {
++                    ipaBytes = try Data(contentsOf: ipaURL, options: .mappedIfSafe)
++                } else {
++                    let zipped = try fm.zipAppBundle(at: appURL, compressionLevel: compressionLevel)
++                    defer { try? fm.removeItem(at: zipped) }
++                    ipaBytes = try Data(contentsOf: zipped, options: .mappedIfSafe)
++                }
++                try await sendIpaAfc(finalBundleID, ipaBytes)
++                try await SideStore.installIPA(finalBundleID)
++                return lcCertSignJSON(["ok": true, "bundleID": finalBundleID])
++            }
++
++            progress("打包 IPA…")
++            let zipped = try fm.zipAppBundle(at: appURL, compressionLevel: compressionLevel)
++            let outputName = (options["output"] as? String).flatMap { $0.isEmpty ? nil : ($0 as NSString).lastPathComponent }
++                ?? zipped.lastPathComponent
++            let outputURL = outbox.appendingPathComponent(outputName)
++            try? fm.removeItem(at: outputURL)
++            try fm.moveItem(at: zipped, to: outputURL)
++            return lcCertSignJSON(["ok": true, "output": outputName, "bundleID": finalBundleID])
++        } catch {
++            return lcCertSignJSON(["ok": false, "error": error.localizedDescription])
++        }
++    }
++
++    // Applies app-name / bundle-ID edits to the main app and its
++    // extensions, strips stale _CodeSignature folders (the signer
++    // reseals; config-only exports keep the original signature
++    // broken on purpose, matching 仅修改配置 semantics), and
++    // returns the final main bundle identifier.
++    private static func lcCertSignApplyConfig(appURL: URL, options: [String: Any], inbox: URL, stripSignature: Bool) throws -> String {
++        let fm = FileManager.default
++        let infoURL = appURL.appendingPathComponent("Info.plist")
++        guard var info = try lcCertSignReadPlist(infoURL) else {
++            throw NSError(domain: "LCCertSign", code: 1,
++                          userInfo: [NSLocalizedDescriptionKey: "IPA 内找不到 Info.plist"])
++        }
++        let oldBundleID = info["CFBundleIdentifier"] as? String ?? ""
++        var finalBundleID = oldBundleID
++
++        if let appName = options["appName"] as? String, !appName.isEmpty {
++            info["CFBundleDisplayName"] = appName
++            info["CFBundleName"] = appName
++        }
++        if let bundleID = options["bundleID"] as? String, !bundleID.isEmpty {
++            finalBundleID = bundleID
++            info["CFBundleIdentifier"] = bundleID
++        }
++        // Custom v33: project config toggles.
++        let config = options["config"] as? [String: Any] ?? [:]
++        if config["fileAccess"] as? Bool == true {
++            info["UIFileSharingEnabled"] = true
++            info["LSSupportsOpeningDocumentsInPlace"] = true
++            info["UISupportsDocumentBrowser"] = true
++        }
++        if config["fixFileImport"] as? Bool == true {
++            // Plist side of FileImportFix: declare document
++            // browser support so the picker works in sideloaded
++            // apps (the dylib half needs LCSign's bundled binary).
++            info["UISupportsDocumentBrowser"] = true
++            info["LSSupportsOpeningDocumentsInPlace"] = true
++            info["UIFileSharingEnabled"] = true
++        }
++        if config["removeJump"] as? Bool == true {
++            info.removeValue(forKey: "CFBundleURLTypes")
++        }
++        if config["gameMode"] as? Bool == true {
++            info["GCSupportsGameMode"] = true
++        }
++        if let minOS = config["minOS"] as? String, !minOS.isEmpty {
++            info["MinimumOSVersion"] = minOS
++        }
++        if config["removeWatch"] as? Bool == true {
++            try? fm.removeItem(at: appURL.appendingPathComponent("Watch"))
++            try? fm.removeItem(at: appURL.appendingPathComponent("WatchPlaceholder"))
++            try? fm.removeItem(at: appURL.appendingPathComponent("com.apple.WatchPlaceholder"))
++        }
++        if config["fixWhiteIcon"] as? Bool == true || config["fixDarkIcon"] as? Bool == true {
++            lcCertSignFixIcons(appURL: appURL, info: &info,
++                               dark: config["fixDarkIcon"] as? Bool == true)
++        }
++        try lcCertSignWritePlist(info, to: infoURL)
++
++        // Custom v33: renamed app also in localized strings.
++        if let appName = options["appName"] as? String, !appName.isEmpty,
++           let items = try? fm.contentsOfDirectory(at: appURL, includingPropertiesForKeys: nil) {
++            for item in items where item.pathExtension == "lproj" {
++                let stringsURL = item.appendingPathComponent("InfoPlist.strings")
++                if var strings = try? lcCertSignReadPlist(stringsURL) {
++                    strings["CFBundleDisplayName"] = appName
++                    strings["CFBundleName"] = appName
++                    try? lcCertSignWritePlist(strings, to: stringsURL)
++                }
++            }
++        }
++
++        // Extensions / Watch apps: prefix-replace the bundle ID so
++        // they stay under the main app, and strip stale signatures.
++        var nested: [URL] = []
++        for sub in ["PlugIns", "Watch", "Extensions"] {
++            let dir = appURL.appendingPathComponent(sub, isDirectory: true)
++            if let items = try? fm.contentsOfDirectory(at: dir, includingPropertiesForKeys: nil) {
++                nested.append(contentsOf: items.filter {
++                    ["appex", "app"].contains($0.pathExtension.lowercased())
++                })
++            }
++        }
++        for bundle in nested {
++            let nestedInfoURL = bundle.appendingPathComponent("Info.plist")
++            if finalBundleID != oldBundleID, !oldBundleID.isEmpty,
++               var nestedInfo = try lcCertSignReadPlist(nestedInfoURL),
++               let nestedID = nestedInfo["CFBundleIdentifier"] as? String,
++               nestedID == oldBundleID || nestedID.hasPrefix(oldBundleID + ".") {
++                nestedInfo["CFBundleIdentifier"] = finalBundleID + nestedID.dropFirst(oldBundleID.count)
++                try lcCertSignWritePlist(nestedInfo, to: nestedInfoURL)
++            }
++            if stripSignature {
++                try? fm.removeItem(at: bundle.appendingPathComponent("_CodeSignature"))
++            }
++        }
++        if stripSignature {
++            try? fm.removeItem(at: appURL.appendingPathComponent("_CodeSignature"))
++        }
++        // Custom v33: dylib injection. Copy into Frameworks/;
++        // direct inject also appends LC_LOAD_DYLIB to the main
++        // executable (no LoadControl loader in this build, so
++        // direct-inject off means copy only).
++        if let plugins = options["plugins"] as? [String], !plugins.isEmpty {
++            // Custom v34: global inject folder / method /
++            // also-inject-extensions settings.
++            let injectFolder = config["injectFolder"] as? String ?? "Frameworks"
++            let injectMethod = config["injectMethod"] as? String ?? "@executable_path"
++            let frameworks = injectFolder.isEmpty
++                ? appURL
++                : appURL.appendingPathComponent(injectFolder, isDirectory: true)
++            try fm.createDirectory(at: frameworks, withIntermediateDirectories: true)
++            let directInject = config["directInject"] as? Bool ?? true
++            let executableName = info["CFBundleExecutable"] as? String ?? ""
++            for name in plugins {
++                let source = inbox.appendingPathComponent((name as NSString).lastPathComponent)
++                guard fm.fileExists(atPath: source.path) else { continue }
++                let destination = frameworks.appendingPathComponent((name as NSString).lastPathComponent)
++                try? fm.removeItem(at: destination)
++                try fm.copyItem(at: source, to: destination)
++                if directInject, !executableName.isEmpty {
++                    let relative = injectFolder.isEmpty
++                        ? (name as NSString).lastPathComponent
++                        : "\(injectFolder)/\((name as NSString).lastPathComponent)"
++                    try lcCertSignInjectDylib(
++                        executable: appURL.appendingPathComponent(executableName),
++                        loadPath: "\(injectMethod)/\(relative)")
++                    if config["injectExtensions"] as? Bool == true {
++                        for bundle in nested {
++                            guard let nestedInfo = try? lcCertSignReadPlist(
++                                    bundle.appendingPathComponent("Info.plist")),
++                                  let nestedExec = nestedInfo["CFBundleExecutable"] as? String,
++                                  !nestedExec.isEmpty else { continue }
++                            try? lcCertSignInjectDylib(
++                                executable: bundle.appendingPathComponent(nestedExec),
++                                loadPath: "@executable_path/../../\(relative)")
++                        }
++                    }
++                }
++            }
++        }
++        return finalBundleID
++    }
++
++    // Append an LC_LOAD_DYLIB command to every 64-bit slice if
++    // header slack (before first section) allows; honest error
++    // when there is no room or the dylib is already loaded.
++    private static func lcCertSignInjectDylib(executable: URL, loadPath: String) throws {
++        var bytes = [UInt8](try Data(contentsOf: executable))
++        func u32le(_ offset: Int) -> UInt32 {
++            UInt32(bytes[offset]) | (UInt32(bytes[offset + 1]) << 8) |
++            (UInt32(bytes[offset + 2]) << 16) | (UInt32(bytes[offset + 3]) << 24)
++        }
++        func u32be(_ offset: Int) -> UInt32 {
++            (UInt32(bytes[offset]) << 24) | (UInt32(bytes[offset + 1]) << 16) |
++            (UInt32(bytes[offset + 2]) << 8) | UInt32(bytes[offset + 3])
++        }
++        func put32le(_ offset: Int, _ value: UInt32) {
++            bytes[offset] = UInt8(value & 0xff)
++            bytes[offset + 1] = UInt8((value >> 8) & 0xff)
++            bytes[offset + 2] = UInt8((value >> 16) & 0xff)
++            bytes[offset + 3] = UInt8((value >> 24) & 0xff)
++        }
++        guard bytes.count > 32 else {
++            throw NSError(domain: "LCCertSign", code: 2,
++                          userInfo: [NSLocalizedDescriptionKey: "主程序文件太小，无法注入插件"])
++        }
++        var slices: [Int] = []
++        if u32be(0) == 0xCAFEBABE {
++            let count = Int(u32be(4))
++            for index in 0..<count {
++                let entry = 8 + index * 20
++                guard entry + 20 <= bytes.count else { break }
++                slices.append(Int(u32be(entry + 8)))
++            }
++        } else {
++            slices = [0]
++        }
++        let pathBytes = [UInt8](loadPath.utf8)
++        let cmdSize = (24 + pathBytes.count + 1 + 7) & ~7
++        for slice in slices {
++            guard slice + 32 <= bytes.count, u32le(slice) == 0xFEEDFACF else { continue }
++            let ncmds = Int(u32le(slice + 16))
++            let sizeofcmds = Int(u32le(slice + 20))
++            var pos = slice + 32
++            var firstSectionOffset = Int.max
++            var alreadyLoaded = false
++            for _ in 0..<ncmds {
++                guard pos + 8 <= bytes.count else { break }
++                let cmd = u32le(pos)
++                let size = Int(u32le(pos + 4))
++                guard size >= 8, pos + size <= bytes.count else { break }
++                if cmd == 0x19, size >= 72 {  // LC_SEGMENT_64
++                    let nsects = Int(u32le(pos + 64))
++                    for section in 0..<nsects {
++                        let sectionPos = pos + 72 + section * 80
++                        guard sectionPos + 80 <= pos + size else { break }
++                        let offset = Int(u32le(sectionPos + 48))
++                        if offset > 0 { firstSectionOffset = min(firstSectionOffset, slice + offset) }
++                    }
++                }
++                if [0xC, 0x18, 0x1F, 0x80000018].contains(cmd), size >= 24 {
++                    let nameOffset = Int(u32le(pos + 8))
++                    if nameOffset < size {
++                        let nameStart = pos + nameOffset
++                        let nameEnd = min(pos + size, bytes.count)
++                        let existing = String(decoding: bytes[nameStart..<nameEnd].prefix { $0 != 0 }, as: UTF8.self)
++                        if existing == loadPath { alreadyLoaded = true }
++                    }
++                }
++                pos += size
++            }
++            if alreadyLoaded { continue }
++            let insertPos = slice + 32 + sizeofcmds
++            guard firstSectionOffset == Int.max || insertPos + cmdSize <= firstSectionOffset else {
++                throw NSError(domain: "LCCertSign", code: 3,
++                              userInfo: [NSLocalizedDescriptionKey: "主程序没有注入空间，插件 \((loadPath as NSString).lastPathComponent) 注入失败"])
++            }
++            for index in 0..<cmdSize { bytes[insertPos + index] = 0 }
++            put32le(insertPos, 0xC)  // LC_LOAD_DYLIB
++            put32le(insertPos + 4, UInt32(cmdSize))
++            put32le(insertPos + 8, 24)
++            put32le(insertPos + 12, 2)
++            put32le(insertPos + 16, 0x10000)
++            put32le(insertPos + 20, 0x10000)
++            for (index, byte) in pathBytes.enumerated() {
++                bytes[insertPos + 24 + index] = byte
++            }
++            put32le(slice + 16, UInt32(ncmds + 1))
++            put32le(slice + 20, UInt32(sizeofcmds + cmdSize))
++        }
++        try Data(bytes).write(to: executable, options: .atomic)
++    }
++
++    // Icon reference repair: point CFBundleIcons at icon files
++    // that actually exist (white-icon cause: CFBundleIconName
++    // into a missing/renamed asset catalog, or alternate icons
++    // referencing deleted files). Dark: register an existing
++    // *Dark* icon file as alternate when present.
++    private static func lcCertSignFixIcons(appURL: URL, info: inout [String: Any], dark: Bool) {
++        let fm = FileManager.default
++        let items = (try? fm.contentsOfDirectory(at: appURL, includingPropertiesForKeys: nil)) ?? []
++        let pngs = items.filter { $0.pathExtension.lowercased() == "png" }
++        let iconPNGs = pngs.filter {
++            let name = $0.lastPathComponent.lowercased()
++            return name.contains("appicon") || name.contains("icon")
++        }
++        let hasAssets = fm.fileExists(atPath: appURL.appendingPathComponent("Assets.car").path)
++        var icons = info["CFBundleIcons"] as? [String: Any] ?? [:]
++        var primary = icons["CFBundlePrimaryIcon"] as? [String: Any] ?? [:]
++        if !hasAssets {
++            primary.removeValue(forKey: "CFBundleIconName")
++        }
++        let primaryFiles = iconPNGs
++            .filter { !$0.lastPathComponent.lowercased().contains("dark") }
++            .map { $0.deletingPathExtension().lastPathComponent }
++            .sorted()
++        if !primaryFiles.isEmpty {
++            primary["CFBundleIconFiles"] = primaryFiles
++        }
++        icons["CFBundlePrimaryIcon"] = primary
++        // Drop alternate icons whose files are gone.
++        if var alternates = icons["CFBundleAlternateIcons"] as? [String: Any] {
++            let existing = Set(pngs.map { $0.deletingPathExtension().lastPathComponent })
++            for (key, value) in alternates {
++                let files = (value as? [String: Any])?["CFBundleIconFiles"] as? [String] ?? []
++                if !files.isEmpty, files.allSatisfy({ !existing.contains($0) }) {
++                    alternates.removeValue(forKey: key)
++                }
++            }
++            icons["CFBundleAlternateIcons"] = alternates
++        }
++        if dark {
++            let darkFiles = iconPNGs
++                .filter { $0.lastPathComponent.lowercased().contains("dark") }
++                .map { $0.deletingPathExtension().lastPathComponent }
++                .sorted()
++            if !darkFiles.isEmpty {
++                var alternates = icons["CFBundleAlternateIcons"] as? [String: Any] ?? [:]
++                alternates["DarkIcon"] = ["CFBundleIconFiles": darkFiles]
++                icons["CFBundleAlternateIcons"] = alternates
++            }
++        }
++        info["CFBundleIcons"] = icons
++    }
++
++    private static func lcCertSignReadPlist(_ url: URL) throws -> [String: Any]? {
++        guard let data = try? Data(contentsOf: url) else { return nil }
++        let object = try PropertyListSerialization.propertyList(from: data, options: [], format: nil)
++        return object as? [String: Any]
++    }
++
++    private static func lcCertSignWritePlist(_ dict: [String: Any], to url: URL) throws {
++        let data = try PropertyListSerialization.data(fromPropertyList: dict, format: .xml, options: 0)
++        try data.write(to: url, options: .atomic)
++    }
++}

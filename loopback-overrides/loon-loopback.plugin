@@ -1,0 +1,11 @@
+#!name=LiveContainer / SideStore 本地回环 (10.7.0.1)
+#!desc=仅启用 10.7.0.1 本地回环反射（需 Loon 3.5.3 Build 1007+），供 SideStore 刷新与 StikJIT 使用，完全不影响原有节点订阅与翻墙分流规则。
+#!loon_version=3.5.3(1007)
+#!system=iOS
+
+[General]
+ipv6-vif = off
+include-tun = 10.7.0.1/32
+
+[IP Rewrite]
+10.7.0.1 = reflect

@@ -1,0 +1,4 @@
+// Performance Edition: LiveContainer 3.8.15 + Patched SideStore 0.7.0 (6c257acf) + Game Mode + Memory Retention + Diagnostics Hub
+// Built-in StikJIT is intentionally disabled and stripped from the bundle.
+GCC_PREPROCESSOR_DEFINITIONS = $(inherited) LC_ENABLE_BUILTIN_STIKJIT=0
+SWIFT_ACTIVE_COMPILATION_CONDITIONS = $(inherited)

@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "Chào mừng bạn SideStore。";
+"SNU-tv-8Au.text" = "Đăng nhập vào Apple ID Từ khi bắt đầu sử dụng.";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "Mã mật khẩu";
+"2N5-zd-fUj.normalTitle" = "Đăng nhập";
+"p9U-0q-Kn8.text" = "Tại sao bạn cần đăng ký Apple ID？";
+"on2-62-waY.text" = "Anh là người Apple ID Chỉ được sử dụng để cài đặt ứng dụng với Apple khi xin giấy phép ký kết, tài khoản tài khoản chỉ được lưu giữ an toàn trong chuỗi khóa của máy tính.";
+"nDc-Zs-wnK.title" = "Đóng cửa";
+"XKD-XH-eB0.text" = "Thỏa thuận SideStore";
+"6HP-Xh-sAH.text" = "Giữ SideStore - Có thể là một số người đã bị ảnh hưởng bởi sự cố.";
+"esj-pD-D4A.text" = "Kết nối Wi-Fi với vòng quay địa phương";
+"4rk-ge-FSj.text" = "mở vòng quay địa phương của đại lý hoặc LocalDevVPNSử dụng bất cứ lúc nào, bất cứ nơi nào SideStore。";
+"JeJ-bk-UCA.text" = "Tải và cài đặt ứng dụng";
+"M7T-9j-uyt.text" = "Đúng là SideStore Xem và cài đặt ứng dụng trong.";
+"nvb-Aq-sYa.text" = "Tái đổi tự động";
+"HU5-Hv-E3d.text" = "- Đường quay địa phương LocalDevVPN Khi ứng dụng được tự động đổi mới sau khi đăng ký!";
+"qZ9-AR-2zK.normalTitle" = "Tôi biết.";
+"bCq-Jq-gf1.title" = "Sử dụng nguyên tắc và hướng dẫn";
+"xcg-hT-tDe.normalTitle" = "Đăng ký lại ngay lập tức";
+"qua-VA-asJ.normalTitle" = "Sau đó tái ký";
+"5nk-NR-jtV.title" = "Tái ký SideStore";
+"qxJ-Go-OPq.title" = "Chọn đội ngũ phát triển";

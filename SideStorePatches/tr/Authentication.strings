@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "Kullanılmaya Hoşgeldiniz SideStore。";
+"SNU-tv-8Au.text" = "Bu yüzden Apple ID Bu, bir başlama.";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "Şifre";
+"2N5-zd-fUj.normalTitle" = "Giriş";
+"p9U-0q-Kn8.text" = "Neden Kayıt Olunmalı Apple ID？";
+"on2-62-waY.text" = "- Sen ne yapıyorsun? Apple ID Apple'a imza sertifikası başvurusu uygulamayı kurmak için kullanılır ve hesap belgeleri sadece bu cihazın anahtar zincirinde güvenli bir şekilde saklanır.";
+"nDc-Zs-wnK.title" = "Kapalı";
+"XKD-XH-eB0.text" = "Başlat SideStore";
+"6HP-Xh-sAH.text" = "Kalkın SideStore Bu, bir cihazın arka planında çalışmasıdır.";
+"esj-pD-D4A.text" = "Wi-Fi ile yerel bağlantı bağlantısı";
+"4rk-ge-FSj.text" = "Bu, bir grup kişiye ait bir şey. LocalDevVPNHerhangi bir yerde kullanmak SideStore。";
+"JeJ-bk-UCA.text" = "İndirme ve Kurulum Uygulamaları";
+"M7T-9j-uyt.text" = "Bu, doğrudan SideStore Bu uygulamaları tarayıp yüklemek için.";
+"nvb-Aq-sYa.text" = "Otomatik Yenilenme Uygulamaları";
+"HU5-Hv-E3d.text" = "Bu, bir çevre bağlantısı veya LocalDevVPN Bu uygulamalar arka planda otomatik olarak yenilenir.";
+"qZ9-AR-2zK.normalTitle" = "Biliyorum.";
+"bCq-Jq-gf1.title" = "İlkeler ve Rehberler";
+"xcg-hT-tDe.normalTitle" = "Hemen yeniden imzala";
+"qua-VA-asJ.normalTitle" = "Daha sonra yeniden imzalama";
+"5nk-NR-jtV.title" = "Tekrar imzalama SideStore";
+"qxJ-Go-OPq.title" = "Geliştirme Ekibi Seçimleri";

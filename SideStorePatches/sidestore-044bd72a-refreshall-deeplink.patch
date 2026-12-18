@@ -1,0 +1,103 @@
+diff --git a/AltStore/AppDelegate.swift b/AltStore/AppDelegate.swift
+--- a/AltStore/AppDelegate.swift
++++ b/AltStore/AppDelegate.swift
+@@ -19,6 +19,7 @@
+     nonisolated static let openPatreonSettingsDeepLinkNotification = Notification.Name(Bundle.Info.appbundleIdentifier + ".OpenPatreonSettingsDeepLinkNotification")
+     nonisolated static let importAppDeepLinkNotification = Notification.Name(Bundle.Info.appbundleIdentifier + ".ImportAppDeepLinkNotification")
+     nonisolated static let addSourceDeepLinkNotification = Notification.Name(Bundle.Info.appbundleIdentifier + ".AddSourceDeepLinkNotification")
++    nonisolated static let refreshAllDeepLinkNotification = Notification.Name(Bundle.Info.appbundleIdentifier + ".RefreshAllDeepLinkNotification")
+     
+     nonisolated static let appBackupDidFinish = Notification.Name(Bundle.Info.appbundleIdentifier + ".AppBackupDidFinish")
+     
+diff --git a/SideStore/DeepLinks/URLHandler.swift b/SideStore/DeepLinks/URLHandler.swift
+--- a/SideStore/DeepLinks/URLHandler.swift
++++ b/SideStore/DeepLinks/URLHandler.swift
+@@ -91,6 +91,13 @@
+             }
+             return true
+             
++        case "refreshall", "refresh-all":
++            UserDefaults.standard.set(true, forKey: "LCUltimatePendingRefreshAll")
++            Task {
++                NotificationCenter.default.post(name: AppDelegate.refreshAllDeepLinkNotification, object: nil)
++            }
++            return true
++            
+         default:
+             return false
+         }
+diff --git a/AltStore/TabBarController.swift b/AltStore/TabBarController.swift
+--- a/AltStore/TabBarController.swift
++++ b/AltStore/TabBarController.swift
+@@ -33,6 +33,7 @@
+         super.init(coder: aDecoder)
+         
+         NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.importApp(_:)), name: AppDelegate.importAppDeepLinkNotification, object: nil)
++        NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.handleRefreshAllDeepLink(_:)), name: AppDelegate.refreshAllDeepLinkNotification, object: nil)
+         NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.presentSources(_:)), name: AppDelegate.addSourceDeepLinkNotification, object: nil)
+         NotificationCenter.default.addObserver(self, selector: #selector(TabBarController.openErrorLog(_:)), name: ToastView.openErrorLogNotification, object: nil)
+     }
+@@ -60,6 +61,11 @@
+         {
+             self.initialSegue = nil
+             self.performSegue(withIdentifier: identifier, sender: sender)
++        }
++        
++        if UserDefaults.standard.bool(forKey: "LCUltimatePendingRefreshAll")
++        {
++            self.selectedIndex = Tab.myApps.rawValue
+         }
+     }
+     
+@@ -102,6 +108,11 @@
+     {
+         self.selectedIndex = Tab.myApps.rawValue
+     }
++    
++    @objc func handleRefreshAllDeepLink(_ notification: Notification)
++    {
++        self.selectedIndex = Tab.myApps.rawValue
++    }
+ 
+     @objc func openErrorLog(_ notification: Notification)
+     {
+diff --git a/AltStore/My Apps/MyAppsViewController.swift b/AltStore/My Apps/MyAppsViewController.swift
+--- a/AltStore/My Apps/MyAppsViewController.swift
++++ b/AltStore/My Apps/MyAppsViewController.swift
+@@ -77,6 +77,7 @@
+         
+         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.didFetchSource(_:)), name: AppManager.didFetchSourceNotification, object: nil)
+         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.importApp(_:)), name: AppDelegate.importAppDeepLinkNotification, object: nil)
++        NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.handleRefreshAllDeepLink(_:)), name: AppDelegate.refreshAllDeepLinkNotification, object: nil)
+         NotificationCenter.default.addObserver(self, selector: #selector(MyAppsViewController.appIDsViewControllerDidDismiss(_:)), name: AppIDsViewController.didDismissNotification, object: nil)
+     }
+     
+@@ -195,6 +196,28 @@
+         if let pendingURL = self.pendingImportURL {
+             self.pendingImportURL = nil
+             self.presentImportDialog(for: pendingURL)
++        }
++        
++        self.triggerPendingRefreshAllIfNeeded()
++    }
++    
++    @objc private func handleRefreshAllDeepLink(_ notification: Notification)
++    {
++        self.loadViewIfNeeded()
++        self.triggerPendingRefreshAllIfNeeded()
++    }
++    
++    private func triggerPendingRefreshAllIfNeeded()
++    {
++        guard UserDefaults.standard.bool(forKey: "LCUltimatePendingRefreshAll") else { return }
++        guard self.view.window != nil && self._viewDidAppear else { return }
++        UserDefaults.standard.removeObject(forKey: "LCUltimatePendingRefreshAll")
++        guard !self.isRefreshingAllApps else { return }
++        
++        Task { @MainActor [weak self] in
++            try? await Task.sleep(nanoseconds: 600_000_000)
++            guard let self = self, !self.isRefreshingAllApps else { return }
++            self.refreshAllApps(UIBarButtonItem())
+         }
+     }
+     

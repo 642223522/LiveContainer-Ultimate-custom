@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "Selamat digunakan SideStore。";
+"SNU-tv-8Au.text" = "Tuliskan di bawah Apple ID Untuk memulai.";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "Kata sandi";
+"2N5-zd-fUj.normalTitle" = "Tuliskan";
+"p9U-0q-Kn8.text" = "Mengapa Anda Perlu Login Apple ID？";
+"on2-62-waY.text" = "你的 Apple ID 仅用于向苹果申请签名证书以安装应用，账号凭据只会安全保存在本机钥匙串中。";
+"nDc-Zs-wnK.title" = "Hentikan";
+"XKD-XH-eB0.text" = "Mulai SideStore";
+"6HP-Xh-sAH.text" = "Tetaplah SideStore Perangkat ini berjalan di belakang perangkat.";
+"esj-pD-D4A.text" = "Koneksi Wi-Fi dengan Lingkaran Lokal";
+"4rk-ge-FSj.text" = "Untuk mengaktifkan agen lokal, LocalDevVPNdigunakan kapan saja dan di mana saja SideStore。";
+"JeJ-bk-UCA.text" = "Unduh dan instal aplikasi";
+"M7T-9j-uyt.text" = "langsung di SideStore Browsing dan install aplikasi di dalamnya.";
+"nvb-Aq-sYa.text" = "Aplikasi pembaruan otomatis";
+"HU5-Hv-E3d.text" = "dihubungkan dengan lingkaran lokal atau LocalDevVPN Aplikasi dapat diperbarui secara otomatis di latar belakang!";
+"qZ9-AR-2zK.normalTitle" = "Aku tahu.";
+"bCq-Jq-gf1.title" = "Prinsip dan Pandangan";
+"xcg-hT-tDe.normalTitle" = "Resignasi segera";
+"qua-VA-asJ.normalTitle" = "Tanda tangan kembali nanti";
+"5nk-NR-jtV.title" = "Tanda tangan ulang SideStore";
+"qxJ-Go-OPq.title" = "Memilih Tim Pengembangan";

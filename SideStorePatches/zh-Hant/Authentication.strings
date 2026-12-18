@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "歡迎使用 SideStore。";
+"SNU-tv-8Au.text" = "登入你的 Apple ID 以開始使用。";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "密碼";
+"2N5-zd-fUj.normalTitle" = "登入";
+"p9U-0q-Kn8.text" = "為什麼需要登入 Apple ID？";
+"on2-62-waY.text" = "你的 Apple ID 僅用於向蘋果申請簽名證書以安裝應用，賬號憑據只會安全儲存在本機鑰匙串中。";
+"nDc-Zs-wnK.title" = "關閉";
+"XKD-XH-eB0.text" = "啟動 SideStore";
+"6HP-Xh-sAH.text" = "保持 SideStore 在裝置後臺執行。";
+"esj-pD-D4A.text" = "連線 Wi-Fi 與本地迴環";
+"4rk-ge-FSj.text" = "開啟代理本地迴環或 LocalDevVPN，隨時隨地使用 SideStore。";
+"JeJ-bk-UCA.text" = "下載與安裝應用";
+"M7T-9j-uyt.text" = "直接在 SideStore 中瀏覽並安裝應用。";
+"nvb-Aq-sYa.text" = "自動續簽應用";
+"HU5-Hv-E3d.text" = "在連線本地迴環或 LocalDevVPN 時，應用可在後臺自動續簽！";
+"qZ9-AR-2zK.normalTitle" = "知道了";
+"bCq-Jq-gf1.title" = "使用原理與指南";
+"xcg-hT-tDe.normalTitle" = "立即重籤";
+"qua-VA-asJ.normalTitle" = "稍後重籤";
+"5nk-NR-jtV.title" = "重籤 SideStore";
+"qxJ-Go-OPq.title" = "選擇開發團隊";

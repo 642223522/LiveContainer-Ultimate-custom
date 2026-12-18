@@ -1,0 +1,24 @@
+/* Localized interface strings. English is the fallback for missing keys. */
+"EI2-V3-zQZ.text" = "Добро пожаловать SideStore。";
+"SNU-tv-8Au.text" = "Зарегистрируйтесь Apple ID В начале использования.";
+"59N-O1-6bM.text" = "APPLE ID";
+"DBu-vt-hlo.placeholder" = "name@email.com";
+"Ava-XY-7vs.text" = "Коды";
+"2N5-zd-fUj.normalTitle" = "Зарегистрироваться";
+"p9U-0q-Kn8.text" = "Почему нужно зарегистрироваться Apple ID？";
+"on2-62-waY.text" = "Я не могу. Apple ID При этом, в случае, если Apple подает заявку на регистрацию, она будет использоваться только для установки приложения, а учетные данные будут храниться в ключевых цепях.";
+"nDc-Zs-wnK.title" = "Закрыть";
+"XKD-XH-eB0.text" = "Начало SideStore";
+"6HP-Xh-sAH.text" = "Сохраняйте SideStore В этом случае, это будет очень важно.";
+"esj-pD-D4A.text" = "Подключение Wi-Fi к местным кружкам";
+"4rk-ge-FSj.text" = "Включить местный обратный круг агента или LocalDevVPNВ любой момент, в любом месте SideStore。";
+"JeJ-bk-UCA.text" = "Загрузка и установка приложений";
+"M7T-9j-uyt.text" = "В прямом эфире SideStore Включить в себя и установить приложения.";
+"nvb-Aq-sYa.text" = "Автоматическое продление";
+"HU5-Hv-E3d.text" = "Включить местные круги или LocalDevVPN Приложения могут автоматически обновляться в задней панели!";
+"qZ9-AR-2zK.normalTitle" = "Я знаю.";
+"bCq-Jq-gf1.title" = "Принципы и руководства";
+"xcg-hT-tDe.normalTitle" = "Немедленно переподписать";
+"qua-VA-asJ.normalTitle" = "В дальнейшем";
+"5nk-NR-jtV.title" = "Переподписание SideStore";
+"qxJ-Go-OPq.title" = "Выбор команды разработки";
