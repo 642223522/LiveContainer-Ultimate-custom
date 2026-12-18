@@ -1324,6 +1324,12 @@ struct LCCertSignView: View {
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .navigationTitle("证书签名")
             .toolbar {
+                // Custom V6: 项目/应用/设置 stay one stable group;
+                // + is split into its own item at the trailing edge
+                // (ToolbarSpacer breaks the shared Liquid Glass
+                // capsule on iOS 26+). + is always present so the
+                // group never shifts 4→3 when switching sections;
+                // importing from 应用/设置 jumps back to 项目.
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 16) {
                         ForEach(LCCertSignModel.Section.allCases, id: \.self) { section in
@@ -1336,16 +1342,19 @@ struct LCCertSignView: View {
                             .foregroundStyle(model.section == section ? Color.accentColor : Color.primary)
                             .accessibilityLabel(section.rawValue)
                         }
-                        if model.section == .projects {
-                            Button {
-                                choosingIPA = true
-                            } label: {
-                                Label("导入 IPA", systemImage: "plus")
-                                    .labelStyle(.iconOnly)
-                            }
-                            .accessibilityLabel("导入 IPA")
-                        }
                     }
+                }
+                if #available(iOS 26.0, *) {
+                    ToolbarSpacer(.fixed, placement: .topBarTrailing)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        choosingIPA = true
+                    } label: {
+                        Label("导入 IPA", systemImage: "plus")
+                            .labelStyle(.iconOnly)
+                    }
+                    .accessibilityLabel("导入 IPA")
                 }
             }
             .overlay(alignment: .bottom) {
@@ -1374,6 +1383,9 @@ struct LCCertSignView: View {
             .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: true, callback: { urls in
                 for url in urls {
                     model.importProject(from: url)
+                }
+                if !urls.isEmpty {
+                    model.section = .projects
                 }
             }, onDismiss: {
                 choosingIPA = false
