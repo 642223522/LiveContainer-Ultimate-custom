@@ -306,6 +306,167 @@ enum LCCertSignIPAPeek {
     }
 }
 
+// MARK: - App icon extraction (Custom V3)
+//
+// 项目/应用 rows show the real app icon. Only the icon-bearing
+// files are pulled out of the IPA (Info.plist + Assets.car +
+// root icon pngs + .icon bundle) into a temp .app, then the
+// same IconServices path the container uses for guests renders
+// it; the PNG is cached next to the project/output. Existing
+// projects/outputs are backfilled lazily on list load.
+
+enum LCCertSignIconExtractor {
+    /// Extract a minimal .app bundle for icon rendering.
+    /// Returns the temp .app URL (caller deletes its parent).
+    static func extractIconBundle(from ipa: URL) -> URL? {
+        guard let handle = try? FileHandle(forReadingFrom: ipa) else { return nil }
+        defer { try? handle.close() }
+        guard let fileSize = try? handle.seekToEnd(), fileSize > 22 else { return nil }
+        let tailLength = min(fileSize, 65557)
+        try? handle.seek(toOffset: fileSize - tailLength)
+        guard let tail = try? handle.read(upToCount: Int(tailLength)), tail.count >= 22 else { return nil }
+        var eocdOffset: Int? = nil
+        var i = tail.count - 22
+        while i >= 0 {
+            if tail[i] == 0x50, tail[i + 1] == 0x4B, tail[i + 2] == 0x05, tail[i + 3] == 0x06 {
+                eocdOffset = i
+                break
+            }
+            i -= 1
+        }
+        guard let eocd = eocdOffset else { return nil }
+        func u16(_ o: Int) -> Int { Int(tail[o]) | (Int(tail[o + 1]) << 8) }
+        func u32(_ o: Int) -> UInt64 {
+            UInt64(tail[o]) | (UInt64(tail[o + 1]) << 8) |
+            (UInt64(tail[o + 2]) << 16) | (UInt64(tail[o + 3]) << 24)
+        }
+        let entryCount = u16(eocd + 10)
+        let cdOffset = u32(eocd + 16)
+        guard entryCount > 0, entryCount != 0xFFFF, cdOffset < fileSize else { return nil }
+        try? handle.seek(toOffset: cdOffset)
+        guard let cd = try? handle.read(upToCount: Int(min(fileSize - cdOffset, 32 * 1024 * 1024))) else { return nil }
+        func cdU16(_ o: Int) -> Int { Int(cd[o]) | (Int(cd[o + 1]) << 8) }
+        func cdU32(_ o: Int) -> UInt64 {
+            UInt64(cd[o]) | (UInt64(cd[o + 1]) << 8) |
+            (UInt64(cd[o + 2]) << 16) | (UInt64(cd[o + 3]) << 24)
+        }
+
+        struct Entry { var rel: String; var method: Int; var compressed: UInt64; var uncompressed: UInt64; var localOffset: UInt64 }
+        var appName: String? = nil
+        var wanted: [Entry] = []
+        var total: UInt64 = 0
+        var pos = 0
+        for _ in 0..<entryCount {
+            guard pos + 46 <= cd.count,
+                  cd[pos] == 0x50, cd[pos + 1] == 0x4B, cd[pos + 2] == 0x01, cd[pos + 3] == 0x02 else { break }
+            let method = cdU16(pos + 10)
+            let compressed = cdU32(pos + 20)
+            let uncompressed = cdU32(pos + 24)
+            let nameLength = cdU16(pos + 28)
+            let extraLength = cdU16(pos + 30)
+            let commentLength = cdU16(pos + 32)
+            let localOffset = cdU32(pos + 42)
+            let nameStart = pos + 46
+            guard nameStart + nameLength <= cd.count else { break }
+            let name = String(decoding: cd[nameStart..<(nameStart + nameLength)], as: UTF8.self)
+            pos = nameStart + nameLength + extraLength + commentLength
+            let parts = name.split(separator: "/").map(String.init)
+            guard parts.count >= 3, parts[0] == "Payload", parts[1].hasSuffix(".app") else { continue }
+            if appName == nil { appName = parts[1] }
+            guard parts[1] == appName else { continue }
+            let rel = parts.dropFirst(2)
+            let keep = rel == ["Info.plist"] || rel == ["Assets.car"]
+                || (rel.count == 1 && rel[0].lowercased().hasSuffix(".png"))
+                || rel[0].hasSuffix(".icon")
+            guard keep, uncompressed > 0, uncompressed < 80 * 1024 * 1024,
+                  compressed != 0xFFFF_FFFF, localOffset != 0xFFFF_FFFF else { continue }
+            total += uncompressed
+            guard total < 160 * 1024 * 1024 else { continue }
+            wanted.append(Entry(rel: rel.joined(separator: "/"), method: method,
+                                compressed: compressed, uncompressed: uncompressed,
+                                localOffset: localOffset))
+        }
+        guard let appName, wanted.contains(where: { $0.rel == "Info.plist" }) else { return nil }
+
+        let fm = FileManager.default
+        let tempRoot = fm.temporaryDirectory
+            .appendingPathComponent("LCCertSignIcon-\(UUID().uuidString)", isDirectory: true)
+        let bundleURL = tempRoot.appendingPathComponent(appName, isDirectory: true)
+        do {
+            try fm.createDirectory(at: bundleURL, withIntermediateDirectories: true)
+            for entry in wanted {
+                try? handle.seek(toOffset: entry.localOffset)
+                guard let local = try? handle.read(upToCount: 30), local.count == 30,
+                      local[0] == 0x50, local[1] == 0x4B, local[2] == 0x03, local[3] == 0x04 else { continue }
+                let localName = Int(local[26]) | (Int(local[27]) << 8)
+                let localExtra = Int(local[28]) | (Int(local[29]) << 8)
+                try? handle.seek(toOffset: entry.localOffset + 30 + UInt64(localName + localExtra))
+                guard let payload = try? handle.read(upToCount: Int(entry.compressed)),
+                      payload.count == Int(entry.compressed) else { continue }
+                let data: Data?
+                if entry.method == 0 {
+                    data = payload
+                } else if entry.method == 8 {
+                    data = inflate(payload, expected: Int(entry.uncompressed))
+                } else {
+                    data = nil
+                }
+                guard let data else { continue }
+                let dest = bundleURL.appendingPathComponent(entry.rel)
+                try fm.createDirectory(at: dest.deletingLastPathComponent(),
+                                       withIntermediateDirectories: true)
+                try data.write(to: dest)
+            }
+            return bundleURL
+        } catch {
+            try? fm.removeItem(at: tempRoot)
+            return nil
+        }
+    }
+
+    /// Render + cache the icon PNG. Call on the main queue
+    /// (IconServices path touches UIScreen).
+    @discardableResult
+    static func renderIcon(bundleURL: URL, to cacheURL: URL) -> Bool {
+        var image = UIImage.generateIcon(forBundleURL: bundleURL, style: .Light, hasBorder: true)
+        if image == nil || image!.size.width < 8 {
+            // Fallback: largest root icon png in the bundle.
+            let fm = FileManager.default
+            let pngs = (try? fm.contentsOfDirectory(at: bundleURL, includingPropertiesForKeys: [.fileSizeKey]))?
+                .filter { $0.pathExtension.lowercased() == "png" }
+                .sorted {
+                    let a = (try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    let b = (try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                    return a > b
+                } ?? []
+            for png in pngs {
+                if let data = try? Data(contentsOf: png), let img = UIImage(data: data) {
+                    image = img
+                    break
+                }
+            }
+        }
+        guard let image, image.size.width >= 8,
+              let png = image.pngData() else { return false }
+        try? FileManager.default.createDirectory(
+            at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
+        return (try? png.write(to: cacheURL, options: .atomic)) != nil
+    }
+
+    private static func inflate(_ data: Data, expected: Int) -> Data? {
+        var output = Data(count: expected)
+        let written = output.withUnsafeMutableBytes { dst -> Int in
+            data.withUnsafeBytes { src -> Int in
+                guard let dstBase = dst.baseAddress?.assumingMemoryBound(to: UInt8.self),
+                      let srcBase = src.baseAddress?.assumingMemoryBound(to: UInt8.self) else { return 0 }
+                return compression_decode_buffer(dstBase, expected, srcBase, data.count, nil, COMPRESSION_ZLIB)
+            }
+        }
+        guard written == expected else { return nil }
+        return output
+    }
+}
+
 // MARK: - Persistent projects / outputs (Custom v33)
 //
 // LCSign-style layout: 项目 (imported IPAs, kept across launches,
@@ -372,6 +533,13 @@ enum LCCertSignStore {
     static func outputURL(_ output: LCCertSignOutput) -> URL {
         outputsDir.appendingPathComponent(output.fileName)
     }
+    // Custom V3: cached real app icons.
+    static func projectIconURL(_ project: LCCertSignProject) -> URL {
+        projectDir(project.id).appendingPathComponent("icon.png")
+    }
+    static func outputIconURL(_ output: LCCertSignOutput) -> URL {
+        outputsDir.appendingPathComponent("\(output.id)-icon.png")
+    }
 
     static func loadProjects() -> [LCCertSignProject] {
         loadMetas(in: projectsDir, metaName: "meta.json")
@@ -414,6 +582,7 @@ enum LCCertSignStore {
     }
     static func deleteOutput(_ output: LCCertSignOutput) {
         try? FileManager.default.removeItem(at: outputURL(output))
+        try? FileManager.default.removeItem(at: outputIconURL(output))
         try? FileManager.default.removeItem(at: outputsDir.appendingPathComponent("\(output.id).json"))
     }
     static func fileSizeText(_ url: URL) -> String {
@@ -485,6 +654,8 @@ final class LCCertSignModel: ObservableObject {
         didSet { UserDefaults.standard.set(globalDeleteAfterInstall, forKey: "LCCertSignDeleteAfterInstall") }
     }
     @Published var toast: String? = nil
+    // Custom V3: bumped when an icon cache lands, rows reload.
+    @Published var iconVersion: Int = 0
 
     func showToast(_ text: String) {
         toast = text
@@ -502,6 +673,45 @@ final class LCCertSignModel: ObservableObject {
         debPlugins = LCCertSignDebStore.loadAll()
         adoptStoreInboxIfNeeded()
         adoptLegacyProjectIfNeeded()
+        ensureIcons()
+    }
+
+    /// Custom V3: backfill real icons for projects/outputs that
+    /// have none cached yet (including ones from before V3).
+    func ensureIcons() {
+        var jobs: [(ipa: URL, cache: URL)] = []
+        for project in LCCertSignStore.loadProjects() {
+            let cache = LCCertSignStore.projectIconURL(project)
+            if !FileManager.default.fileExists(atPath: cache.path),
+               !FileManager.default.fileExists(atPath: cache.path + ".failed") {
+                jobs.append((LCCertSignStore.projectIPA(project), cache))
+            }
+        }
+        for output in LCCertSignStore.loadOutputs() {
+            let cache = LCCertSignStore.outputIconURL(output)
+            if !FileManager.default.fileExists(atPath: cache.path),
+               !FileManager.default.fileExists(atPath: cache.path + ".failed") {
+                jobs.append((LCCertSignStore.outputURL(output), cache))
+            }
+        }
+        guard !jobs.isEmpty else { return }
+        DispatchQueue.global(qos: .utility).async {
+            for job in jobs {
+                guard let bundle = LCCertSignIconExtractor.extractIconBundle(from: job.ipa) else {
+                    try? Data().write(to: URL(fileURLWithPath: job.cache.path + ".failed"))
+                    continue
+                }
+                DispatchQueue.main.async {
+                    let ok = LCCertSignIconExtractor.renderIcon(bundleURL: bundle, to: job.cache)
+                    try? FileManager.default.removeItem(at: bundle.deletingLastPathComponent())
+                    if ok {
+                        self.iconVersion += 1
+                    } else {
+                        try? Data().write(to: URL(fileURLWithPath: job.cache.path + ".failed"))
+                    }
+                }
+            }
+        }
     }
 
     func reloadCertificates() {
@@ -1060,7 +1270,7 @@ struct LCCertSignView: View {
                         LCCertSignProjectDetailView(model: model, projectID: project.id)
                     } label: {
                         HStack(spacing: 12) {
-                            appIconPlaceholder(name: project.appName)
+                            LCCertSignAppIconView(name: project.appName, iconURL: LCCertSignStore.projectIconURL(project)).id(model.iconVersion)
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(project.appName.isEmpty ? project.fileName : project.appName)
                                     .lineLimit(1)
@@ -1128,6 +1338,22 @@ struct LCCertSignView: View {
     }
 }
 
+/// Custom V3: real cached icon, letter tile as fallback.
+private struct LCCertSignAppIconView: View {
+    let name: String
+    let iconURL: URL
+    var body: some View {
+        if let image = UIImage(contentsOfFile: iconURL.path) {
+            Image(uiImage: image)
+                .resizable()
+                .frame(width: 44, height: 44)
+                .clipShape(RoundedRectangle(cornerRadius: 10))
+        } else {
+            appIconPlaceholder(name: name)
+        }
+    }
+}
+
 private func appIconPlaceholder(name: String) -> some View {
     ZStack {
         RoundedRectangle(cornerRadius: 10)
@@ -1148,7 +1374,7 @@ struct LCCertSignOutputRow: View {
 
     var body: some View {
         HStack(spacing: 12) {
-            appIconPlaceholder(name: output.appName)
+            LCCertSignAppIconView(name: output.appName, iconURL: LCCertSignStore.outputIconURL(output)).id(model.iconVersion)
             VStack(alignment: .leading, spacing: 3) {
                 Text(output.appName.isEmpty ? output.fileName : output.appName)
                     .lineLimit(1)
@@ -1295,7 +1521,7 @@ struct LCCertSignProjectDetailView: View {
     private func headerSection(_ project: LCCertSignProject) -> some View {
         Section {
             HStack(spacing: 12) {
-                appIconPlaceholder(name: project.appName)
+                LCCertSignAppIconView(name: project.appName, iconURL: LCCertSignStore.projectIconURL(project)).id(model.iconVersion)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(project.appName.isEmpty ? project.fileName : project.appName)
                         .font(.headline)

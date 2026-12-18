@@ -533,8 +533,6 @@ struct LCSandboxSettingsView: View {
                 }
             } header: {
                 Text("容器壁纸".loc)
-            } footer: {
-                Text("壁纸显示在容器页背景，图标浮在上面，跟手机桌面一样。".loc)
             }
 
             Section {
