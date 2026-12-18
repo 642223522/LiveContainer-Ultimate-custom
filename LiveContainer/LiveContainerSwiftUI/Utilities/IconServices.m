@@ -279,24 +279,55 @@ CGImageRef loadCGImageFromURL(NSURL *url) {
 }
 
 @implementation UIImage(LiveContainer)
+
+// Custom V4: exception-proof entry point for untrusted bundles
+// (cert-sign icon extraction). NSException from private
+// IconServices becomes nil instead of crashing the app.
++ (instancetype)lc_generateIconSafelyForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder {
+    if (!url) return nil;
+    @try {
+        return [self generateIconForBundleURL:url style:style hasBorder:hasBorder];
+    } @catch (NSException *exception) {
+        NSLog(@"[LCCertSignIcon] generateIcon exception: %@", exception);
+        return nil;
+    } @catch (id exception) {
+        NSLog(@"[LCCertSignIcon] generateIcon unknown exception");
+        return nil;
+    }
+}
+
 + (instancetype)generateIconForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder {
+    if (!url) return nil;
     static dispatch_once_t onceToken;
+    static BOOL iconServicesReady = NO;
     dispatch_once(&onceToken, ^{
         iconsNeedToGenerateOriginalIcon = [NSMutableSet new];
-        
+
         void* handle = dlopen("/System/Library/PrivateFrameworks/IconServices.framework/IconServices", RTLD_LAZY|RTLD_GLOBAL);
-        assert(handle);
+        if (!handle) return;
 
         Class isBundleClass = PrivClass(ISBundleIcon);
-        Method originalGetProviderMethod = class_getInstanceMethod(isBundleClass, @selector(makeResourceProvider));
+        Method originalGetProviderMethod = isBundleClass ? class_getInstanceMethod(isBundleClass, @selector(makeResourceProvider)) : NULL;
+        Method fakeGetProviderMethod = class_getInstanceMethod(ISBundleIconFake.class, @selector(makeResourceProvider));
+        if (!originalGetProviderMethod || !fakeGetProviderMethod) return;
         class_addMethod(isBundleClass, @selector(makeResourceProviderOrignal), method_getImplementation(originalGetProviderMethod), method_getTypeEncoding(originalGetProviderMethod));
-        method_exchangeImplementations(originalGetProviderMethod, class_getInstanceMethod(ISBundleIconFake.class, @selector(makeResourceProvider)));
+        method_exchangeImplementations(originalGetProviderMethod, fakeGetProviderMethod);
 
         // stop IFBundle from trying to connect to lsd database
-        method_exchangeImplementations(class_getInstanceMethod(PrivClass(IFBundle), @selector(platform)), class_getInstanceMethod(IFBundleFake.class, @selector(platform)));
+        Method platformMethod = PrivClass(IFBundle) ? class_getInstanceMethod(PrivClass(IFBundle), @selector(platform)) : NULL;
+        Method fakePlatformMethod = class_getInstanceMethod(IFBundleFake.class, @selector(platform));
+        if (platformMethod && fakePlatformMethod) {
+            method_exchangeImplementations(platformMethod, fakePlatformMethod);
+        }
         // stop LSBundleIcon from trying to connect to lsd database
-        method_exchangeImplementations(class_getInstanceMethod(PrivClass(LSApplicationRecord), @selector(initWithURL:allowPlaceholder:error:)), class_getInstanceMethod(LSApplicationRecordFake.class, @selector(initWithURL:allowPlaceholder:error:)));
+        Method recordInitMethod = PrivClass(LSApplicationRecord) ? class_getInstanceMethod(PrivClass(LSApplicationRecord), @selector(initWithURL:allowPlaceholder:error:)) : NULL;
+        Method fakeRecordInitMethod = class_getInstanceMethod(LSApplicationRecordFake.class, @selector(initWithURL:allowPlaceholder:error:));
+        if (recordInitMethod && fakeRecordInitMethod) {
+            method_exchangeImplementations(recordInitMethod, fakeRecordInitMethod);
+        }
+        iconServicesReady = YES;
     });
+    if (!iconServicesReady) return nil;
     
     if(@available(iOS 18.0, *)) {
         
@@ -306,8 +337,10 @@ CGImageRef loadCGImageFromURL(NSURL *url) {
     
     ISBundleIcon* icon = [[PrivClass(ISBundleIcon) alloc] initWithBundleURL:url];
     ISImageDescriptor *descriptor = [PrivClass(ISImageDescriptor) imageDescriptorNamed:@"com.apple.IconServices.ImageDescriptor.HomeScreen"];
-    
+    if (!icon || !descriptor) return nil;
+
     ISGenerationRequest* request = [[PrivClass(ISGenerationRequest) alloc] init];
+    if (!request) return nil;
     [request setIcon:(ISConcreteIcon*)icon];
     [request setImageDescriptor:descriptor];
     
@@ -340,12 +373,13 @@ CGImageRef loadCGImageFromURL(NSURL *url) {
     }
     
     IFImage* ifImage = [request generateImageReturningRecordIdentifiers:nil];
-    CGImageRef imageRef = [ifImage CGImage];
-    
+    CGImageRef imageRef = ifImage ? [ifImage CGImage] : NULL;
+
     if(style == Original) {
         [iconsNeedToGenerateOriginalIcon removeObject:icon];
     }
 
+    if (!imageRef) return nil;
     return [UIImage imageWithCGImage:imageRef];
 }
 

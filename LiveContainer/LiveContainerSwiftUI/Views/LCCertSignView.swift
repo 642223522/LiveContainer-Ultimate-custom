@@ -306,18 +306,47 @@ enum LCCertSignIPAPeek {
     }
 }
 
-// MARK: - App icon extraction (Custom V3)
+// MARK: - App icon extraction (Custom V3, hardened V4)
 //
 // 项目/应用 rows show the real app icon. Only the icon-bearing
 // files are pulled out of the IPA (Info.plist + Assets.car +
-// root icon pngs + .icon bundle) into a temp .app, then the
-// same IconServices path the container uses for guests renders
-// it; the PNG is cached next to the project/output. Existing
-// projects/outputs are backfilled lazily on list load.
+// root icon pngs + .icon bundle) into a scratch .app under
+// Documents, and the PNG is cached next to the project/output.
+// Existing projects/outputs are backfilled lazily on list load.
+//
+// V4 crash fix: V3 rendered every icon through the private
+// IconServices path on an incomplete temp bundle (no executable,
+// no PkgInfo, in temporaryDirectory) with no exception guard —
+// entering the cert tab crashed on device, and because the
+// .failed marker was only written after rendering, it crashed
+// on every entry. Now, in order:
+//   1. loose icon PNGs from the bundle root (named in Info.plist
+//      CFBundleIcons/CFBundleIconFiles first) — no IconServices;
+//   2. only if none, the @try/@catch-wrapped generateIcon on a
+//      completed bundle (PkgInfo + placeholder executable,
+//      parseable Info.plist with CFBundleIdentifier required);
+//   3. the .failed marker is written BEFORE any attempt and
+//      removed on success, so even a hard crash cannot retry.
+// Icon extraction must never crash the tab.
 
 enum LCCertSignIconExtractor {
+    private static let maxAssetsCarBytes: UInt64 = 30 * 1024 * 1024
+    private static let maxTotalBytes: UInt64 = 60 * 1024 * 1024
+    private static let maxCacheBytes = 2 * 1024 * 1024
+
+    /// Scratch root under Documents (not temporaryDirectory:
+    /// IconServices/IFBundle behave badly on tmp bundles).
+    static var scratchRoot: URL {
+        LCPath.docPath.appendingPathComponent("CertSignIconTmp", isDirectory: true)
+    }
+
+    /// Remove scratch leftovers from a previous (crashed) run.
+    static func cleanScratch() {
+        try? FileManager.default.removeItem(at: scratchRoot)
+    }
+
     /// Extract a minimal .app bundle for icon rendering.
-    /// Returns the temp .app URL (caller deletes its parent).
+    /// Returns the scratch .app URL (caller deletes its parent).
     static func extractIconBundle(from ipa: URL) -> URL? {
         guard let handle = try? FileHandle(forReadingFrom: ipa) else { return nil }
         defer { try? handle.close() }
@@ -375,13 +404,16 @@ enum LCCertSignIconExtractor {
             if appName == nil { appName = parts[1] }
             guard parts[1] == appName else { continue }
             let rel = parts.dropFirst(2)
-            let keep = rel == ["Info.plist"] || rel == ["Assets.car"]
+            guard !rel.contains("..") else { continue }
+            let keep = rel == ["Info.plist"] || rel == ["Assets.car"] || rel == ["PkgInfo"]
                 || (rel.count == 1 && rel[0].lowercased().hasSuffix(".png"))
                 || rel[0].hasSuffix(".icon")
-            guard keep, uncompressed > 0, uncompressed < 80 * 1024 * 1024,
+            guard keep, uncompressed > 0,
                   compressed != 0xFFFF_FFFF, localOffset != 0xFFFF_FFFF else { continue }
+            // V4 caps: Assets.car alone, and total extracted.
+            if rel == ["Assets.car"], uncompressed > maxAssetsCarBytes { continue }
+            guard uncompressed <= maxTotalBytes, total + uncompressed <= maxTotalBytes else { continue }
             total += uncompressed
-            guard total < 160 * 1024 * 1024 else { continue }
             wanted.append(Entry(rel: rel.joined(separator: "/"), method: method,
                                 compressed: compressed, uncompressed: uncompressed,
                                 localOffset: localOffset))
@@ -389,9 +421,9 @@ enum LCCertSignIconExtractor {
         guard let appName, wanted.contains(where: { $0.rel == "Info.plist" }) else { return nil }
 
         let fm = FileManager.default
-        let tempRoot = fm.temporaryDirectory
-            .appendingPathComponent("LCCertSignIcon-\(UUID().uuidString)", isDirectory: true)
-        let bundleURL = tempRoot.appendingPathComponent(appName, isDirectory: true)
+        let scratch = scratchRoot
+            .appendingPathComponent(UUID().uuidString, isDirectory: true)
+        let bundleURL = scratch.appendingPathComponent(appName, isDirectory: true)
         do {
             try fm.createDirectory(at: bundleURL, withIntermediateDirectories: true)
             for entry in wanted {
@@ -417,37 +449,154 @@ enum LCCertSignIconExtractor {
                                        withIntermediateDirectories: true)
                 try data.write(to: dest)
             }
+            completeBundle(bundleURL)
             return bundleURL
         } catch {
-            try? fm.removeItem(at: tempRoot)
+            try? fm.removeItem(at: scratch)
             return nil
         }
     }
 
-    /// Render + cache the icon PNG. Call on the main queue
-    /// (IconServices path touches UIScreen).
-    @discardableResult
-    static func renderIcon(bundleURL: URL, to cacheURL: URL) -> Bool {
-        var image = UIImage.generateIcon(forBundleURL: bundleURL, style: .Light, hasBorder: true)
-        if image == nil || image!.size.width < 8 {
-            // Fallback: largest root icon png in the bundle.
-            let fm = FileManager.default
-            let pngs = (try? fm.contentsOfDirectory(at: bundleURL, includingPropertiesForKeys: [.fileSizeKey]))?
-                .filter { $0.pathExtension.lowercased() == "png" }
-                .sorted {
-                    let a = (try? $0.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                    let b = (try? $1.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
-                    return a > b
-                } ?? []
-            for png in pngs {
-                if let data = try? Data(contentsOf: png), let img = UIImage(data: data) {
-                    image = img
-                    break
-                }
+    /// Parsed Info.plist of the scratch bundle, if parseable.
+    static func infoPlist(bundleURL: URL) -> [String: Any]? {
+        let url = bundleURL.appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: url),
+              let plist = try? PropertyListSerialization.propertyList(
+                  from: data, options: [], format: nil),
+              let dict = plist as? [String: Any] else { return nil }
+        return dict
+    }
+
+    /// V4: make the scratch bundle complete-ish so IconServices
+    /// sees a plausible .app: PkgInfo + empty executable file
+    /// named by CFBundleExecutable (only when missing).
+    private static func completeBundle(_ bundleURL: URL) {
+        let fm = FileManager.default
+        let pkgInfo = bundleURL.appendingPathComponent("PkgInfo")
+        if !fm.fileExists(atPath: pkgInfo.path) {
+            try? Data("APPL????".utf8).write(to: pkgInfo)
+        }
+        if let executable = infoPlist(bundleURL: bundleURL)?["CFBundleExecutable"] as? String,
+           !executable.isEmpty, !executable.contains("/") {
+            let exeURL = bundleURL.appendingPathComponent(executable)
+            if !fm.fileExists(atPath: exeURL.path) {
+                try? Data().write(to: exeURL)
             }
         }
-        guard let image, image.size.width >= 8,
-              let png = image.pngData() else { return false }
+    }
+
+    /// Icon file base names declared in Info.plist
+    /// (CFBundleIcons > CFBundlePrimaryIcon > CFBundleIconFiles,
+    /// plus legacy top-level CFBundleIconFiles / CFBundleIconFile).
+    private static func declaredIconNames(_ plist: [String: Any]?) -> [String] {
+        guard let plist else { return [] }
+        var names: [String] = []
+        if let icons = plist["CFBundleIcons"] as? [String: Any],
+           let primary = icons["CFBundlePrimaryIcon"] as? [String: Any],
+           let files = primary["CFBundleIconFiles"] as? [String] {
+            names += files
+        }
+        if let files = plist["CFBundleIconFiles"] as? [String] {
+            names += files
+        }
+        if let file = plist["CFBundleIconFile"] as? String {
+            names.append(file)
+        }
+        return names.map { name in
+            name.hasSuffix(".png") ? String(name.dropLast(4)) : name
+        }
+    }
+
+    private static func pixelSize(_ image: UIImage) -> (width: Int, height: Int) {
+        if let cg = image.cgImage {
+            return (cg.width, cg.height)
+        }
+        return (Int(image.size.width * image.scale),
+                Int(image.size.height * image.scale))
+    }
+
+    /// V4 step 1: loose icon PNGs, no IconServices involved.
+    /// Declared icon names first (largest valid >= 60px), then
+    /// any root png whose name contains "icon" (launch images
+    /// excluded by that filter). Nil if nothing qualifies.
+    private static func looseIcon(bundleURL: URL, plist: [String: Any]?) -> UIImage? {
+        let fm = FileManager.default
+        let pngs = (try? fm.contentsOfDirectory(
+            at: bundleURL, includingPropertiesForKeys: [.fileSizeKey]))?
+            .filter { $0.pathExtension.lowercased() == "png" } ?? []
+        guard !pngs.isEmpty else { return nil }
+
+        func best(_ candidates: [URL]) -> UIImage? {
+            var winner: UIImage? = nil
+            var winnerArea = 0
+            for url in candidates {
+                let size = (try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize) ?? 0
+                guard size > 0, size <= maxCacheBytes,
+                      let data = try? Data(contentsOf: url),
+                      let image = UIImage(data: data) else { continue }
+                let px = pixelSize(image)
+                guard px.width >= 60, px.height >= 60 else { continue }
+                let area = px.width * px.height
+                if area > winnerArea {
+                    winnerArea = area
+                    winner = image
+                }
+            }
+            return winner
+        }
+
+        let declared = declaredIconNames(plist).map { $0.lowercased() }
+        if !declared.isEmpty {
+            let named = pngs.filter { url in
+                let base = url.deletingPathExtension().lastPathComponent.lowercased()
+                return declared.contains { name in
+                    base == name || base.hasPrefix(name + "@") || base.hasPrefix(name + "~")
+                }
+            }
+            if let image = best(named) { return image }
+        }
+        let iconish = pngs.filter {
+            $0.lastPathComponent.lowercased().contains("icon")
+        }
+        return best(iconish)
+    }
+
+    /// Downscale to at most 180px on the longest side.
+    private static func downscaled(_ image: UIImage) -> UIImage {
+        let px = pixelSize(image)
+        let longest = max(px.width, px.height)
+        guard longest > 180, px.width > 0, px.height > 0 else { return image }
+        let ratio = 180.0 / Double(longest)
+        let size = CGSize(width: Double(px.width) * ratio,
+                          height: Double(px.height) * ratio)
+        let format = UIGraphicsImageRendererFormat()
+        format.scale = 1
+        format.opaque = false
+        return UIGraphicsImageRenderer(size: size, format: format).image { _ in
+            image.draw(in: CGRect(origin: .zero, size: size))
+        }
+    }
+
+    /// Render + cache the icon PNG. Call on the main queue
+    /// (IconServices path touches UIScreen). Never throws;
+    /// false means "keep the letter tile".
+    @discardableResult
+    static func renderIcon(bundleURL: URL, to cacheURL: URL) -> Bool {
+        let plist = infoPlist(bundleURL: bundleURL)
+        var image = looseIcon(bundleURL: bundleURL, plist: plist)
+        if image == nil {
+            // V4 step 2: IconServices only via the @try/@catch
+            // wrapper, and only for a parseable bundle with a
+            // real CFBundleIdentifier.
+            guard let plist,
+                  let bundleID = plist["CFBundleIdentifier"] as? String,
+                  !bundleID.isEmpty else { return false }
+            image = UIImage.lc_generateIconSafely(
+                forBundleURL: bundleURL, style: .Light, hasBorder: true)
+        }
+        guard let image, pixelSize(image).width >= 8,
+              let png = downscaled(image).pngData(),
+              png.count <= maxCacheBytes else { return false }
         try? FileManager.default.createDirectory(
             at: cacheURL.deletingLastPathComponent(), withIntermediateDirectories: true)
         return (try? png.write(to: cacheURL, options: .atomic)) != nil
@@ -583,6 +732,8 @@ enum LCCertSignStore {
     static func deleteOutput(_ output: LCCertSignOutput) {
         try? FileManager.default.removeItem(at: outputURL(output))
         try? FileManager.default.removeItem(at: outputIconURL(output))
+        try? FileManager.default.removeItem(
+            at: URL(fileURLWithPath: outputIconURL(output).path + ".failed"))
         try? FileManager.default.removeItem(at: outputsDir.appendingPathComponent("\(output.id).json"))
     }
     static func fileSizeText(_ url: URL) -> String {
@@ -676,41 +827,66 @@ final class LCCertSignModel: ObservableObject {
         ensureIcons()
     }
 
-    /// Custom V3: backfill real icons for projects/outputs that
-    /// have none cached yet (including ones from before V3).
+    // Custom V4: one icon backfill pass at a time.
+    private var iconJobsInFlight = false
+
+    /// Backfill real icons for projects/outputs that have none
+    /// cached yet (including ones from before V3). Sequential,
+    /// one IPA at a time; the .failed marker is written BEFORE
+    /// each attempt and removed on success, so a bad IPA can
+    /// never crash-loop the tab on every entry.
     func ensureIcons() {
+        guard !iconJobsInFlight else { return }
+        let fm = FileManager.default
+        func needsIcon(_ cache: URL) -> Bool {
+            if fm.fileExists(atPath: cache.path + ".failed") { return false }
+            guard fm.fileExists(atPath: cache.path) else { return true }
+            let size = ((try? fm.attributesOfItem(atPath: cache.path))?[.size]
+                as? NSNumber)?.intValue ?? 0
+            return size <= 0 || size > 2 * 1024 * 1024
+        }
         var jobs: [(ipa: URL, cache: URL)] = []
         for project in LCCertSignStore.loadProjects() {
             let cache = LCCertSignStore.projectIconURL(project)
-            if !FileManager.default.fileExists(atPath: cache.path),
-               !FileManager.default.fileExists(atPath: cache.path + ".failed") {
+            if needsIcon(cache) {
                 jobs.append((LCCertSignStore.projectIPA(project), cache))
             }
         }
         for output in LCCertSignStore.loadOutputs() {
             let cache = LCCertSignStore.outputIconURL(output)
-            if !FileManager.default.fileExists(atPath: cache.path),
-               !FileManager.default.fileExists(atPath: cache.path + ".failed") {
+            if needsIcon(cache) {
                 jobs.append((LCCertSignStore.outputURL(output), cache))
             }
         }
         guard !jobs.isEmpty else { return }
-        DispatchQueue.global(qos: .utility).async {
+        iconJobsInFlight = true
+        Task { @MainActor in
+            await Task.detached(priority: .utility) {
+                LCCertSignIconExtractor.cleanScratch()
+            }.value
             for job in jobs {
-                guard let bundle = LCCertSignIconExtractor.extractIconBundle(from: job.ipa) else {
-                    try? Data().write(to: URL(fileURLWithPath: job.cache.path + ".failed"))
-                    continue
-                }
-                DispatchQueue.main.async {
-                    let ok = LCCertSignIconExtractor.renderIcon(bundleURL: bundle, to: job.cache)
-                    try? FileManager.default.removeItem(at: bundle.deletingLastPathComponent())
-                    if ok {
-                        self.iconVersion += 1
-                    } else {
-                        try? Data().write(to: URL(fileURLWithPath: job.cache.path + ".failed"))
-                    }
+                let marker = URL(fileURLWithPath: job.cache.path + ".failed")
+                // Marker first: any failure — including a hard
+                // crash inside private IconServices — leaves it
+                // in place and this IPA is never retried.
+                try? FileManager.default.createDirectory(
+                    at: marker.deletingLastPathComponent(),
+                    withIntermediateDirectories: true)
+                try? Data().write(to: marker)
+                let bundle = await Task.detached(priority: .utility) {
+                    LCCertSignIconExtractor.extractIconBundle(from: job.ipa)
+                }.value
+                guard let bundle else { continue }
+                let ok = LCCertSignIconExtractor.renderIcon(
+                    bundleURL: bundle, to: job.cache)
+                try? FileManager.default.removeItem(
+                    at: bundle.deletingLastPathComponent())
+                if ok {
+                    try? FileManager.default.removeItem(at: marker)
+                    self.iconVersion += 1
                 }
             }
+            self.iconJobsInFlight = false
         }
     }
 
@@ -1343,7 +1519,11 @@ private struct LCCertSignAppIconView: View {
     let name: String
     let iconURL: URL
     var body: some View {
-        if let image = UIImage(contentsOfFile: iconURL.path) {
+        // V4: never decode an oversized/corrupt cache file.
+        let cacheSize = ((try? FileManager.default.attributesOfItem(
+            atPath: iconURL.path))?[.size] as? NSNumber)?.intValue ?? 0
+        if cacheSize > 0, cacheSize <= 2 * 1024 * 1024,
+           let image = UIImage(contentsOfFile: iconURL.path) {
             Image(uiImage: image)
                 .resizable()
                 .frame(width: 44, height: 44)
