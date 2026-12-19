@@ -77,6 +77,10 @@ echo "==> Applying SideStore session-share patch (custom V8: keychain dedupe + s
 git -C "$TARGET_DIR" apply --check "$SCRIPT_DIR/sidestore-6c257acf-session-share.patch"
 git -C "$TARGET_DIR" apply "$SCRIPT_DIR/sidestore-6c257acf-session-share.patch"
 
+echo "==> Applying SideStore refresh-fix patch (custom V10: no silent refresh no-op)"
+git -C "$TARGET_DIR" apply --check "$SCRIPT_DIR/sidestore-6c257acf-refresh-fix.patch"
+git -C "$TARGET_DIR" apply "$SCRIPT_DIR/sidestore-6c257acf-refresh-fix.patch"
+
 echo "==> Verifying applied diffs"
 git -C "$TARGET_DIR/Dependencies/SideSign" diff --stat
 git -C "$TARGET_DIR" diff --stat

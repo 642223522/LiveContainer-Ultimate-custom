@@ -1,0 +1,108 @@
+diff --git a/AltStore/Core/Components/Keychain.swift b/AltStore/Core/Components/Keychain.swift
+index 28a977e..75da1a6 100644
+--- a/AltStore/Core/Components/Keychain.swift
++++ b/AltStore/Core/Components/Keychain.swift
+@@ -40,7 +40,14 @@ enum LCKeychainDedupe
+         var result: CFTypeRef?
+         guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+               let items = result as? [[String: Any]], !items.isEmpty
+-        else { return nil }
++        else {
++            // Custom V10: in some process shapes (LiveProcess
++            // extension) the cross-group query returns nothing
++            // even though the item exists in the default group.
++            // Fall back to the original KeychainAccess read so
++            // the guest never goes blind to its own session.
++            return try? Keychain.shared.keychain.getData(account)
++        }
+         let sorted = items.sorted {
+             let a = ($0[kSecAttrModificationDate as String] as? Date) ?? ($0[kSecAttrCreationDate as String] as? Date) ?? .distantPast
+             let b = ($1[kSecAttrModificationDate as String] as? Date) ?? ($1[kSecAttrCreationDate as String] as? Date) ?? .distantPast
+diff --git a/AltStore/Intents/App Intents/RefreshAllAppsIntent.swift b/AltStore/Intents/App Intents/RefreshAllAppsIntent.swift
+index c020307..b082ea2 100644
+--- a/AltStore/Intents/App Intents/RefreshAllAppsIntent.swift	
++++ b/AltStore/Intents/App Intents/RefreshAllAppsIntent.swift	
+@@ -236,8 +236,12 @@ private extension RefreshAllAppsIntent
+             }
+             
+             guard let operation else {
++                // Custom V10: never leave the continuation
++                // hanging (06:30 automation would silently
++                // never finish). Surface the failure.
+                 debugLog("[RefreshAllAppsIntent] backgroundRefresh instance is nil")
+-                return 
++                continuation.resume(throwing: OperationError.unknownResult)
++                return
+             }
+             
+             operation.ignoresServerNotFoundError = false
+diff --git a/AltStore/My Apps/MyAppsViewController.swift b/AltStore/My Apps/MyAppsViewController.swift
+index b84586f..68b3895 100644
+--- a/AltStore/My Apps/MyAppsViewController.swift	
++++ b/AltStore/My Apps/MyAppsViewController.swift	
+@@ -738,16 +738,25 @@ private extension MyAppsViewController
+         let group = AppManager.shared.refresh(installedApps, presentingViewController: self, group: self.isRefreshingAllApps ? self.refreshGroup : nil)
+         group.completionHandler = { (results) in
+             DispatchQueue.main.async {
++                // Custom V10: a cancelled refresh-all used to be
++                // swallowed here (no toast, no record, looked
++                // like the button did nothing). Surface it, and
++                // confirm success visibly too.
+                 let failures = results.compactMapValues { (result) -> Error? in
+                     switch result
+                     {
+-                    case .failure(let error) where error is CancellationError: return nil
+                     case .failure(let error): return error
+                     case .success: return nil
+                     }
+                 }
+                 
+-                guard !failures.isEmpty else { return }
++                guard !failures.isEmpty else {
++                    if self.isRefreshingAllApps
++                    {
++                        ToastView(text: "刷新完成", detailText: nil).show(in: self)
++                    }
++                    return
++                }
+                 
+                 if let failure = failures.first, results.count == 1
+                 {
+diff --git a/SideStore/Core/Operations/PipelineRunner.swift b/SideStore/Core/Operations/PipelineRunner.swift
+index a76344e..45bdc9e 100644
+--- a/SideStore/Core/Operations/PipelineRunner.swift
++++ b/SideStore/Core/Operations/PipelineRunner.swift
+@@ -103,8 +103,31 @@ final class PipelineRunner: Sendable
+                  handler: PipelineExecutionHandler,
+                  group: RefreshGroup) async throws -> RefreshGroup
+     {
+-        let operations = operations.filter { progress.progress(for: $0) == nil || progress.progress(for: $0)?.isCancelled == true }
+-        guard !operations.isEmpty else { throw OperationError.cancelled }
++        // Custom V10: a finished/cancelled Progress left in the
++        // registry (e.g. host intent refresh in the same process
++        // as the Side UI) must not silently filter out a new
++        // refresh. Clear stale entries; only genuinely running
++        // operations block, and blocking is an explicit error
++        // with a log record, never a silent cancellation.
++        let requestedOperations = operations
++        let operations = operations.filter { operation in
++            guard let existing = progress.progress(for: operation) else { return true }
++            if existing.isCancelled || existing.isFinished
++            {
++                progress.set(nil, for: operation)
++                return true
++            }
++            return false
++        }
++        guard !operations.isEmpty else {
++            let error = OperationError.invalidParameters("Refresh did not run: another operation for this app is already in progress. Wait for it to finish, then try again.")
++            group.error = error
++            for operation in requestedOperations {
++                let elapsed = CFAbsoluteTimeGetCurrent() - group.operationStartTime
++                operation.logSummary(status: "FAILED", elapsed: elapsed, error: error)
++            }
++            throw error
++        }
+         
+         let backgroundTaskID = await MainActor.run {
+             var taskID = UIBackgroundTaskIdentifier.invalid
