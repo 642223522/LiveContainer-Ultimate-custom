@@ -11,7 +11,7 @@ index c426783..3df5f16 100644
      
      private var portalProxy: DeveloperPortalProxyWithAuth {
          DeveloperPortalProxy.shared as! DeveloperPortalProxyWithAuth
-@@ -217,3 +219,377 @@ fileprivate extension DatabaseManager {
+@@ -217,3 +219,378 @@ fileprivate extension DatabaseManager {
          }
      }
  }

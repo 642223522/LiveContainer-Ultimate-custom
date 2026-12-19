@@ -1,7 +1,7 @@
 diff --git a/SideStore/Core/Auth/AuthManager.swift b/SideStore/Core/Auth/AuthManager.swift
 --- a/SideStore/Core/Auth/AuthManager.swift
 +++ b/SideStore/Core/Auth/AuthManager.swift
-@@ -570,9 +570,449 @@
+@@ -588,9 +588,449 @@
              DispatchQueue.global(qos: .utility).async {
                  while !group.progress.isFinished && !group.progress.isCancelled {
                      Thread.sleep(forTimeInterval: 1)
