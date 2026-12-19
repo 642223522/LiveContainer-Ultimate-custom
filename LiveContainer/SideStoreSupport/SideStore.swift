@@ -9,6 +9,24 @@ import Foundation
 import AppIntents
 import UserNotifications
 
+/// Custom V11: AppIntent perform() must throw an error Shortcuts
+/// can serialize. A bare NSError from the XPC refresh path gave
+/// LNPerformActionErrorCodeMalformedResponse on device. Mirror
+/// the guest's IntentError (CustomLocalizedStringResourceConvertible).
+@available(iOS 16.0, *)
+final class LCIntentError: NSError, CustomLocalizedStringResourceConvertible, @unchecked Sendable {
+    var localizedStringResource: LocalizedStringResource {
+        "\(self.localizedDescription)"
+    }
+    init(_ error: Error) {
+        let nsError = error as NSError
+        super.init(domain: nsError.domain, code: nsError.code, userInfo: nsError.userInfo)
+    }
+    required init?(coder: NSCoder) { super.init(coder: coder) }
+}
+
+struct LCIntentTimeout: Error {}
+
 @available(iOS 17.0, *)
 func performIntentRefresh(identifier: String, mangledTypeName: String, intentProgress: Progress) async throws {
     intentProgress.totalUnitCount = 100
@@ -30,7 +48,11 @@ public struct RefreshAllAppsWidgetIntent: AppIntent, ProgressReportingIntent
     
     public func perform() async throws -> some IntentResult
     {
-        try await performIntentRefresh(identifier: "RefreshAllAppsWidgetIntent", mangledTypeName: "9SideStore26RefreshAllAppsWidgetIntentV", intentProgress: progress)
+        do {
+            try await performIntentRefresh(identifier: "RefreshAllAppsWidgetIntent", mangledTypeName: "9SideStore26RefreshAllAppsWidgetIntentV", intentProgress: progress)
+        } catch {
+            throw LCIntentError(error)
+        }
         return .result()
     }
 }
@@ -60,7 +82,31 @@ public struct RefreshAllAppsIntent: AppIntent, CustomIntentMigratedAppIntent, Pr
     
     public func perform() async throws -> some IntentResult & ProvidesDialog
     {
-        try await performIntentRefresh(identifier: "RefreshAllIntent", mangledTypeName: "9SideStore20RefreshAllAppsIntentV", intentProgress: progress)
+        do {
+            // Custom V11: like the guest intent, ask to continue
+            // in foreground near the Shortcuts background limit
+            // instead of dying with a malformed response.
+            let deadline: ContinuousClock.Instant = .now + .seconds(27)
+            try await withThrowingTaskGroup(of: Void.self) { taskGroup in
+                taskGroup.addTask {
+                    try await performIntentRefresh(identifier: "RefreshAllIntent", mangledTypeName: "9SideStore20RefreshAllAppsIntentV", intentProgress: progress)
+                }
+                taskGroup.addTask {
+                    try await Task.sleep(until: deadline)
+                    throw LCIntentTimeout()
+                }
+                do {
+                    for try await _ in taskGroup.prefix(1) {
+                        taskGroup.cancelAll()
+                        break
+                    }
+                } catch is LCIntentTimeout {
+                    try await self.requestToContinueInForeground()
+                }
+            }
+        } catch {
+            throw LCIntentError(error)
+        }
         return .result(dialog: "All apps have been refreshed.")
     }
     
@@ -161,10 +207,21 @@ class RefreshHandler: NSObject, RefreshServer {
         }
 
         try await ensureSideStoreLaunched()
-        self.client?.refreshAllApps(withIdentifier: identifier, mangledTypeName: mangledName)
-
-        try await withUnsafeThrowingContinuation { c in
-            self.c = c
+        guard let client else {
+            throw NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "内嵌 SideStore 未就绪，请打开内嵌 SideStore 刷新"])
+        }
+        // Custom V11: store the continuation BEFORE dispatching.
+        // A fast guest reply (empty refresh) used to call
+        // finish() while c was still nil, losing the result and
+        // hanging/malforming the Shortcuts intent.
+        try await withUnsafeThrowingContinuation { (continuation: UnsafeContinuation<(), any Error>) in
+            self.c = continuation
+            client.refreshAllApps(withIdentifier: identifier, mangledTypeName: mangledName)
+            DispatchQueue.main.asyncAfter(deadline: .now() + 600) { [weak self] in
+                guard let self, let pending = self.c else { return }
+                self.c = nil
+                pending.resume(throwing: NSError(domain: "SideStore", code: 1, userInfo: [NSLocalizedDescriptionKey: "刷新超时（10 分钟无响应）"]))
+            }
         }
     }
 

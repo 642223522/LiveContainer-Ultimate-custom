@@ -81,6 +81,10 @@ echo "==> Applying SideStore refresh-fix patch (custom V10: no silent refresh no
 git -C "$TARGET_DIR" apply --check "$SCRIPT_DIR/sidestore-6c257acf-refresh-fix.patch"
 git -C "$TARGET_DIR" apply "$SCRIPT_DIR/sidestore-6c257acf-refresh-fix.patch"
 
+echo "==> Applying SideStore refresh-fix2 patch (custom V11: empty refresh is not success, every op leaves a record)"
+git -C "$TARGET_DIR" apply --check "$SCRIPT_DIR/sidestore-6c257acf-refresh-fix2.patch"
+git -C "$TARGET_DIR" apply "$SCRIPT_DIR/sidestore-6c257acf-refresh-fix2.patch"
+
 echo "==> Verifying applied diffs"
 git -C "$TARGET_DIR/Dependencies/SideSign" diff --stat
 git -C "$TARGET_DIR" diff --stat

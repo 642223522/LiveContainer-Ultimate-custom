@@ -1,0 +1,81 @@
+diff --git a/AltStore/My Apps/MyAppsViewController.swift b/AltStore/My Apps/MyAppsViewController.swift
+--- a/AltStore/My Apps/MyAppsViewController.swift
++++ b/AltStore/My Apps/MyAppsViewController.swift
+@@ -738,22 +738,40 @@ private extension MyAppsViewController
+         let group = AppManager.shared.refresh(installedApps, presentingViewController: self, group: self.isRefreshingAllApps ? self.refreshGroup : nil)
+         group.completionHandler = { (results) in
+             DispatchQueue.main.async {
+                 // Custom V10: a cancelled refresh-all used to be
+                 // swallowed here (no toast, no record, looked
+                 // like the button did nothing). Surface it, and
+                 // confirm success visibly too.
++                // Custom V11: an empty result set is NOT success
++                // (device: 刷新完成 popup but no refresh record).
++                // Only claim success when apps actually refreshed,
++                // and say how many.
++                // Custom V11: manual UI refresh never wrote a
++                // RefreshAttempt (only BackgroundRefresh did), so
++                // 刷新记录 showed nothing. Record it the same way.
++                if self.isRefreshingAllApps {
++                    let attemptContext = DatabaseManager.shared.persistentContainer.newBackgroundContext()
++                    attemptContext.perform {
++                        _ = RefreshAttempt(identifier: UUID().uuidString, result: .success(results), context: attemptContext)
++                        try? attemptContext.save()
++                    }
++                }
++                guard !results.isEmpty else {
++                    ToastView(text: "未刷新任何应用", detailText: "刷新没有实际执行，请确认回环已开启后重试。").show(in: self)
++                    return
++                }
+                 let failures = results.compactMapValues { (result) -> Error? in
+                     switch result
+                     {
+                     case .failure(let error): return error
+                     case .success: return nil
+                     }
+                 }
+                 
+                 guard !failures.isEmpty else {
+                     if self.isRefreshingAllApps
+                     {
+-                        ToastView(text: "刷新完成", detailText: nil).show(in: self)
++                        ToastView(text: "刷新完成（\(results.count) 个应用）", detailText: nil).show(in: self)
+                     }
+                     return
+                 }
+diff --git a/SideStore/Core/Operations/PipelineRunner.swift b/SideStore/Core/Operations/PipelineRunner.swift
+--- a/SideStore/Core/Operations/PipelineRunner.swift
++++ b/SideStore/Core/Operations/PipelineRunner.swift
+@@ -126,6 +126,14 @@ final class PipelineRunner: Sendable
+             throw error
+         }
+         
++        // Custom V11: zero requested operations must never look
++        // like a successful refresh with no record.
++        guard !requestedOperations.isEmpty else {
++            let error = OperationError.noInstalledApps
++            group.error = error
++            throw error
++        }
++        
+         let backgroundTaskID = await MainActor.run {
+             var taskID = UIBackgroundTaskIdentifier.invalid
+             taskID = UIApplication.shared.beginBackgroundTask(withName: "com.altstore.AppManager.perform") {
+@@ -228,6 +236,17 @@ final class PipelineRunner: Sendable
+             while let _ = try await taskGroup.next() {}
+         }
+ 
++        // Custom V11: every requested operation must leave a
++        // result + summary record. A missing result means the
++        // refresh silently did not run for that app; record it
++        // as FAILED instead of reporting overall success.
++        for operation in operations where group.results[operation.bundleIdentifier] == nil {
++            let error = OperationError.invalidParameters("Refresh did not run for \(operation.bundleIdentifier): no result was recorded.")
++            let elapsed = CFAbsoluteTimeGetCurrent() - group.operationStartTime
++            operation.logSummary(status: "FAILED", elapsed: elapsed, error: error)
++            group.set(.failure(error), forAppWithBundleIdentifier: operation.bundleIdentifier)
++        }
++
+         // Run standalone batch profile injection if cellular refresh group with at least 2 operations
+         if isCellularRefreshGroup && operationsCount >= 2 && !group.sharedContext.pendingProfiles.isEmpty {
+             debugLog("[PipelineRunner] Starting batch profile injection for \(group.sharedContext.pendingProfiles.count) app(s)...")
