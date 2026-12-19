@@ -19,6 +19,7 @@ import SwiftUI
 import UIKit
 import Security
 import SideStoreSupport
+import UniformTypeIdentifiers
 
 // MARK: - Shared store access
 
@@ -185,6 +186,18 @@ final class LCIntegratedSigningModel: ObservableObject {
     @Published var hasCertificate = false
     @Published var hasAdiPb = false
     @Published var pairingExists = false
+    // Custom V9: host pairing-file management mirroring Side's
+    // 配对文件管理 (guest Documents/PairingFile_*.plist).
+    struct PairingStatus {
+        var exists = false
+        var size = 0
+        var identifierMasked: String? = nil
+        var modified: Date? = nil
+    }
+    @Published var lockdownPairing = PairingStatus()
+    @Published var remotePairing = PairingStatus()
+    @Published var activePairingProtocol: String? = nil
+    @Published var loopbackHint = false
     @Published var profile: LCSigningProfileInfo? = nil
 
     @Published var servers: [LCAnisetteServerItem] = []
@@ -192,6 +205,22 @@ final class LCIntegratedSigningModel: ObservableObject {
     @Published var rotationEnabled = true
     @Published var onDeviceAnisette = false
     @Published var serversLoading = false
+    // Custom V9: per-server health (alive + latency) and user-added
+    // custom nodes, so a dead jkcoxson (502, 2026-12-19) never again
+    // forces opening embedded Side to find a live node.
+    struct ServerHealth { var alive: Bool; var latencyMs: Int?; var detail: String }
+    @Published var serverHealth: [String: ServerHealth] = [:]
+    @Published var probingServers = false
+    @Published var customServers: [LCAnisetteServerItem] = []
+    static let customServersKey = "lcCustomAnisetteServers"
+    static let seededServers: [LCAnisetteServerItem] = [
+        LCAnisetteServerItem(name: "jkcoxson (mac-ani)", address: "https://mac-ani.jkcoxson.com", isHidden: false),
+        LCAnisetteServerItem(name: "Lill q", address: "https://anisette.lillq.me", isHidden: false),
+        LCAnisetteServerItem(name: "StikStore ani3", address: "https://ani3.stikstore.app", isHidden: false),
+        LCAnisetteServerItem(name: "SideStore (New)", address: "https://new.ani.sidestore.io", isHidden: false),
+        LCAnisetteServerItem(name: "jkcoxson (Windows ADI)", address: "https://ani.jkcoxson.com", isHidden: false),
+        LCAnisetteServerItem(name: "SideStore (Windows ADI)", address: "https://win.ani.sidestore.io", isHidden: false),
+    ]
 
     @Published var overrideFields: [String: String] = [:]
     @Published var serverHeadersJSON = "{}"
@@ -333,6 +362,10 @@ final class LCIntegratedSigningModel: ObservableObject {
                          "PairingFile_RemoteRP.plist"].contains {
             FileManager.default.fileExists(atPath: guestDocuments.appendingPathComponent($0).path)
         }
+        lockdownPairing = Self.pairingStatus(fileName: "PairingFile_Lockdown.plist", in: guestDocuments)
+        remotePairing = Self.pairingStatus(fileName: "PairingFile_RemoteRP.plist", in: guestDocuments)
+        activePairingProtocol = LCSideSharedStore.loadDefaults()["activePairingProtocol"] as? String
+        loadCustomServers()
 
         seedJkcoxsonIfNeeded()
         let defaults = LCSideSharedStore.loadDefaults()
@@ -342,6 +375,118 @@ final class LCIntegratedSigningModel: ObservableObject {
         loadServersFromDisk()
         loadOverride(defaults: defaults)
         loadServerHeaders()
+    }
+
+    static func pairingStatus(fileName: String, in dir: URL) -> PairingStatus {
+        let url = dir.appendingPathComponent(fileName)
+        var status = PairingStatus()
+        guard let attrs = try? FileManager.default.attributesOfItem(atPath: url.path) else { return status }
+        status.exists = true
+        status.size = (attrs[.size] as? NSNumber)?.intValue ?? 0
+        status.modified = attrs[.modificationDate] as? Date
+        if let dict = LCSideSharedStore.loadPlist(url) {
+            let raw = (dict["identifier"] as? String) ?? (dict["HostID"] as? String)
+                ?? (dict["SystemBUID"] as? String)
+            if let raw, raw.count > 8 {
+                status.identifierMasked = String(raw.prefix(4)) + "••••" + String(raw.suffix(4))
+            } else if raw != nil {
+                status.identifierMasked = "••••"
+            }
+        }
+        return status
+    }
+
+    func loadCustomServers() {
+        if let data = UserDefaults.standard.data(forKey: Self.customServersKey),
+           let items = try? JSONDecoder().decode([LCAnisetteServerItem].self, from: data) {
+            customServers = items
+        }
+    }
+
+    func addCustomServer(name: String, address: String) {
+        var addr = address.trimmingCharacters(in: .whitespaces)
+        if !addr.contains("://") { addr = "https://" + addr }
+        guard URL(string: addr)?.host != nil else {
+            statusMessage = "节点地址无效"
+            return
+        }
+        let item = LCAnisetteServerItem(
+            name: name.trimmingCharacters(in: .whitespaces).isEmpty
+                ? (URL(string: addr)?.host ?? addr) : name.trimmingCharacters(in: .whitespaces),
+            address: addr, isHidden: false)
+        customServers.removeAll { $0.address == addr }
+        customServers.append(item)
+        if let data = try? JSONEncoder().encode(customServers) {
+            UserDefaults.standard.set(data, forKey: Self.customServersKey)
+        }
+        mergeServers()
+        statusMessage = "已添加自定义节点 \(item.name)"
+        Task { await probeServers() }
+    }
+
+    func deleteCustomServer(_ address: String) {
+        customServers.removeAll { $0.address == address }
+        if let data = try? JSONEncoder().encode(customServers) {
+            UserDefaults.standard.set(data, forKey: Self.customServersKey)
+        }
+        mergeServers()
+    }
+
+    /// Seeded fallbacks + custom + catalog, deduped by address,
+    /// current selection always present.
+    func mergeServers(catalog: [LCAnisetteServerItem]? = nil) {
+        var merged: [LCAnisetteServerItem] = []
+        var seen = Set<String>()
+        for item in Self.seededServers + customServers + (catalog ?? servers) {
+            if seen.insert(item.address).inserted { merged.append(item) }
+        }
+        if !currentServerURL.isEmpty, !seen.contains(currentServerURL) {
+            merged.insert(LCAnisetteServerItem(name: URL(string: currentServerURL)?.host ?? currentServerURL,
+                                               address: currentServerURL, isHidden: false), at: 0)
+        }
+        servers = merged
+    }
+
+    /// Probe every node: GET /v3/client_info, alive = HTTP < 400.
+    func probeServers() async {
+        guard !probingServers else { return }
+        probingServers = true
+        defer { probingServers = false }
+        let targets = servers
+        await withTaskGroup(of: (String, ServerHealth).self) { group in
+            for server in targets {
+                group.addTask {
+                    guard let base = URL(string: server.address) else {
+                        return (server.address, ServerHealth(alive: false, latencyMs: nil, detail: "地址无效"))
+                    }
+                    var request = URLRequest(url: base.appendingPathComponent("v3").appendingPathComponent("client_info"))
+                    request.timeoutInterval = 6
+                    let start = Date()
+                    do {
+                        let (_, response) = try await URLSession.shared.data(for: request)
+                        let ms = Int(Date().timeIntervalSince(start) * 1000)
+                        if let http = response as? HTTPURLResponse {
+                            return (server.address, ServerHealth(
+                                alive: http.statusCode < 400, latencyMs: ms,
+                                detail: http.statusCode < 400 ? "通" : "HTTP \(http.statusCode)"))
+                        }
+                        return (server.address, ServerHealth(alive: true, latencyMs: ms, detail: "通"))
+                    } catch {
+                        return (server.address, ServerHealth(alive: false, latencyMs: nil, detail: "连不上"))
+                    }
+                }
+            }
+            for await (address, health) in group {
+                serverHealth[address] = health
+            }
+        }
+    }
+
+    func liveServer(excluding excluded: String? = nil) -> LCAnisetteServerItem? {
+        servers
+            .filter { $0.address != excluded && serverHealth[$0.address]?.alive == true }
+            .sorted { (serverHealth[$0.address]?.latencyMs ?? Int.max) < (serverHealth[$1.address]?.latencyMs ?? Int.max) }
+            .first
     }
 
     /// jkcoxson is the seeded default: only replaces unset / ani-family
@@ -364,14 +509,7 @@ final class LCIntegratedSigningModel: ObservableObject {
            let items = try? JSONDecoder().decode([LCAnisetteServerItem].self, from: data) {
             servers = items.filter { !$0.isHidden }
         }
-        if servers.isEmpty {
-            servers = [LCAnisetteServerItem(name: "jkcoxson (mac-ani)", address: LCSideSharedStore.jkcoxsonURL, isHidden: false)]
-        }
-        if !currentServerURL.isEmpty,
-           !servers.contains(where: { $0.address == currentServerURL }) {
-            servers.insert(LCAnisetteServerItem(name: URL(string: currentServerURL)?.host ?? currentServerURL,
-                                               address: currentServerURL, isHidden: false), at: 0)
-        }
+        mergeServers()
     }
 
     func fetchServerCatalog() async {
@@ -396,38 +534,59 @@ final class LCIntegratedSigningModel: ObservableObject {
                 statusMessage = "节点目录拉取失败：返回为空"
                 return
             }
-            // jkcoxson pinned first, current selection preserved.
-            fetched.removeAll { $0.address == LCSideSharedStore.jkcoxsonURL }
-            fetched.insert(LCAnisetteServerItem(name: "jkcoxson (mac-ani)", address: LCSideSharedStore.jkcoxsonURL, isHidden: false), at: 0)
-            servers = fetched
-            if let encoded = try? JSONEncoder().encode(fetched) {
+            mergeServers(catalog: fetched)
+            if let encoded = try? JSONEncoder().encode(servers) {
                 try? FileManager.default.createDirectory(
                     at: LCSideSharedStore.serversFileURL.deletingLastPathComponent(),
                     withIntermediateDirectories: true)
                 try? encoded.write(to: LCSideSharedStore.serversFileURL, options: .atomic)
             }
-            statusMessage = "节点目录已同步（\(fetched.count) 个），与内嵌 SideStore 共用"
+            statusMessage = "节点目录已同步（\(servers.count) 个），与内嵌 SideStore 共用"
+            await probeServers()
         } catch {
             statusMessage = "节点目录拉取失败：\(error.localizedDescription)"
         }
     }
 
     func selectServer(_ address: String) {
+        Task { await selectServerAndWait(address) }
+    }
+
+    @discardableResult
+    func selectServerAndWait(_ address: String) async -> Bool {
         currentServerURL = address
         LCSideSharedStore.updateDefaults { $0["menuAnisetteURL"] = address }
         // Custom v31: host plist edit alone reverted on re-entry
         // (guest cfprefsd overwrote it). Set through the guest's
         // own UserDefaults and confirm with its readback.
-        Task {
-            do {
-                let effective = try await LCSideStoreAppsClient.setAnisetteURL(address)
-                currentServerURL = effective
-                LCSideSharedStore.updateDefaults { $0["menuAnisetteURL"] = effective }
-                statusMessage = "已切换节点并保存"
-            } catch {
-                statusMessage = "节点已选，客人确认失败：\(error.localizedDescription)"
-            }
+        do {
+            let effective = try await LCSideStoreAppsClient.setAnisetteURL(address)
+            currentServerURL = effective
+            LCSideSharedStore.updateDefaults { $0["menuAnisetteURL"] = effective }
+            statusMessage = "已切换节点并保存"
+            return true
+        } catch {
+            statusMessage = "节点已选，客人确认失败：\(error.localizedDescription)"
+            return false
         }
+    }
+
+    /// Custom V9: before login, make sure the selected node is
+    /// alive; if dead (e.g. jkcoxson 502), auto-switch to the
+    /// fastest live node and sync its client_info as override —
+    /// the exact manual dance of 2026-12-19, automated.
+    func ensureLiveServer() async {
+        guard !onDeviceAnisette else { return }
+        if serverHealth.isEmpty { await probeServers() }
+        if let health = serverHealth[currentServerURL], health.alive { return }
+        guard let live = liveServer() else {
+            appendLoginLog("宿主：所有节点都连不上，仍用当前节点试")
+            return
+        }
+        appendLoginLog("宿主：当前节点不可用，自动切换到 \(live.name)")
+        await selectServerAndWait(live.address)
+        await fetchRemoteClientInfo()
+        saveFetchedAsOverride()
     }
 
     func setRotation(_ enabled: Bool) {
@@ -596,6 +755,64 @@ final class LCIntegratedSigningModel: ObservableObject {
             : "adi.pb 已重置（覆盖项已清），已退出登录，证书保留。可在宿主内重新登录"
     }
 
+    // MARK: Pairing files (custom V9)
+
+    /// Import a pairing plist into guest Documents under the
+    /// canonical name Side reads, classify by keys, and set
+    /// activePairingProtocol/isPairingReset exactly as
+    /// PairingFileManager.importPairingFile does.
+    func importPairingFile(from url: URL) {
+        let secured = url.startAccessingSecurityScopedResource()
+        defer { if secured { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url), !data.isEmpty else {
+            statusMessage = "配对文件读取失败"
+            return
+        }
+        guard let dict = (try? PropertyListSerialization.propertyList(from: data, format: nil)) as? [String: Any] else {
+            statusMessage = "配对文件格式不对：不是有效的 plist"
+            return
+        }
+        let keys = Set(dict.keys.map { $0.lowercased() })
+        let isRemote = keys.contains("identifier")
+            && keys.contains(where: { $0.contains("public") })
+            && keys.contains(where: { $0.contains("private") })
+        let isLockdown = keys.contains("hostid") || keys.contains("systembuid")
+            || keys.contains("hostcertificate")
+        guard isRemote || isLockdown else {
+            statusMessage = "配对文件格式不对：认不出是 Lockdown 还是 RemotePairing"
+            return
+        }
+        let fileName = isRemote ? "PairingFile_RemoteRP.plist" : "PairingFile_Lockdown.plist"
+        let guestDocuments = LCSideSharedStore.sideHome.appendingPathComponent("Documents", isDirectory: true)
+        try? FileManager.default.createDirectory(at: guestDocuments, withIntermediateDirectories: true)
+        do {
+            try data.write(to: guestDocuments.appendingPathComponent(fileName), options: .atomic)
+        } catch {
+            statusMessage = "配对文件写入失败：\(error.localizedDescription)"
+            return
+        }
+        LCSideSharedStore.updateDefaults {
+            $0["activePairingProtocol"] = isRemote ? "rppairing" : "lockdown"
+            $0["isPairingReset"] = false
+        }
+        reload()
+        statusMessage = "配对文件已导入（\(isRemote ? "RemotePairing" : "Lockdown")），与内嵌 SideStore 共用"
+    }
+
+    func deletePairingFile(remote: Bool) {
+        let fileName = remote ? "PairingFile_RemoteRP.plist" : "PairingFile_Lockdown.plist"
+        let url = LCSideSharedStore.sideHome
+            .appendingPathComponent("Documents", isDirectory: true)
+            .appendingPathComponent(fileName)
+        try? FileManager.default.removeItem(at: url)
+        let protocolName = remote ? "rppairing" : "lockdown"
+        if activePairingProtocol == protocolName {
+            LCSideSharedStore.updateDefaults { $0.removeValue(forKey: "activePairingProtocol") }
+        }
+        reload()
+        statusMessage = "配对文件已删除（\(remote ? "RemotePairing" : "Lockdown")）"
+    }
+
     // MARK: Health check
 
     func runHealthCheck() async {
@@ -667,26 +884,72 @@ final class LCIntegratedSigningModel: ObservableObject {
         loginLog = []
         appendLoginLog("宿主：开始无头登录")
         statusMessage = "正在登录…需要验证码时会弹窗"
+        loopbackHint = false
+        await ensureLiveServer()
         do {
-            try await LCHeadlessSignInClient.signIn(email: email, password: password, verificationCode: { [weak self] prompt in
-                guard let self else { return nil }
-                return await self.requestVerificationCode(prompt: prompt)
-            }, twoFactorMethod: { [weak self] optionsJSON in
-                guard let self else { return nil }
-                return await self.requestTwoFactorMethod(optionsJSON: optionsJSON)
-            }, progress: { [weak self] stage in
-                self?.appendLoginLog(stage)
-            })
-            UserDefaults.standard.set(false, forKey: Self.sessionExpiredKey)
-            appendLoginLog("宿主：登录成功")
-            reload()
-            await fetchSignedApps()
-            statusMessage = "登录成功"
+            try await attemptSignIn(email: email, password: password)
         } catch {
-            appendLoginLog("宿主：登录失败：\(error.localizedDescription)")
-            statusMessage = "登录失败：\(error.localizedDescription)"
-            reload()
+            let text = error.localizedDescription
+            // Custom V9: anisette-shaped failure -> switch to next
+            // live node, sync override, retry once automatically.
+            let anisetteLike = text.contains("502") || text.contains("错误的响应")
+                || text.localizedCaseInsensitiveContains("anisette")
+                || text.contains("TLS") || text.localizedCaseInsensitiveContains("503")
+            if anisetteLike, !onDeviceAnisette {
+                appendLoginLog("宿主：疑似节点故障，换活节点重试一次")
+                serverHealth[currentServerURL] = ServerHealth(alive: false, latencyMs: nil, detail: "登录失败")
+                await probeServers()
+                if let live = liveServer(excluding: currentServerURL) {
+                    await selectServerAndWait(live.address)
+                    await fetchRemoteClientInfo()
+                    saveFetchedAsOverride()
+                    do {
+                        try await attemptSignIn(email: email, password: password)
+                        return
+                    } catch {
+                        reportSignInFailure(error)
+                        return
+                    }
+                }
+            }
+            reportSignInFailure(error)
         }
+    }
+
+    private func attemptSignIn(email: String, password: String) async throws {
+        try await LCHeadlessSignInClient.signIn(email: email, password: password, verificationCode: { [weak self] prompt in
+            guard let self else { return nil }
+            return await self.requestVerificationCode(prompt: prompt)
+        }, twoFactorMethod: { [weak self] optionsJSON in
+            guard let self else { return nil }
+            return await self.requestTwoFactorMethod(optionsJSON: optionsJSON)
+        }, progress: { [weak self] stage in
+            self?.appendLoginLog(stage)
+        })
+        UserDefaults.standard.set(false, forKey: Self.sessionExpiredKey)
+        appendLoginLog("宿主：登录成功")
+        reload()
+        await fetchSignedApps()
+        statusMessage = "登录成功"
+    }
+
+    private func reportSignInFailure(_ error: Error) {
+        let text = error.localizedDescription
+        appendLoginLog("宿主：登录失败：\(text)")
+        if text.hasPrefix("PARTIAL:") {
+            // Logged in, but device registration / cert step was
+            // skipped (usually loopback down). Host retry = refresh.
+            loopbackHint = true
+            statusMessage = "已登录，但设备注册未完成：请重开 LocalDevVPN 回环后点「立即刷新签名」重试"
+        } else if text.localizedCaseInsensitiveContains("vpn")
+            || text.localizedCaseInsensitiveContains("loopback")
+            || text.contains("10.7.0.1") || text.contains("unreachable") {
+            loopbackHint = true
+            statusMessage = "回环不通：请重开 LocalDevVPN 后重试"
+        } else {
+            statusMessage = "登录失败：\(text)"
+        }
+        reload()
     }
 
     private func requestVerificationCode(prompt: String) async -> String? {
@@ -849,6 +1112,11 @@ final class LCIntegratedSigningModel: ObservableObject {
                     UserDefaults.standard.set(true, forKey: Self.sessionExpiredKey)
                     reload()
                     statusMessage = "会话已过期，请在上方重新登录"
+                } else if text.localizedCaseInsensitiveContains("vpn")
+                    || text.localizedCaseInsensitiveContains("loopback")
+                    || text.contains("10.7.0.1") || text.contains("unreachable") {
+                    loopbackHint = true
+                    statusMessage = "回环不通：请重开 LocalDevVPN 后点「立即刷新签名」重试"
                 } else {
                     statusMessage = "刷新失败：\(text)"
                 }
@@ -872,6 +1140,10 @@ struct LCIntegratedSigningView: View {
     @State private var loginEmail = ""
     @State private var loginPassword = ""
     @State private var verificationCode = ""
+    @State private var showAddServer = false
+    @State private var newServerName = ""
+    @State private var newServerURL = ""
+    @State private var showPairingImporter = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -880,6 +1152,7 @@ struct LCIntegratedSigningView: View {
             loginSection
             refreshSection
             signedAppsSection
+            pairingSection
             anisetteSection
             overrideSection
             healthSection
@@ -899,6 +1172,7 @@ struct LCIntegratedSigningView: View {
         .onAppear {
             model.reload()
             Task { await model.fetchSignedApps() }
+            Task { await model.probeServers() }
             if loginEmail.isEmpty, let email = model.accountEmail {
                 loginEmail = email
             }
@@ -945,6 +1219,27 @@ struct LCIntegratedSigningView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("会清除当前 Apple ID 登录会话（与内嵌 SideStore 同步退出），签名证书和覆盖项保留。")
+        }
+        .alert("添加自定义节点", isPresented: $showAddServer) {
+            TextField("名称（可空）", text: $newServerName)
+            TextField("地址，如 https://ani.example.com", text: $newServerURL)
+                .autocorrectionDisabled()
+                .textInputAutocapitalization(.never)
+            Button("添加") {
+                model.addCustomServer(name: newServerName, address: newServerURL)
+                newServerName = ""
+                newServerURL = ""
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("自定义 Anisette 节点保存在本机，宿主登录会自动检测死活并切换。")
+        }
+        .fileImporter(isPresented: $showPairingImporter,
+                      allowedContentTypes: [.propertyList, .xml, .data],
+                      allowsMultipleSelection: false) { result in
+            if case .success(let urls) = result, let url = urls.first {
+                model.importPairingFile(from: url)
+            }
         }
         .alert(isPresented: $showResetAdi) {
             Alert(
@@ -1049,15 +1344,10 @@ struct LCIntegratedSigningView: View {
                     .autocorrectionDisabled()
                     .textInputAutocapitalization(.never)
                 SecureField("密码", text: $loginPassword)
-                // Custom v23: guaranteed fresh-login path first —
-                // embedded Side UI always completes 2FA. Headless
-                // login stays as the experimental/diagnostic path.
-                Button {
-                    loginPassword = ""
-                    LCUtils.openSideStoreWithLoopbackCheck(autoRefreshAll: false)
-                } label: {
-                    Label("在内嵌 SideStore 登录（保底）", systemImage: "person.badge.key")
-                }
+                // Custom V9: host login is the primary path — node
+                // auto-switch, pairing import and device
+                // registration all complete here; embedded Side
+                // stays only as rescue.
                 Button {
                     let email = loginEmail.trimmingCharacters(in: .whitespaces)
                     let password = loginPassword
@@ -1065,12 +1355,23 @@ struct LCIntegratedSigningView: View {
                     Task { await model.signIn(email: email, password: password) }
                 } label: {
                     HStack {
-                        Label(model.signingIn ? "宿主内登录中…" : "宿主内登录（实验）", systemImage: "bolt.horizontal")
+                        Label(model.signingIn ? "宿主内登录中…" : "宿主内登录", systemImage: "bolt.horizontal")
                         Spacer()
                         if model.signingIn { ProgressView() }
                     }
                 }
                 .disabled(model.signingIn || loginEmail.isEmpty || loginPassword.isEmpty)
+                if model.loopbackHint {
+                    Label("回环不通时：重开 LocalDevVPN，再点下方「立即刷新签名」重试注册/刷新", systemImage: "exclamationmark.triangle")
+                        .font(.caption)
+                        .foregroundStyle(.orange)
+                }
+                Button {
+                    loginPassword = ""
+                    LCUtils.openSideStoreWithLoopbackCheck(autoRefreshAll: false)
+                } label: {
+                    Label("在内嵌 SideStore 登录（救急）", systemImage: "person.badge.key")
+                }
                 if !model.loginLog.isEmpty {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("登录诊断")
@@ -1095,7 +1396,7 @@ struct LCIntegratedSigningView: View {
         } header: {
             Text("宿主内登录")
         } footer: {
-            Text("全新登录请用保底按钮在内嵌 SideStore 界面完成；宿主内登录为实验路径，卡住时下方诊断日志会显示停在哪一步。与内嵌 SideStore 同一账号和证书池，不新建证书、不吊销现有证书。密码只在本机内传递，不记录。")
+            Text("宿主内即可完成登录：节点自动检测死活、死了自动换活节点；配对文件在下方导入；设备注册走回环。与内嵌 SideStore 同一账号和证书池，不新建证书、不吊销现有证书。密码只在本机内传递，不记录。")
         }
     }
 
@@ -1237,6 +1538,46 @@ struct LCIntegratedSigningView: View {
         }
     }
 
+    private var pairingSection: some View {
+        Section {
+            row("当前协议", model.activePairingProtocol ?? "未设置")
+            pairingRow(title: "Lockdown 配对文件", status: model.lockdownPairing, remote: false)
+            pairingRow(title: "RemotePairing 配对文件", status: model.remotePairing, remote: true)
+            Button {
+                showPairingImporter = true
+            } label: {
+                Label("导入配对文件", systemImage: "square.and.arrow.down")
+            }
+        } header: {
+            Text("配对文件")
+        } footer: {
+            Text("导入 Lockdown / RemotePairing 的 plist，自动识别类型并写入内嵌 SideStore 共用存储，不用打开 Side。")
+        }
+    }
+
+    @ViewBuilder
+    private func pairingRow(title: String, status: LCIntegratedSigningModel.PairingStatus, remote: Bool) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                Text(status.exists
+                     ? "已配置 · \(status.size) 字节\(status.identifierMasked.map { " · \($0)" } ?? "")"
+                     : "缺失")
+                    .font(.caption)
+                    .foregroundStyle(status.exists ? .green : .secondary)
+            }
+            Spacer()
+            if status.exists {
+                Button(role: .destructive) {
+                    model.deletePairingFile(remote: remote)
+                } label: {
+                    Image(systemName: "trash")
+                }
+                .buttonStyle(.borderless)
+            }
+        }
+    }
+
     private var anisetteSection: some View {
         Section {
             Toggle("设备端 Anisette", isOn: Binding(
@@ -1248,31 +1589,57 @@ struct LCIntegratedSigningView: View {
                 set: { model.setRotation($0) }
             ))
             .disabled(model.onDeviceAnisette)
-            Menu {
-                ForEach(model.servers) { server in
-                    Button {
-                        model.selectServer(server.address)
-                    } label: {
-                        if server.address == model.currentServerURL {
-                            Label("\(server.name)\n\(server.address)", systemImage: "checkmark")
-                        } else {
-                            Text("\(server.name)\n\(server.address)")
+            ForEach(model.servers) { server in
+                Button {
+                    model.selectServer(server.address)
+                } label: {
+                    HStack(spacing: 8) {
+                        Image(systemName: server.address == model.currentServerURL
+                              ? "checkmark.circle.fill" : "circle")
+                            .foregroundStyle(server.address == model.currentServerURL ? .blue : .secondary)
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(server.name).foregroundStyle(.primary)
+                            Text(server.address)
+                                .font(.caption2)
+                                .foregroundStyle(.secondary)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        if let health = model.serverHealth[server.address] {
+                            Text(health.alive
+                                 ? "通\(health.latencyMs.map { " \($0)ms" } ?? "")"
+                                 : health.detail)
+                                .font(.caption.bold())
+                                .foregroundStyle(health.alive ? .green : .red)
+                        } else if model.probingServers {
+                            ProgressView().controlSize(.small)
+                        }
+                        if model.customServers.contains(where: { $0.address == server.address }) {
+                            Button(role: .destructive) {
+                                model.deleteCustomServer(server.address)
+                            } label: {
+                                Image(systemName: "trash")
+                            }
+                            .buttonStyle(.borderless)
                         }
                     }
                 }
+                .disabled(model.onDeviceAnisette)
+            }
+            Button {
+                Task { await model.probeServers() }
             } label: {
                 HStack {
-                    Text("节点").foregroundStyle(.primary)
+                    Label("检测全部节点", systemImage: "waveform.path.ecg")
                     Spacer()
-                    Text(model.servers.first(where: { $0.address == model.currentServerURL })?.name ?? model.currentServerURL)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                    Image(systemName: "chevron.up.chevron.down")
-                        .font(.caption)
-                        .foregroundStyle(.secondary)
+                    if model.probingServers { ProgressView() }
                 }
             }
-            .disabled(model.onDeviceAnisette)
+            Button {
+                showAddServer = true
+            } label: {
+                Label("添加自定义节点", systemImage: "plus.circle")
+            }
             Button {
                 Task { await model.fetchServerCatalog() }
             } label: {
@@ -1285,7 +1652,7 @@ struct LCIntegratedSigningView: View {
         } header: {
             Text("Anisette 节点")
         } footer: {
-            Text("默认 jkcoxson（mac-ani.jkcoxson.com）。切换与开关写入内嵌 SideStore 共用存储，下次启动客人时生效。")
+            Text("登录时当前节点死了会自动换最快的活节点并同步覆盖项。切换写入内嵌 SideStore 共用存储。")
         }
     }
 

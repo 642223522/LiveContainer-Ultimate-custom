@@ -11,7 +11,7 @@ index c426783..3df5f16 100644
      
      private var portalProxy: DeveloperPortalProxyWithAuth {
          DeveloperPortalProxy.shared as! DeveloperPortalProxyWithAuth
-@@ -217,3 +219,371 @@ fileprivate extension DatabaseManager {
+@@ -217,3 +219,377 @@ fileprivate extension DatabaseManager {
          }
      }
  }
@@ -234,7 +234,14 @@ index c426783..3df5f16 100644
 +                let result = try await operation.execute()
 +                progress("客人：登录操作完成")
 +                _ = result
-+                completion(nil)
++                // Custom V9: device-registration / cert steps that
++                // were skipped (loopback down) must not read as a
++                // clean success; host shows reopen-loopback retry.
++                if let partial = handler.lastError {
++                    completion("PARTIAL:" + partial.localizedDescription)
++                } else {
++                    completion(nil)
++                }
 +            } catch {
 +                let message = handler.lastError?.localizedDescription ?? error.localizedDescription
 +                completion(message)
