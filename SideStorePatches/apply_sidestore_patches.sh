@@ -85,10 +85,6 @@ echo "==> Applying SideStore refresh-fix2 patch (custom V11: empty refresh is no
 git -C "$TARGET_DIR" apply --check "$SCRIPT_DIR/sidestore-6c257acf-refresh-fix2.patch"
 git -C "$TARGET_DIR" apply "$SCRIPT_DIR/sidestore-6c257acf-refresh-fix2.patch"
 
-echo "==> Applying SideStore cellular-host patch (custom V12: extension guest skips cellular toggle, host runs it)"
-git -C "$TARGET_DIR" apply --check "$SCRIPT_DIR/sidestore-6c257acf-cellular-host.patch"
-git -C "$TARGET_DIR" apply "$SCRIPT_DIR/sidestore-6c257acf-cellular-host.patch"
-
 echo "==> Verifying applied diffs"
 git -C "$TARGET_DIR/Dependencies/SideSign" diff --stat
 git -C "$TARGET_DIR" diff --stat

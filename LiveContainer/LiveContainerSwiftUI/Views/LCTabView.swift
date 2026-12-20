@@ -112,15 +112,6 @@ struct LCTabView: View {
             }
         }
         .onOpenURL { url in
-            // Custom V15: cellular-refresh shortcut return. Explicit
-            // livecontainer://cellular-return, or bare sidestore://
-            // while host cellular refresh is in progress, lands back
-            // on the signing page instead of opening embedded Side.
-            if LCCellularRefreshReturn.isCellularReturn(url)
-                || (LCCellularRefreshReturn.isActive && LCCellularRefreshReturn.isBareSideStore(url)) {
-                sharedModel.selectedTab = .settings
-                return
-            }
             let host = url.host?.lowercased() ?? ""
             if host == "airplane-jit-ready" || host == "vpn-callback" {
                 LCLocalDevVPNCoordinator.shared.resumePendingLaunchIfReady(requireActiveTunnel: true, waitForSettle: true)
