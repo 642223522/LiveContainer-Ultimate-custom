@@ -37,6 +37,12 @@ struct LCTabView: View {
                     Label("证书签名", systemImage: "checkmark.seal")
                 }
                 .tag(LCTabIdentifier.certSign)
+            // Custom V12: 智能体聚合 tab, like 证书签名 placement.
+            LCAgentsView()
+                .tabItem {
+                    Label("智能体", systemImage: "person.2.fill")
+                }
+                .tag(LCTabIdentifier.agents)
             if DataManager.shared.model.multiLCStatus != 2 {
                 LCTweaksView()
                     .tabItem{

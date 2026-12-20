@@ -18,6 +18,7 @@
 import SwiftUI
 import UIKit
 import Security
+import Network
 import SideStoreSupport
 import UniformTypeIdentifiers
 
@@ -326,6 +327,83 @@ final class LCIntegratedSigningModel: ObservableObject {
     @Published var refreshing = false
     @Published var refreshProgress: Double = 0
 
+    // Custom V12: 蜂窝网络刷新 mirrored from embedded Side, same
+    // shared guest defaults keys. Host refresh on cellular used to
+    // hang: the guest runs in the LiveProcess extension, where
+    // opening the 开/关蜂窝 shortcut cannot complete. The host now
+    // runs the toggle sequence itself (guest patch skips its own
+    // toggle in the extension process).
+    @Published var cellularRefreshEnabled = false
+    @Published var turnOnDataShortcutName = "TurnOnData"
+    @Published var turnOffDataShortcutName = "TurnOffData"
+    @Published var turnOnDataBaseDelay = 1.0
+    @Published var turnOffDataBaseDelay = 1.0
+
+    func loadCellularSettings(defaults: [String: Any]) {
+        cellularRefreshEnabled = (defaults["isCellularRefreshEnabled"] as? Bool) ?? false
+        turnOnDataShortcutName = (defaults["turnOnDataShortcutName"] as? String) ?? "TurnOnData"
+        turnOffDataShortcutName = (defaults["turnOffDataShortcutName"] as? String) ?? "TurnOffData"
+        turnOnDataBaseDelay = (defaults["turnOnDataBaseDelayOverride"] as? Double) ?? 1.0
+        turnOffDataBaseDelay = (defaults["turnOffDataBaseDelayOverride"] as? Double) ?? 1.0
+    }
+
+    func saveCellularSettings() {
+        LCSideSharedStore.updateDefaults { dict in
+            dict["isCellularRefreshEnabled"] = cellularRefreshEnabled
+            dict["turnOnDataShortcutName"] = turnOnDataShortcutName
+            dict["turnOffDataShortcutName"] = turnOffDataShortcutName
+            dict["turnOnDataBaseDelayOverride"] = turnOnDataBaseDelay
+            dict["turnOffDataBaseDelayOverride"] = turnOffDataBaseDelay
+        }
+    }
+
+    func resetCellularSettings() {
+        turnOnDataShortcutName = "TurnOnData"
+        turnOffDataShortcutName = "TurnOffData"
+        turnOnDataBaseDelay = 1.0
+        turnOffDataBaseDelay = 1.0
+        LCSideSharedStore.updateDefaults { dict in
+            dict["turnOnDataShortcutName"] = "TurnOnData"
+            dict["turnOffDataShortcutName"] = "TurnOffData"
+            dict.removeValue(forKey: "turnOnDataBaseDelayOverride")
+            dict.removeValue(forKey: "turnOffDataBaseDelayOverride")
+        }
+        statusMessage = "蜂窝刷新已恢复默认"
+    }
+
+    /// True when the current path is cellular with no Wi-Fi —
+    /// the state where minimuxer has no Wi-Fi interface and the
+    /// toggle sequence is needed.
+    static func isCellularOnly() async -> Bool {
+        await withCheckedContinuation { continuation in
+            let monitor = NWPathMonitor()
+            var resumed = false
+            monitor.pathUpdateHandler = { path in
+                guard !resumed else { return }
+                resumed = true
+                monitor.cancel()
+                continuation.resume(returning: path.usesInterfaceType(.cellular)
+                    && !path.usesInterfaceType(.wifi))
+            }
+            monitor.start(queue: DispatchQueue(label: "lc.cellular.path"))
+            DispatchQueue.global().asyncAfter(deadline: .now() + 2) {
+                guard !resumed else { return }
+                resumed = true
+                monitor.cancel()
+                continuation.resume(returning: false)
+            }
+        }
+    }
+
+    private func runShortcut(name: String) async {
+        var components = URLComponents()
+        components.scheme = "shortcuts"
+        components.host = "run-shortcut"
+        components.queryItems = [URLQueryItem(name: "name", value: name)]
+        guard let url = components.url else { return }
+        _ = await UIApplication.shared.open(url)
+    }
+
     static let overrideKeys: [(defaultsKey: String, jsonKey: String, label: String)] = [
         ("customAnisetteClientInfo", "clientInfo", "Client Info"),
         ("customAnisetteUserAgent", "userAgent", "User Agent"),
@@ -370,6 +448,7 @@ final class LCIntegratedSigningModel: ObservableObject {
         seedJkcoxsonIfNeeded()
         let defaults = LCSideSharedStore.loadDefaults()
         currentServerURL = (defaults["menuAnisetteURL"] as? String) ?? ""
+        loadCellularSettings(defaults: defaults)
         rotationEnabled = !((defaults["disableAnisetteRotation"] as? Bool) ?? false)
         onDeviceAnisette = (defaults["useOnDeviceAnisette"] as? Bool) ?? true
         loadServersFromDisk()
@@ -1090,6 +1169,26 @@ final class LCIntegratedSigningModel: ObservableObject {
         refreshing = true
         refreshProgress = 0
         defer { refreshing = false }
+        // Custom V12: host-side cellular toggle sequence, mirroring
+        // Side's CellularRefreshManager. Only on cellular-only;
+        // Wi-Fi path unchanged.
+        var didTurnOffData = false
+        if cellularRefreshEnabled, await Self.isCellularOnly() {
+            statusMessage = "流量刷新：先关蜂窝…"
+            await runShortcut(name: turnOffDataShortcutName)
+            didTurnOffData = true
+            try? await Task.sleep(nanoseconds: UInt64(max(0, turnOffDataBaseDelay + 2) * 1_000_000_000))
+        }
+        defer {
+            if didTurnOffData {
+                let name = turnOnDataShortcutName
+                let delay = turnOnDataBaseDelay
+                Task { @MainActor in
+                    await self.runShortcut(name: name)
+                    try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+                }
+            }
+        }
         if #available(iOS 17.0, *) {
             let intent = RefreshAllAppsIntent()
             let observation = intent.progress.observe(\.fractionCompleted, options: [.new]) { [weak self] progress, _ in
@@ -1097,7 +1196,20 @@ final class LCIntegratedSigningModel: ObservableObject {
             }
             defer { observation.invalidate() }
             do {
-                _ = try await intent.perform()
+                // Custom V12: never spin forever — surface a timeout
+                // instead of infinite 刷新中 on cellular.
+                try await withThrowingTaskGroup(of: Void.self) { group in
+                    group.addTask { _ = try await intent.perform() }
+                    group.addTask {
+                        try await Task.sleep(nanoseconds: 240_000_000_000)
+                        throw NSError(domain: "SideStore", code: 1,
+                                      userInfo: [NSLocalizedDescriptionKey: "刷新超时（4 分钟无响应），请检查回环/蜂窝刷新设置后重试"])
+                    }
+                    for try await _ in group.prefix(1) {
+                        group.cancelAll()
+                        break
+                    }
+                }
                 refreshProgress = 1
                 UserDefaults.standard.set(false, forKey: Self.sessionExpiredKey)
                 reload()
@@ -1144,6 +1256,7 @@ struct LCIntegratedSigningView: View {
     @State private var newServerName = ""
     @State private var newServerURL = ""
     @State private var showPairingImporter = false
+    @State private var cellularExpanded = false
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -1454,6 +1567,40 @@ struct LCIntegratedSigningView: View {
                     ProgressView()
                     Text(busy).font(.caption).foregroundStyle(.secondary)
                 }
+            }
+            // Custom V12: 蜂窝网络刷新 folded, mirroring Side.
+            DisclosureGroup("蜂窝网络刷新", isExpanded: $cellularExpanded) {
+                Toggle("蜂窝网络刷新", isOn: $model.cellularRefreshEnabled)
+                    .onChange(of: model.cellularRefreshEnabled) { _ in model.saveCellularSettings() }
+                Text("刷新期间通过系统「快捷指令」自动开关蜂窝数据，与内嵌 SideStore 共用同一设置。")
+                    .font(.caption).foregroundStyle(.secondary)
+                LabeledContent("开启流量快捷指令名") {
+                    TextField("TurnOnData", text: $model.turnOnDataShortcutName)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabled()
+                        .onSubmit { model.saveCellularSettings() }
+                }
+                LabeledContent("关闭流量快捷指令名") {
+                    TextField("TurnOffData", text: $model.turnOffDataShortcutName)
+                        .multilineTextAlignment(.trailing)
+                        .autocorrectionDisabled()
+                        .onSubmit { model.saveCellularSettings() }
+                }
+                LabeledContent("开启流量基础等待") {
+                    TextField("1.0", value: $model.turnOnDataBaseDelay, format: .number)
+                        .multilineTextAlignment(.trailing)
+                        .keyboardType(.decimalPad)
+                        .onSubmit { model.saveCellularSettings() }
+                    Text("s").foregroundStyle(.secondary)
+                }
+                LabeledContent("关闭流量基础等待") {
+                    TextField("1.0", value: $model.turnOffDataBaseDelay, format: .number)
+                        .multilineTextAlignment(.trailing)
+                        .keyboardType(.decimalPad)
+                        .onSubmit { model.saveCellularSettings() }
+                    Text("s").foregroundStyle(.secondary)
+                }
+                Button("恢复默认") { model.resetCellularSettings() }
             }
         } header: {
             Text("刷新")
