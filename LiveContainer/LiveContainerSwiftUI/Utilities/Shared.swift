@@ -305,8 +305,6 @@ public enum LCTabIdentifier: Hashable {
     case apps
     // Custom v32: p12 certificate signing tab.
     case certSign
-    // Custom V12: 智能体聚合 tab.
-    case agents
     case tweaks
     case settings
 }
