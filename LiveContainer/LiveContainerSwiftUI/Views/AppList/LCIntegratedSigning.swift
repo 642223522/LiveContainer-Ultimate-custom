@@ -1174,6 +1174,10 @@ final class LCIntegratedSigningModel: ObservableObject {
         // Wi-Fi path unchanged.
         var didTurnOffData = false
         if cellularRefreshEnabled, await Self.isCellularOnly() {
+            // Custom V15: flag so shortcut relaunch (sidestore://
+            // or livecontainer://cellular-return) returns here
+            // instead of opening embedded Side.
+            LCCellularRefreshReturn.begin()
             statusMessage = "流量刷新：先关蜂窝…"
             await runShortcut(name: turnOffDataShortcutName)
             didTurnOffData = true
@@ -1186,6 +1190,7 @@ final class LCIntegratedSigningModel: ObservableObject {
                 Task { @MainActor in
                     await self.runShortcut(name: name)
                     try? await Task.sleep(nanoseconds: UInt64(max(0, delay) * 1_000_000_000))
+                    LCCellularRefreshReturn.end()
                 }
             }
         }
@@ -1582,7 +1587,7 @@ struct LCIntegratedSigningView: View {
             if cellularExpanded {
                 Toggle("蜂窝网络刷新", isOn: $model.cellularRefreshEnabled)
                     .onChange(of: model.cellularRefreshEnabled) { _ in model.saveCellularSettings() }
-                Text("刷新期间通过系统「快捷指令」自动开关蜂窝数据，与内嵌 SideStore 共用同一设置。")
+                Text("刷新期间通过系统「快捷指令」自动开关蜂窝数据，与内嵌 SideStore 共用同一设置。快捷指令第二步 Launch App 地址填 livecontainer://cellular-return 回到本页（填 sidestore:// 刷新期间也会回到本页）。")
                     .font(.caption).foregroundStyle(.secondary)
                 HStack { Text("开启流量快捷指令名"); Spacer()
                     TextField("TurnOnData", text: $model.turnOnDataShortcutName)

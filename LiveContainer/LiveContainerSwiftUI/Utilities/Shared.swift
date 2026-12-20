@@ -114,6 +114,44 @@ class SharedModel: ObservableObject {
     }
 }
 
+// Custom V15: host cellular-refresh return routing. While a host
+// cellular refresh runs the 开/关蜂窝 shortcuts, their second action
+// relaunches sidestore:// — which used to open embedded Side and
+// break the host sequence. Flag (timestamped, auto-expires) lets
+// LCTabView swallow bare sidestore:// back to the signing page;
+// livecontainer://cellular-return is the explicit host return URL
+// for the shortcut's Launch App action. Normal sidestore://
+// behavior is unchanged outside the flag window.
+enum LCCellularRefreshReturn {
+    static let key = "lcCellularRefreshInProgressAt"
+    static let window: TimeInterval = 300
+    static let returnURLString = "livecontainer://cellular-return"
+    static func begin() {
+        UserDefaults.standard.set(Date().timeIntervalSince1970, forKey: key)
+    }
+    static func end() {
+        UserDefaults.standard.removeObject(forKey: key)
+    }
+    static var isActive: Bool {
+        let at = UserDefaults.standard.double(forKey: key)
+        guard at > 0 else { return false }
+        if Date().timeIntervalSince1970 - at > window {
+            end()
+            return false
+        }
+        return true
+    }
+    static func isBareSideStore(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "sidestore"
+            && (url.host ?? "").isEmpty
+            && (url.path.isEmpty || url.path == "/")
+    }
+    static func isCellularReturn(_ url: URL) -> Bool {
+        url.scheme?.lowercased() == "livecontainer"
+            && url.host?.lowercased() == "cellular-return"
+    }
+}
+
 class DataManager {
     static let shared = DataManager()
     let model = SharedModel()
