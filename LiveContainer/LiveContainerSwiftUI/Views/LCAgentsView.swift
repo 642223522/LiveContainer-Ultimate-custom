@@ -394,7 +394,7 @@ struct LCAgentWebSheet: View {
                             .disabled(!web.canGoBack)
                         Button { web.reload() } label: { Image(systemName: "arrow.clockwise") }
                         if let file = web.lastDownload {
-                            ShareLink(item: file) { Image(systemName: "square.and.arrow.up") }
+                            Button { web.share(file) } label: { Image(systemName: "square.and.arrow.up") }
                         }
                     }
                 }
@@ -431,6 +431,20 @@ final class LCAgentWebController: ObservableObject {
     @Published var lastDownload: URL? = nil
     weak var webView: WKWebView?
 
+    func share(_ file: URL) {
+        let vc = UIActivityViewController(activityItems: [file], applicationActivities: nil)
+        let scenes = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap { $0.windows }.first { $0.isKeyWindow }
+            ?? scenes.flatMap { $0.windows }.first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        if let popover = vc.popoverPresentationController, let top {
+            popover.sourceView = top.view
+            popover.sourceRect = CGRect(x: top.view.bounds.midX, y: top.view.bounds.midY, width: 1, height: 1)
+            popover.permittedArrowDirections = []
+        }
+        top?.present(vc, animated: true)
+    }
     func goBack() { webView?.goBack() }
     func reload() { webView?.reload() }
 }
@@ -657,6 +671,7 @@ struct LCAgentWebView: UIViewRepresentable {
 
         // MARK: File upload (photo / video / file)
 
+        @available(iOS 18.4, *)
         func webView(_ webView: WKWebView,
                      runOpenPanelWith parameters: WKOpenPanelParameters,
                      initiatedByFrame frame: WKFrameInfo,

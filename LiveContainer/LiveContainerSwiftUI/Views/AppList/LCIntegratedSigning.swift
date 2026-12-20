@@ -1569,31 +1569,41 @@ struct LCIntegratedSigningView: View {
                 }
             }
             // Custom V12: 蜂窝网络刷新 folded, mirroring Side.
-            DisclosureGroup("蜂窝网络刷新", isExpanded: $cellularExpanded) {
+            Button {
+                withAnimation(.easeInOut(duration: 0.2)) { cellularExpanded.toggle() }
+            } label: {
+                HStack {
+                    Text("蜂窝网络刷新").foregroundStyle(.primary)
+                    Spacer()
+                    Image(systemName: cellularExpanded ? "chevron.down" : "chevron.right")
+                        .font(.caption.bold()).foregroundStyle(.secondary)
+                }
+            }
+            if cellularExpanded {
                 Toggle("蜂窝网络刷新", isOn: $model.cellularRefreshEnabled)
                     .onChange(of: model.cellularRefreshEnabled) { _ in model.saveCellularSettings() }
                 Text("刷新期间通过系统「快捷指令」自动开关蜂窝数据，与内嵌 SideStore 共用同一设置。")
                     .font(.caption).foregroundStyle(.secondary)
-                LabeledContent("开启流量快捷指令名") {
+                HStack { Text("开启流量快捷指令名"); Spacer()
                     TextField("TurnOnData", text: $model.turnOnDataShortcutName)
                         .multilineTextAlignment(.trailing)
                         .autocorrectionDisabled()
                         .onSubmit { model.saveCellularSettings() }
                 }
-                LabeledContent("关闭流量快捷指令名") {
+                HStack { Text("关闭流量快捷指令名"); Spacer()
                     TextField("TurnOffData", text: $model.turnOffDataShortcutName)
                         .multilineTextAlignment(.trailing)
                         .autocorrectionDisabled()
                         .onSubmit { model.saveCellularSettings() }
                 }
-                LabeledContent("开启流量基础等待") {
+                HStack { Text("开启流量基础等待"); Spacer()
                     TextField("1.0", value: $model.turnOnDataBaseDelay, format: .number)
                         .multilineTextAlignment(.trailing)
                         .keyboardType(.decimalPad)
                         .onSubmit { model.saveCellularSettings() }
                     Text("s").foregroundStyle(.secondary)
                 }
-                LabeledContent("关闭流量基础等待") {
+                HStack { Text("关闭流量基础等待"); Spacer()
                     TextField("1.0", value: $model.turnOffDataBaseDelay, format: .number)
                         .multilineTextAlignment(.trailing)
                         .keyboardType(.decimalPad)
