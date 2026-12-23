@@ -220,6 +220,24 @@ final class LCIntegratedSigningModel: ObservableObject {
         }
     }
 
+    static func isPairingExpired(_ detail: String) -> Bool {
+        let d = detail.lowercased()
+        return ["pair", "certificate", "ssl", "tls", "trust", "invalid",
+                "expired", "handshake", "alert", "denied", "not paired"]
+            .contains { d.contains($0) }
+    }
+
+    /// 检查通道与连接 4 项：直连/回环/经典配对/远程配对。
+    var channelCheckItems: [(String, Bool?)] {
+        [("本机通道", directChannel.ok),
+         ("内置回环", loopbackChannel.ok),
+         ("经典配对", lockdownPairing.exists ? true : false),
+         ("远程配对", remotePairing.exists ? true : false)]
+    }
+    var channelCheckAllGreen: Bool {
+        channelCheckItems.allSatisfy { $0.1 == true }
+    }
+
     /// 通道检测： probe classic direct (::ffff:en0/bridge100:62078
     /// TCP + lockdown verify when classic pairing present) and
     /// remote loopback (10.7.0.1 RSD 49152 / lockdownd 62078).
@@ -235,10 +253,17 @@ final class LCIntegratedSigningModel: ObservableObject {
             if probe.ok {
                 if lockdownPairing.exists {
                     let check = await LCDirectChannel.directCheck(interface: interface)
+                    // V18: classic credential expiry (system upgrade /
+                    // passcode change / reboot can invalidate it, iPadn
+                    // v2.5.6 behaviour) gets an explicit prompt.
+                    let expired = !check.ok && Self.isPairingExpired(check.detail)
                     directChannel = ChannelStatus(
-                        state: check.ok ? "已连通（\(interface.label)）" : "端口通，配对验证失败",
+                        state: check.ok ? "已连通（\(interface.label)）"
+                               : expired ? "经典配对凭证已失效" : "端口通，配对验证失败",
                         ok: check.ok,
-                        detail: "\(interface.name) \(interface.ipv4) · \(probe.ms ?? 0)ms · \(check.detail)")
+                        detail: expired
+                            ? "系统升级/改锁屏密码/重启后经典配对可能失效。用电脑重新导出经典配对文件，覆盖导入即可。原始错误：\(check.detail)"
+                            : "\(interface.name) \(interface.ipv4) · \(probe.ms ?? 0)ms · \(check.detail)")
                 } else {
                     directChannel = ChannelStatus(
                         state: "端口通，未导入经典配对",
@@ -254,7 +279,7 @@ final class LCIntegratedSigningModel: ObservableObject {
         } else {
             directChannel = ChannelStatus(
                 state: "不可用", ok: false,
-                detail: "没有 Wi-Fi（en0）也没有个人热点（bridge100）")
+                detail: "没有 Wi-Fi 也没开个人热点。流量下只打开个人热点开关就行，不用有设备连进来。")
         }
         // Remote loopback
         loopbackChannel = ChannelStatus(state: "检测中…", ok: nil, detail: "10.7.0.1")
@@ -1645,7 +1670,20 @@ struct LCIntegratedSigningView: View {
                 }
             }
             .disabled(model.checkingChannels)
-            Text("经典配对：连 Wi-Fi 或流量下开个人热点即可免回环直连，不用 VPN、不断代理。远程配对：走 10.7.0.1 回环（Surge reflect / LocalDevVPN）。纯流量不开热点时直连不可用。")
+            HStack(spacing: 10) {
+                ForEach(model.channelCheckItems, id: \.0) { item in
+                    Label(item.0, systemImage: item.1 == true ? "checkmark.circle.fill"
+                          : item.1 == false ? "xmark.circle" : "circle")
+                        .font(.caption2)
+                        .foregroundStyle(item.1 == true ? .green
+                                         : item.1 == false ? .orange : .secondary)
+                }
+                Spacer()
+                if model.channelCheckAllGreen {
+                    Text("4 项全绿").font(.caption2).foregroundStyle(.green)
+                }
+            }
+            Text("经典配对：连 Wi-Fi 或流量下开个人热点即可免回环直连，不用 VPN、不断代理。远程配对：走 10.7.0.1 回环（Surge reflect / LocalDevVPN）。纯流量时只打开个人热点开关即可直连，不用有设备连进来；不开热点直连不可用。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
             HStack {
