@@ -26,6 +26,13 @@
 //  (WKWebView blocks itms-services). Native retry button +
 //  Safari fallback in the sheet. Server stays up until the
 //  user dismisses the sheet or the IPA has been fully served.
+//  Custom V19: sheet re-presented repeatedly on device — every
+//  output row (and settings) had its own .sheet + onReceive
+//  $isPresenting, and isPresenting was never set back to false,
+//  so dismissing one sheet let the next host present it again.
+//  Now ONE sheet lives on LCCertSignView, finish() clears
+//  isPresenting permanently, and a fully-served IPA (100%)
+//  auto-dismisses after a short delay.
 //
 
 import SwiftUI
@@ -57,6 +64,7 @@ final class LCOtaInstaller: ObservableObject {
     private var servedBytes: Int64 = 0
     private var totalBytes: Int64 = 0
     private var profileOnly = false
+    private var sessionID = 0
 
     static let offlineHost = "ota.backloop.dev"
     static let surgeHostLine = "ota.backloop.dev = 127.0.0.1"
@@ -90,10 +98,19 @@ final class LCOtaInstaller: ObservableObject {
     }
 
     func stop() {
+        sessionID += 1
         listener?.cancel()
         listener = nil
         installPageURL = nil
         itmsURL = nil
+    }
+
+    /// V19: permanent dismiss — clears presentation so no host
+    /// view can re-present the sheet from a stale true value.
+    func finish() {
+        guard isPresenting || listener != nil else { return }
+        isPresenting = false
+        stop()
     }
 
     /// V18: direct system install popup, no web page tap.
@@ -353,7 +370,16 @@ final class LCOtaInstaller: ObservableObject {
                     self.servedBytes += length
                     if self.totalBytes > 0 {
                         let pct = min(100, Int(self.servedBytes * 100 / self.totalBytes))
-                        self.statusText = "系统已拉取 \(pct)%（\(self.servedBytes / 1048576)/\(self.totalBytes / 1048576) MB），别关缝合怪，等桌面装完。"
+                        if pct >= 100 {
+                            self.statusText = "系统已拉取 100%，安装中，页面马上自动关闭。"
+                            let sid = self.sessionID
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { [weak self] in
+                                guard let self, self.sessionID == sid else { return }
+                                self.finish()
+                            }
+                        } else {
+                            self.statusText = "系统已拉取 \(pct)%（\(self.servedBytes / 1048576)/\(self.totalBytes / 1048576) MB），别关缝合怪，等桌面装完。"
+                        }
                     }
                 }
                 return
@@ -428,7 +454,7 @@ struct LCOtaInstallSheet: View {
             .toolbar {
                 ToolbarItem(placement: .topBarTrailing) {
                     Button("完成") {
-                        installer.stop()
+                        installer.finish()
                         dismiss()
                     }
                 }

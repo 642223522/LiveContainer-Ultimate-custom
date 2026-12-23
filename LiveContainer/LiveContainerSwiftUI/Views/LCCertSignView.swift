@@ -1324,6 +1324,11 @@ struct LCCertSignView: View {
     @StateObject private var model = LCCertSignModel()
     @EnvironmentObject private var sharedModel: SharedModel
     @State private var choosingIPA = false
+    // Custom V19: the ONLY OTA sheet host. V18 put one on every
+    // output row + settings, all observing $isPresenting which
+    // was never cleared — closing the sheet re-presented it
+    // from the next row. One host + finish() clears state.
+    @ObservedObject private var otaInstaller = LCOtaInstaller.shared
 
     var body: some View {
         NavigationView {
@@ -1411,6 +1416,12 @@ struct LCCertSignView: View {
                 Button("好") { model.resultMessage = nil }
             } message: {
                 Text(model.resultMessage ?? "")
+            }
+            .sheet(isPresented: Binding(
+                get: { otaInstaller.isPresenting },
+                set: { if !$0 { otaInstaller.finish() } }
+            )) {
+                LCOtaInstallSheet()
             }
             .onAppear {
                 model.reloadAll()
@@ -1569,7 +1580,6 @@ struct LCCertSignOutputRow: View {
     @ObservedObject var model: LCCertSignModel
     let output: LCCertSignOutput
     @State private var showInstallDestination = false
-    @State private var otaPresented = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1640,10 +1650,6 @@ struct LCCertSignOutputRow: View {
                  ? "这份是仅修改配置（不签名），装到桌面会被系统拒绝，装到容器没问题。"
                  : "免回环直连：经典配对 + Wi-Fi/个人热点，不用 VPN。OTA 流量：有流量/Wi-Fi 就能装。OTA 离线：装信任描述文件后飞行也能装（Surge 本地解析）。回环 AFC：老办法，需要回环 VPN。")
         }
-        .sheet(isPresented: $otaPresented) {
-            LCOtaInstallSheet()
-        }
-        .onReceive(LCOtaInstaller.shared.$isPresenting) { otaPresented = $0 }
     }
 
     private var subtitle: String {
@@ -2052,7 +2058,6 @@ struct LCCertSignSettingsView: View {
     @State private var choosingDeb = false
     // Custom v37: default collapsed (user ask).
     @State private var certBlockExpanded = false
-    @State private var otaSettingsPresented = false
 
     var body: some View {
         List {
@@ -2170,10 +2175,6 @@ struct LCCertSignSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
-            .sheet(isPresented: $otaSettingsPresented) {
-                LCOtaInstallSheet()
-            }
-            .onReceive(LCOtaInstaller.shared.$isPresenting) { otaSettingsPresented = $0 }
             Section("插件") {
                 Toggle(isOn: $model.debAutoAttach) {
                     VStack(alignment: .leading, spacing: 2) {
