@@ -1746,7 +1746,7 @@ struct LCIntegratedSigningView: View {
                     Label("移除远程配对文件", systemImage: "trash")
                 }
             }
-            Text("经典配对需电脑 USB 导出一次（JitterbugPair / idevicepair），导入后长期免回环；远程配对本机 6 位码生成，只能回环。合并文件（iloader）两种一起导入。配对文件别发给别人。")
+            Text("经典配对需电脑 USB 导出一次（JitterbugPair / idevicepair），导入后长期免回环；远程配对本机 6 位码生成，只能回环。合并文件（iloader）两种一起导入。配对文件别发给别人。JIT 仍走远程配对 RSD 隧道（StikDebug/内置 StikJIT），经典直连只能装软件/刷通道，替代不了 JIT 回环。")
                 .font(.caption)
                 .foregroundStyle(.secondary)
           } label: {
