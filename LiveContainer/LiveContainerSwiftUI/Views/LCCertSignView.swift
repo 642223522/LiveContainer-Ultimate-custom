@@ -1548,6 +1548,7 @@ struct LCCertSignOutputRow: View {
     @ObservedObject var model: LCCertSignModel
     let output: LCCertSignOutput
     @State private var showInstallDestination = false
+    @State private var otaPresented = false
 
     var body: some View {
         HStack(spacing: 12) {
@@ -1591,7 +1592,19 @@ struct LCCertSignOutputRow: View {
             }
         }
         .confirmationDialog("安装到哪里？", isPresented: $showInstallDestination, titleVisibility: .visible) {
-            Button("安装到桌面") {
+            Button("安装到桌面（OTA 流量）") {
+                LCOtaInstaller.shared.startInstall(
+                    ipaURL: LCCertSignStore.outputURL(output),
+                    bundleID: output.bundleID, appName: output.appName,
+                    version: output.version, mode: .semiLocal)
+            }
+            Button("安装到桌面（OTA 离线）") {
+                LCOtaInstaller.shared.startInstall(
+                    ipaURL: LCCertSignStore.outputURL(output),
+                    bundleID: output.bundleID, appName: output.appName,
+                    version: output.version, mode: .offline)
+            }
+            Button("安装到桌面（回环 AFC）") {
                 Task { await model.installOutputToDesktop(output) }
             }
             Button("安装到容器") {
@@ -1601,8 +1614,12 @@ struct LCCertSignOutputRow: View {
         } message: {
             Text(output.certName.isEmpty
                  ? "这份是仅修改配置（不签名），装到桌面会被系统拒绝，装到容器没问题。"
-                 : "桌面是系统主屏幕（需要回环 VPN 在线），容器是装进 LiveContainer 当客人。")
+                 : "OTA 流量：有流量/Wi-Fi 就能装，不用回环。OTA 离线：先在设置里装信任描述文件，飞行模式也能装（Surge 需加本地解析）。回环 AFC：老办法，需要回环 VPN。")
         }
+        .sheet(isPresented: $otaPresented) {
+            LCOtaInstallSheet()
+        }
+        .onReceive(LCOtaInstaller.shared.$isPresenting) { otaPresented = $0 }
     }
 
     private var subtitle: String {
@@ -2011,6 +2028,7 @@ struct LCCertSignSettingsView: View {
     @State private var choosingDeb = false
     // Custom v37: default collapsed (user ask).
     @State private var certBlockExpanded = false
+    @State private var otaSettingsPresented = false
 
     var body: some View {
         List {
@@ -2113,6 +2131,25 @@ struct LCCertSignSettingsView: View {
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
+            Section("OTA 离线安装") {
+                Button {
+                    LCOtaInstaller.shared.startProfileInstall()
+                } label: {
+                    Label("安装离线信任描述文件", systemImage: "checkmark.shield")
+                }
+                Button {
+                    UIPasteboard.general.string = "[Host]\n" + LCOtaInstaller.surgeHostLine
+                } label: {
+                    Label("复制 Surge 本地解析（飞行模式用）", systemImage: "doc.on.doc")
+                }
+                Text("离线版先装描述文件，再到 设置→通用→关于本机→证书信任设置 开启完全信任。飞行模式下 Surge 要开着，配置 [Host] 里加 \(LCOtaInstaller.surgeHostLine)。有流量时不用这步，直接用 OTA 流量版。")
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+            .sheet(isPresented: $otaSettingsPresented) {
+                LCOtaInstallSheet()
+            }
+            .onReceive(LCOtaInstaller.shared.$isPresenting) { otaSettingsPresented = $0 }
             Section("插件") {
                 Toggle(isOn: $model.debAutoAttach) {
                     VStack(alignment: .leading, spacing: 2) {
