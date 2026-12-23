@@ -449,3 +449,192 @@ pub unsafe extern "C" fn stikpair_result_free(r: *mut StikPairResult) {
     }
     *r = StikPairResult::empty();
 }
+
+// ---- Custom V18: classic-pairing direct lockdownd install ----
+// Classic pairing file + TCP to ::ffff:<en0|bridge100 IPv4>:62078
+// (IPv4-mapped IPv6 evades the sandbox localhost deny; same
+// transport family as ldprobe / iPadn v2.5.6, GPL-2.0, credited
+// in release notes; implementation here is ours on idevice).
+// No loopback VPN needed on Wi-Fi, or on cellular with Personal
+// Hotspot on (bridge100). Plain cellular without hotspot cannot
+// reach lockdownd this way.
+
+pub type StikPairProgressCb =
+    Option<extern "C" fn(ctx: *mut c_void, percent: u64)>;
+
+fn direct_provider(
+    host_ipv4: &str,
+    pairing_path: &str,
+) -> Result<idevice::provider::TcpProvider, String> {
+    let v4: Ipv4Addr = host_ipv4
+        .parse()
+        .map_err(|e| format!("bad host ipv4 {host_ipv4}: {e}"))?;
+    let pairing = idevice::pairing_file::PairingFile::read_from_file(pairing_path)
+        .map_err(|e| format!("classic pairing file unreadable: {e:?}"))?;
+    Ok(idevice::provider::TcpProvider {
+        addr: IpAddr::V6(v4.to_ipv6_mapped()),
+        scope_id: None,
+        pairing_file: pairing,
+        label: "fengheguai-direct".to_string(),
+    })
+}
+
+fn set_error(out_error: *mut *mut c_char, msg: String) {
+    if !out_error.is_null() {
+        unsafe { *out_error = cstr(msg) };
+    }
+}
+
+/// Probe classic direct: lockdown QueryType + ProductVersion.
+/// Returns 0 on success; out_error (free with stikpair_string_free)
+/// and out_version filled when non-null.
+#[no_mangle]
+pub unsafe extern "C" fn stikpair_direct_check(
+    host_ipv4: *const c_char,
+    pairing_path: *const c_char,
+    out_version: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    let host = opt_str(host_ipv4, "");
+    let pairing = opt_str(pairing_path, "");
+    let provider = match direct_provider(&host, &pairing) {
+        Ok(p) => p,
+        Err(e) => {
+            set_error(out_error, e);
+            return 1;
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            set_error(out_error, format!("runtime: {e}"));
+            return 1;
+        }
+    };
+    let result = rt.block_on(async {
+        use idevice::IdeviceService;
+        let mut lockdown = idevice::lockdown::LockdownClient::connect(&provider)
+            .await
+            .map_err(|e| format!("lockdown connect ::ffff:{host}:62078 failed: {e:?}"))?;
+        let version = lockdown
+            .get_value(Some("ProductVersion"), None)
+            .await
+            .map_err(|e| format!("lockdown get_value failed: {e:?}"))?;
+        Ok::<String, String>(format!("{version:?}"))
+    });
+    match result {
+        Ok(v) => {
+            if !out_version.is_null() {
+                *out_version = cstr(v);
+            }
+            0
+        }
+        Err(e) => {
+            set_error(out_error, e);
+            1
+        }
+    }
+}
+
+/// Install an IPA to the home screen over classic direct
+/// (AFC PublicStaging upload + installation_proxy, via idevice
+/// utils::installation). Blocking; call off the main thread.
+/// Heartbeat Marco/Polo runs alongside so lockdownd does not
+/// drop the session mid-install.
+#[no_mangle]
+pub unsafe extern "C" fn stikpair_direct_install(
+    host_ipv4: *const c_char,
+    pairing_path: *const c_char,
+    ipa_path: *const c_char,
+    progress_cb: StikPairProgressCb,
+    ctx: *mut c_void,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    let host = opt_str(host_ipv4, "");
+    let pairing = opt_str(pairing_path, "");
+    let ipa = opt_str(ipa_path, "");
+    let provider = match direct_provider(&host, &pairing) {
+        Ok(p) => p,
+        Err(e) => {
+            set_error(out_error, e);
+            return 1;
+        }
+    };
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            set_error(out_error, format!("runtime: {e}"));
+            return 1;
+        }
+    };
+    struct Progress {
+        cb: StikPairProgressCb,
+        ctx: *mut c_void,
+    }
+    unsafe impl Send for Progress {}
+    unsafe impl Sync for Progress {}
+    impl Clone for Progress {
+        fn clone(&self) -> Self {
+            Self { cb: self.cb, ctx: self.ctx }
+        }
+    }
+    let progress = Progress { cb: progress_cb, ctx };
+    let result = rt.block_on(async move {
+        use idevice::IdeviceService;
+        // Heartbeat alongside; failure to start is not fatal.
+        let heartbeat_provider = direct_provider(&host, &pairing).ok();
+        let heartbeat = tokio::spawn(async move {
+            if let Some(p) = heartbeat_provider {
+                if let Ok(mut hb) =
+                    idevice::heartbeat::HeartbeatClient::connect(&p).await
+                {
+                    loop {
+                        match hb.get_marco(15).await {
+                            Ok(_) => {
+                                if hb.send_polo().await.is_err() {
+                                    break;
+                                }
+                            }
+                            Err(_) => break,
+                        }
+                    }
+                }
+            }
+        });
+        let install = idevice::utils::installation::install_package_with_callback(
+            &provider,
+            &ipa,
+            None,
+            |(percent, state): (u64, Progress)| async move {
+                if let Some(cb) = state.cb {
+                    cb(state.ctx, percent);
+                }
+            },
+            progress,
+        )
+        .await
+        .map_err(|e| format!("direct install failed: {e:?}"));
+        heartbeat.abort();
+        install
+    });
+    match result {
+        Ok(()) => 0,
+        Err(e) => {
+            set_error(out_error, e);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn stikpair_string_free(s: *mut c_char) {
+    if !s.is_null() {
+        drop(CString::from_raw(s));
+    }
+}

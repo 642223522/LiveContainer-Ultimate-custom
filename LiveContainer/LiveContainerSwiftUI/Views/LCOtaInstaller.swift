@@ -20,15 +20,16 @@
 //    design (backloop.dev/public); do not reuse it for anything
 //    else. The previously published publicly-trusted backloop
 //    certificate was revoked 2026-07-31 and is NOT used here.
-//  Install is triggered from a WKWebView page redirecting to
-//  itms-services:// (UIApplication.open is entitlement-gated on
-//  newer iOS for this). The server stays up until the user
-//  dismisses the sheet or the IPA has been fully served.
+//  Custom V18: install triggered directly via
+//  UIApplication.open(itms-services://) — LCSign-style system
+//  popup. V17's WKWebView link tap did nothing on device
+//  (WKWebView blocks itms-services). Native retry button +
+//  Safari fallback in the sheet. Server stays up until the
+//  user dismisses the sheet or the IPA has been fully served.
 //
 
 import SwiftUI
 import UIKit
-import WebKit
 import Network
 import Security
 
@@ -43,6 +44,7 @@ final class LCOtaInstaller: ObservableObject {
     @Published var isPresenting = false
     @Published var statusText = ""
     @Published var installPageURL: URL? = nil
+    @Published var itmsURL: URL? = nil
 
     private var listener: NWListener?
     private var ipaURL: URL?
@@ -91,6 +93,24 @@ final class LCOtaInstaller: ObservableObject {
         listener?.cancel()
         listener = nil
         installPageURL = nil
+        itmsURL = nil
+    }
+
+    /// V18: direct system install popup, no web page tap.
+    func triggerInstall() {
+        guard let itmsURL else { return }
+        UIApplication.shared.open(itmsURL, options: [:]) { [weak self] ok in
+            DispatchQueue.main.async {
+                if !ok {
+                    self?.statusText = "系统没接住安装请求，点下面「用 Safari 打开」再试，或换回环 AFC / 直连安装。"
+                }
+            }
+        }
+    }
+
+    func openInSafari() {
+        guard let installPageURL else { return }
+        UIApplication.shared.open(installPageURL)
     }
 
     private func startServer() {
@@ -152,10 +172,17 @@ final class LCOtaInstaller: ObservableObject {
         let scheme = mode == .offline ? "https" : "http"
         let host = mode == .offline ? Self.offlineHost : "127.0.0.1"
         installPageURL = URL(string: "\(scheme)://\(host):\(port)/install")
+        let manifest = manifestURL()
+        let encoded = manifest.addingPercentEncoding(withAllowedCharacters: .alphanumerics) ?? manifest
+        itmsURL = URL(string: "itms-services://?action=download-manifest&url=\(encoded)")
         statusText = mode == .offline
-            ? "离线安装：需已装信任描述文件并开启完全信任；飞行模式需 Surge 开着且 [Host] 有 \(Self.surgeHostLine)。点页面里的安装，系统弹窗确认后别关缝合怪，等装完。"
-            : "流量安装：系统弹窗确认后别关缝合怪，等桌面图标装完再关这个页面。"
+            ? "离线安装：需已装信任描述文件并开启完全信任；飞行模式需 Surge 开着且 [Host] 有 \(Self.surgeHostLine)。系统弹窗点安装，别关缝合怪，等装完。"
+            : "流量安装：系统弹窗点安装，别关缝合怪，等桌面图标装完再关这个页面。"
         isPresenting = true
+        // Direct popup like LCSign; sheet stays for progress/retry.
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            self?.triggerInstall()
+        }
     }
 
     private static func loadIdentity() -> sec_identity_t? {
@@ -366,19 +393,36 @@ struct LCOtaInstallSheet: View {
 
     var body: some View {
         NavigationView {
-            VStack(spacing: 12) {
+            VStack(spacing: 16) {
+                Image(systemName: "arrow.down.app")
+                    .font(.system(size: 44))
+                    .foregroundStyle(.blue)
                 Text(installer.statusText)
                     .font(.subheadline)
                     .foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
                     .padding(.horizontal)
-                if let url = installer.installPageURL {
-                    LCOtaWebView(url: url)
+                if installer.itmsURL != nil {
+                    Button {
+                        installer.triggerInstall()
+                    } label: {
+                        Label("安装到桌面", systemImage: "arrow.down.app.fill")
+                            .font(.headline)
+                            .frame(maxWidth: .infinity)
+                            .padding(.vertical, 6)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .padding(.horizontal)
+                    Button("没弹窗？用 Safari 打开") {
+                        installer.openInSafari()
+                    }
+                    .font(.subheadline)
                 } else {
                     ProgressView()
-                    Spacer()
                 }
+                Spacer()
             }
+            .padding(.top, 32)
             .navigationTitle("OTA 安装到桌面")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -391,21 +435,5 @@ struct LCOtaInstallSheet: View {
             }
         }
         .interactiveDismissDisabled(true)
-    }
-}
-
-private struct LCOtaWebView: UIViewRepresentable {
-    let url: URL
-
-    func makeUIView(context: Context) -> WKWebView {
-        let webView = WKWebView()
-        webView.load(URLRequest(url: url))
-        return webView
-    }
-
-    func updateUIView(_ webView: WKWebView, context: Context) {
-        if webView.url != url {
-            webView.load(URLRequest(url: url))
-        }
     }
 }

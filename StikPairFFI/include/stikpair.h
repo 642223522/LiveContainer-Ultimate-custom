@@ -62,6 +62,22 @@ void stikpair_apple_tv_session_free(StikPairAppleTvSession *session);
 
 void stikpair_result_free(StikPairResult *r);
 
+typedef void (*StikPairProgressCb)(void *ctx, uint64_t percent);
+
+/* Custom V18 classic-pairing direct lockdownd (::ffff:<ipv4>:62078). */
+int32_t stikpair_direct_check(const char *host_ipv4,
+                              const char *pairing_path,
+                              char **out_version,
+                              char **out_error);
+int32_t stikpair_direct_install(const char *host_ipv4,
+                                const char *pairing_path,
+                                const char *ipa_path,
+                                StikPairProgressCb progress_cb,
+                                void *ctx,
+                                char **out_error);
+void stikpair_string_free(char *s);
+
+
 #ifdef __cplusplus
 }
 #endif

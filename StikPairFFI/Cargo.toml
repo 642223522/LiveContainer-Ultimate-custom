@@ -12,9 +12,13 @@ crate-type = ["staticlib"]
 idevice = { git = "https://github.com/jkcoxson/idevice.git", rev = "7bd551c16c6dd2e058740d85a2d9399a51a776e9", default-features = false, features = [
   "remote_pairing",
   "aws-lc",
+  "tcp",
+  "afc",
+  "heartbeat",
+  "installation_proxy",
 ] }
 
-tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "fs", "sync"] }
+tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "fs", "sync", "time"] }
 
 [profile.release]
 opt-level = 3

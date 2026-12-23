@@ -1236,6 +1236,27 @@ final class LCCertSignModel: ObservableObject {
         }
     }
 
+    /// Custom V18: classic-pairing direct install (no loopback).
+    func installOutputDirect(_ output: LCCertSignOutput) async {
+        guard !isBusy else { return }
+        let url = LCCertSignStore.outputURL(output)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            resultMessage = "文件不存在，可能已被删除"
+            return
+        }
+        stage = "免回环直连安装…"
+        defer { stage = nil }
+        let result = await LCDirectChannel.directInstall(ipaURL: url) { percent in
+            Task { @MainActor in self.stage = "直连安装 \(percent)%…" }
+        }
+        resultMessage = result.ok
+            ? "已安装到桌面：\(output.bundleID)（\(result.detail)）"
+            : "直连安装失败：\(result.detail)。可换 OTA 流量 / 回环 AFC。"
+        if result.ok, globalDeleteAfterInstall {
+            deleteOutput(output)
+        }
+    }
+
     func installOutputToContainer(_ output: LCCertSignOutput) {
         let fm = FileManager.default
         // Custom v34: resolve the real file (meta may point at a
@@ -1604,6 +1625,9 @@ struct LCCertSignOutputRow: View {
                     bundleID: output.bundleID, appName: output.appName,
                     version: output.version, mode: .offline)
             }
+            Button("安装到桌面（免回环直连）") {
+                Task { await model.installOutputDirect(output) }
+            }
             Button("安装到桌面（回环 AFC）") {
                 Task { await model.installOutputToDesktop(output) }
             }
@@ -1614,7 +1638,7 @@ struct LCCertSignOutputRow: View {
         } message: {
             Text(output.certName.isEmpty
                  ? "这份是仅修改配置（不签名），装到桌面会被系统拒绝，装到容器没问题。"
-                 : "OTA 流量：有流量/Wi-Fi 就能装，不用回环。OTA 离线：先在设置里装信任描述文件，飞行模式也能装（Surge 需加本地解析）。回环 AFC：老办法，需要回环 VPN。")
+                 : "免回环直连：经典配对 + Wi-Fi/个人热点，不用 VPN。OTA 流量：有流量/Wi-Fi 就能装。OTA 离线：装信任描述文件后飞行也能装（Surge 本地解析）。回环 AFC：老办法，需要回环 VPN。")
         }
         .sheet(isPresented: $otaPresented) {
             LCOtaInstallSheet()

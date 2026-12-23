@@ -198,6 +198,79 @@ final class LCIntegratedSigningModel: ObservableObject {
     @Published var remotePairing = PairingStatus()
     @Published var activePairingProtocol: String? = nil
     @Published var loopbackHint = false
+    // Custom V18: dual-channel pairing + channel detection
+    // (iPadn-style 安装设置）. Classic = 免回环直连， remote =
+    // 10.7.0.1 回环. Designed so an upstream SideStore direct
+    // implementation can replace LCDirectChannel wholesale.
+    struct ChannelStatus {
+        var state: String = "未检测"
+        var ok: Bool? = nil
+        var detail: String = ""
+    }
+    @Published var directChannel = ChannelStatus()
+    @Published var loopbackChannel = ChannelStatus()
+    @Published var checkingChannels = false
+
+    var dualPairingLabel: String {
+        switch (lockdownPairing.exists, remotePairing.exists) {
+        case (true, true): return "双通道已配对"
+        case (true, false): return "仅经典配对"
+        case (false, true): return "仅远程配对"
+        case (false, false): return "未配对"
+        }
+    }
+
+    /// 通道检测： probe classic direct (::ffff:en0/bridge100:62078
+    /// TCP + lockdown verify when classic pairing present) and
+    /// remote loopback (10.7.0.1 RSD 49152 / lockdownd 62078).
+    func checkChannels() async {
+        guard !checkingChannels else { return }
+        checkingChannels = true
+        defer { checkingChannels = false }
+        // Classic direct
+        if let interface = LCDirectChannel.directInterfaces().first {
+            directChannel = ChannelStatus(state: "检测中…", ok: nil,
+                                          detail: "\(interface.name) \(interface.ipv4)")
+            let probe = await LCDirectChannel.probe(host: "::ffff:\(interface.ipv4)", port: 62078)
+            if probe.ok {
+                if lockdownPairing.exists {
+                    let check = await LCDirectChannel.directCheck(interface: interface)
+                    directChannel = ChannelStatus(
+                        state: check.ok ? "已连通（\(interface.label)）" : "端口通，配对验证失败",
+                        ok: check.ok,
+                        detail: "\(interface.name) \(interface.ipv4) · \(probe.ms ?? 0)ms · \(check.detail)")
+                } else {
+                    directChannel = ChannelStatus(
+                        state: "端口通，未导入经典配对",
+                        ok: nil,
+                        detail: "\(interface.name) \(interface.ipv4) · \(probe.ms ?? 0)ms · 导入经典配对后可免回环直连")
+                }
+            } else {
+                directChannel = ChannelStatus(
+                    state: "不通（\(interface.label)）",
+                    ok: false,
+                    detail: "\(interface.name) \(interface.ipv4) · \(probe.error ?? "失败")")
+            }
+        } else {
+            directChannel = ChannelStatus(
+                state: "不可用", ok: false,
+                detail: "没有 Wi-Fi（en0）也没有个人热点（bridge100）")
+        }
+        // Remote loopback
+        loopbackChannel = ChannelStatus(state: "检测中…", ok: nil, detail: "10.7.0.1")
+        let rsd = await LCDirectChannel.probe(host: "10.7.0.1", port: 49152)
+        if rsd.ok {
+            loopbackChannel = ChannelStatus(state: "已连通（回环）", ok: true,
+                                            detail: "10.7.0.1:49152 · \(rsd.ms ?? 0)ms")
+        } else {
+            let lockdown = await LCDirectChannel.probe(host: "10.7.0.1", port: 62078)
+            loopbackChannel = lockdown.ok
+                ? ChannelStatus(state: "已连通（回环）", ok: true,
+                                detail: "10.7.0.1:62078 · \(lockdown.ms ?? 0)ms")
+                : ChannelStatus(state: "不通（回环未开）", ok: false,
+                                detail: "10.7.0.1 · \(lockdown.error ?? rsd.error ?? "失败") · 开 Surge reflect / LocalDevVPN")
+        }
+    }
     @Published var profile: LCSigningProfileInfo? = nil
 
     @Published var servers: [LCAnisetteServerItem] = []
@@ -782,21 +855,34 @@ final class LCIntegratedSigningModel: ObservableObject {
             statusMessage = "配对文件格式不对：认不出是 Lockdown 还是 RemotePairing"
             return
         }
-        let fileName = isRemote ? "PairingFile_RemoteRP.plist" : "PairingFile_Lockdown.plist"
+        // Custom V18: a combined file (iloader) carries both
+        // records; write both canonical names so classic direct
+        // and remote loopback coexist instead of remote winning.
         let guestDocuments = LCSideSharedStore.sideHome.appendingPathComponent("Documents", isDirectory: true)
         try? FileManager.default.createDirectory(at: guestDocuments, withIntermediateDirectories: true)
         do {
-            try data.write(to: guestDocuments.appendingPathComponent(fileName), options: .atomic)
+            if isLockdown {
+                try data.write(to: guestDocuments.appendingPathComponent("PairingFile_Lockdown.plist"), options: .atomic)
+            }
+            if isRemote {
+                try data.write(to: guestDocuments.appendingPathComponent("PairingFile_RemoteRP.plist"), options: .atomic)
+            }
         } catch {
             statusMessage = "配对文件写入失败：\(error.localizedDescription)"
             return
         }
         LCSideSharedStore.updateDefaults {
+            // Side refresh stays on remote loopback when present
+            // (classic direct is host-side install/channel only);
+            // lockdown only when no remote record exists.
             $0["activePairingProtocol"] = isRemote ? "rppairing" : "lockdown"
             $0["isPairingReset"] = false
         }
         reload()
-        statusMessage = "配对文件已导入（\(isRemote ? "RemotePairing" : "Lockdown")），与内嵌 SideStore 共用"
+        let kinds = [isLockdown ? "经典配对（免回环直连）" : nil,
+                     isRemote ? "远程配对（10.7.0.1 回环）" : nil]
+            .compactMap { $0 }.joined(separator: " + ")
+        statusMessage = "配对文件已导入（\(kinds)），与内嵌 SideStore 共用"
     }
 
     func deletePairingFile(remote: Bool) {
@@ -810,7 +896,7 @@ final class LCIntegratedSigningModel: ObservableObject {
             LCSideSharedStore.updateDefaults { $0.removeValue(forKey: "activePairingProtocol") }
         }
         reload()
-        statusMessage = "配对文件已删除（\(remote ? "RemotePairing" : "Lockdown")）"
+        statusMessage = "配对文件已删除（\(remote ? "远程配对" : "经典配对")）"
     }
 
     // MARK: Health check
@@ -1144,6 +1230,7 @@ struct LCIntegratedSigningView: View {
     @State private var newServerName = ""
     @State private var newServerURL = ""
     @State private var showPairingImporter = false
+    @State private var pairingExpanded = false  // V18: whole block folds, default folded
     @Environment(\.scenePhase) private var scenePhase
 
     var body: some View {
@@ -1538,43 +1625,117 @@ struct LCIntegratedSigningView: View {
         }
     }
 
+    // Custom V18: iPadn-style dual-channel pairing page.
+    @ViewBuilder
     private var pairingSection: some View {
         Section {
-            row("当前协议", model.activePairingProtocol ?? "未设置")
-            pairingRow(title: "Lockdown 配对文件", status: model.lockdownPairing, remote: false)
-            pairingRow(title: "RemotePairing 配对文件", status: model.remotePairing, remote: true)
+          DisclosureGroup(isExpanded: $pairingExpanded) {
+            channelRow(title: "本机通道", icon: "arrow.triangle.2.circlepath",
+                       status: model.directChannel)
+            channelRow(title: "内置回环", icon: "globe",
+                       status: model.loopbackChannel,
+                       unavailableText: model.remotePairing.exists ? nil : "不可用")
+            Button {
+                Task { await model.checkChannels() }
+            } label: {
+                if model.checkingChannels {
+                    HStack { ProgressView(); Text("检测中…") }
+                } else {
+                    Label("检查通道与连接", systemImage: "antenna.radiowaves.left.and.right")
+                }
+            }
+            .disabled(model.checkingChannels)
+            Text("经典配对：连 Wi-Fi 或流量下开个人热点即可免回环直连，不用 VPN、不断代理。远程配对：走 10.7.0.1 回环（Surge reflect / LocalDevVPN）。纯流量不开热点时直连不可用。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+            HStack {
+                Label("本机配对", systemImage: "iphone")
+                Spacer()
+                Text(model.dualPairingLabel)
+                    .font(.caption)
+                    .foregroundStyle(model.lockdownPairing.exists && model.remotePairing.exists ? .green : .secondary)
+            }
+            pairingRow(title: "经典配对（免回环直连）", icon: "wifi",
+                       status: model.lockdownPairing, remote: false)
+            pairingRow(title: "远程配对（10.7.0.1 回环）", icon: "link",
+                       status: model.remotePairing, remote: true)
+            NavigationLink {
+                LCOnDevicePairingView()
+            } label: {
+                Label("重新本机配对（回环）", systemImage: "iphone.radiowaves.left.and.right")
+            }
             Button {
                 showPairingImporter = true
             } label: {
-                Label("导入配对文件", systemImage: "square.and.arrow.down")
+                Label("导入配对文件（经典 / 远程）", systemImage: "square.and.arrow.down")
             }
-        } header: {
-            Text("配对文件")
-        } footer: {
-            Text("导入 Lockdown / RemotePairing 的 plist，自动识别类型并写入内嵌 SideStore 共用存储，不用打开 Side。")
+            if model.lockdownPairing.exists {
+                Button(role: .destructive) {
+                    model.deletePairingFile(remote: false)
+                } label: {
+                    Label("移除经典配对文件", systemImage: "trash")
+                }
+            }
+            if model.remotePairing.exists {
+                Button(role: .destructive) {
+                    model.deletePairingFile(remote: true)
+                } label: {
+                    Label("移除远程配对文件", systemImage: "trash")
+                }
+            }
+            Text("经典配对需电脑 USB 导出一次（JitterbugPair / idevicepair），导入后长期免回环；远程配对本机 6 位码生成，只能回环。合并文件（iloader）两种一起导入。配对文件别发给别人。")
+                .font(.caption)
+                .foregroundStyle(.secondary)
+          } label: {
+            HStack {
+                Text("配对文件")
+                Spacer()
+                Text(model.dualPairingLabel)
+                    .font(.caption)
+                    .foregroundStyle(.secondary)
+            }
+          }
+        }
+        .task { await model.checkChannels() }
+    }
+
+    @ViewBuilder
+    private func channelRow(title: String, icon: String,
+                            status: LCIntegratedSigningModel.ChannelStatus,
+                            unavailableText: String? = nil) -> some View {
+        HStack {
+            VStack(alignment: .leading, spacing: 2) {
+                Label(title, systemImage: icon)
+                if !status.detail.isEmpty {
+                    Text(status.detail)
+                        .font(.caption)
+                        .foregroundStyle(.secondary)
+                }
+            }
+            Spacer()
+            Text(unavailableText ?? status.state)
+                .font(.caption)
+                .foregroundStyle(status.ok == true ? .green
+                                 : status.ok == false ? .orange : .secondary)
+                .multilineTextAlignment(.trailing)
         }
     }
 
     @ViewBuilder
-    private func pairingRow(title: String, status: LCIntegratedSigningModel.PairingStatus, remote: Bool) -> some View {
+    private func pairingRow(title: String, icon: String, status: LCIntegratedSigningModel.PairingStatus, remote: Bool) -> some View {
         HStack {
             VStack(alignment: .leading, spacing: 2) {
-                Text(title)
+                Label(title, systemImage: icon)
                 Text(status.exists
-                     ? "已配置 · \(status.size) 字节\(status.identifierMasked.map { " · \($0)" } ?? "")"
-                     : "缺失")
+                     ? "\(status.size) 字节\(status.identifierMasked.map { " · \($0)" } ?? "")"
+                     : "未导入")
                     .font(.caption)
-                    .foregroundStyle(status.exists ? .green : .secondary)
+                    .foregroundStyle(.secondary)
             }
             Spacer()
-            if status.exists {
-                Button(role: .destructive) {
-                    model.deletePairingFile(remote: remote)
-                } label: {
-                    Image(systemName: "trash")
-                }
-                .buttonStyle(.borderless)
-            }
+            Text(status.exists ? "已导入" : "缺失")
+                .font(.caption)
+                .foregroundStyle(status.exists ? .green : .secondary)
         }
     }
 
