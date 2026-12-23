@@ -365,7 +365,7 @@ struct LCOtaInstallSheet: View {
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             VStack(spacing: 12) {
                 Text(installer.statusText)
                     .font(.subheadline)
