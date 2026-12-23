@@ -215,7 +215,7 @@ final class LCIntegratedSigningModel: ObservableObject {
         switch (lockdownPairing.exists, remotePairing.exists) {
         case (true, true): return "双通道已配对"
         case (true, false): return "仅经典配对"
-        case (false, true): return "仅远程配对"
+        case (false, true): return "已配对"
         case (false, false): return "未配对"
         }
     }
@@ -227,15 +227,19 @@ final class LCIntegratedSigningModel: ObservableObject {
             .contains { d.contains($0) }
     }
 
-    /// 检查通道与连接 4 项：直连/回环/经典配对/远程配对。
-    var channelCheckItems: [(String, Bool?)] {
-        [("本机通道", directChannel.ok),
-         ("内置回环", loopbackChannel.ok),
-         ("经典配对", lockdownPairing.exists ? true : false),
-         ("远程配对", remotePairing.exists ? true : false)]
+    /// 检查通道与连接 4 项 (iPadn mirror): 系统版本/本机配对/
+    /// 10.7.0.1 回环/安装通道握手.
+    var channelCheckItems: [(String, String, Bool?)] {
+        let v = ProcessInfo.processInfo.operatingSystemVersion
+        let handshake: Bool? = (directChannel.ok == true || loopbackChannel.ok == true)
+            ? true : (directChannel.ok == nil && loopbackChannel.ok == nil ? nil : false)
+        return [("系统版本", "iOS \(v.majorVersion).\(v.minorVersion) 支持原生安装", true),
+                ("本机配对", pairingExists ? "已就绪" : "未配对", pairingExists),
+                ("10.7.0.1 回环", "默认端口 49152 · \(loopbackChannel.state)", loopbackChannel.ok),
+                ("安装通道握手", handshake == true ? "已连通" : "未连通", handshake)]
     }
     var channelCheckAllGreen: Bool {
-        channelCheckItems.allSatisfy { $0.1 == true }
+        channelCheckItems.allSatisfy { $0.2 == true }
     }
 
     /// 通道检测： probe classic direct (::ffff:en0/bridge100:62078
@@ -1655,8 +1659,19 @@ struct LCIntegratedSigningView: View {
     private var pairingSection: some View {
         Section {
           DisclosureGroup(isExpanded: $pairingExpanded) {
-            channelRow(title: "本机通道", icon: "arrow.triangle.2.circlepath",
-                       status: model.directChannel)
+            if model.lockdownPairing.exists {
+                channelRow(title: "本机通道", icon: "arrow.triangle.2.circlepath",
+                           status: model.directChannel)
+            } else if model.remotePairing.exists {
+                channelRow(title: "本机回环", icon: "arrow.triangle.2.circlepath",
+                           status: LCIntegratedSigningModel.ChannelStatus(
+                               state: model.loopbackChannel.ok == true ? "已连通（外部工具）" : model.loopbackChannel.state,
+                               ok: model.loopbackChannel.ok,
+                               detail: model.loopbackChannel.detail))
+            } else {
+                channelRow(title: "本机通道", icon: "arrow.triangle.2.circlepath",
+                           status: model.directChannel)
+            }
             channelRow(title: "内置回环", icon: "globe",
                        status: model.loopbackChannel,
                        unavailableText: model.remotePairing.exists ? nil : "不可用")
@@ -1670,18 +1685,20 @@ struct LCIntegratedSigningView: View {
                 }
             }
             .disabled(model.checkingChannels)
-            HStack(spacing: 10) {
-                ForEach(model.channelCheckItems, id: \.0) { item in
-                    Label(item.0, systemImage: item.1 == true ? "checkmark.circle.fill"
-                          : item.1 == false ? "xmark.circle" : "circle")
-                        .font(.caption2)
-                        .foregroundStyle(item.1 == true ? .green
-                                         : item.1 == false ? .orange : .secondary)
+            ForEach(model.channelCheckItems, id: \.0) { item in
+                HStack {
+                    Label(item.0, systemImage: item.2 == true ? "checkmark.circle.fill"
+                          : item.2 == false ? "xmark.circle" : "circle")
+                        .font(.caption)
+                        .foregroundStyle(item.2 == true ? .green
+                                         : item.2 == false ? .orange : .secondary)
+                    Spacer()
+                    Text(item.1).font(.caption).foregroundStyle(.secondary)
                 }
-                Spacer()
-                if model.channelCheckAllGreen {
-                    Text("4 项全绿").font(.caption2).foregroundStyle(.green)
-                }
+            }
+            if model.channelCheckAllGreen {
+                Text("连接正常，可以使用原生安装")
+                    .font(.caption).foregroundStyle(.green)
             }
             Text("经典配对：连 Wi-Fi 或流量下开个人热点即可免回环直连，不用 VPN、不断代理。远程配对：走 10.7.0.1 回环（Surge reflect / LocalDevVPN）。纯流量时只打开个人热点开关即可直连，不用有设备连进来；不开热点直连不可用。")
                 .font(.caption)
@@ -1693,10 +1710,18 @@ struct LCIntegratedSigningView: View {
                     .font(.caption)
                     .foregroundStyle(model.lockdownPairing.exists && model.remotePairing.exists ? .green : .secondary)
             }
-            pairingRow(title: "经典配对（免回环直连）", icon: "wifi",
-                       status: model.lockdownPairing, remote: false)
-            pairingRow(title: "远程配对（10.7.0.1 回环）", icon: "link",
-                       status: model.remotePairing, remote: true)
+            if model.lockdownPairing.exists {
+                pairingRow(title: "经典配对（免回环直连）", icon: "wifi",
+                           status: model.lockdownPairing, remote: false)
+            }
+            if model.remotePairing.exists {
+                pairingRow(title: "远程配对（10.7.0.1 回环）", icon: "link",
+                           status: model.remotePairing, remote: true)
+            }
+            if !model.lockdownPairing.exists {
+                Text("未导入经典配对：导入后可免回环直连（Wi-Fi / 个人热点）。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             NavigationLink {
                 LCOnDevicePairingView()
             } label: {
