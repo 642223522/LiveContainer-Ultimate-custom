@@ -128,7 +128,6 @@ struct LCSettingsView: View {
                             }
                             .padding(.vertical, 2)
                         }
-                    }
                     NavigationLink {
                         LCLazyNavigationDestination { LCHostPluginManagerView() }
                     } label: {
