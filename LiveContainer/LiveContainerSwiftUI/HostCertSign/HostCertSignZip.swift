@@ -327,7 +327,7 @@ enum HostCertSignZip {
                         raw.baseAddress!.assumingMemoryBound(to: UInt8.self)
                     stream.pointee.dst_size = outputCapacity
                     // COMPRESSION_STREAM_FINALIZE == 0x0001.
-                    let flags = compression_stream_flags(rawValue: finalize ? 1 : 0)
+                    let flags: Int32 = finalize ? 1 : 0
                     status = compression_stream_process(stream, flags)
                     produced = outputCapacity - stream.pointee.dst_size
                 }
