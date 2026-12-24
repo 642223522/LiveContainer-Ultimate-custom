@@ -46,3 +46,4 @@ import Foundation
     /// Called once, on the main thread, right after dlopen.
     @objc func register()
 }
+// V20 slim
