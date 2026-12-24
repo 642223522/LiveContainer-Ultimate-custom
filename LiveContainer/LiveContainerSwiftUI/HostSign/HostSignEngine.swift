@@ -133,8 +133,7 @@ final class HostSignEngine {
         async throws -> (authSession: SideSign.AuthSession, team: SideSign.Team) {
         var authSession = try storedAuthSession()
         progress("宿主：刷新 Anisette 数据")
-        authSession.session.anisetteData = try await anisette.fetch(progress: progress)
-        authSession.session.xcodeVersion = configuration.xcodeVersion
+        _ = try await anisette.fetch(progress: progress)
         do {
             let team = try await resolveTeam(authSession: authSession)
             // Persist the refreshed anisette snapshot + team so

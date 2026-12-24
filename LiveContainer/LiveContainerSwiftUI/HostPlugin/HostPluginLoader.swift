@@ -500,7 +500,7 @@ public final class LCHostPluginLoader: ObservableObject {
         let staging = fileManager.temporaryDirectory
             .appendingPathComponent("LCHostPluginImport-\(UUID().uuidString)",
                                     isDirectory: true)
-        let cleanup = { [fileManager] in try? fileManager.removeItem(at: staging) }
+        let cleanup: () -> Void = { [fileManager] in try? fileManager.removeItem(at: staging) }
         do {
             let extracted = staging.appendingPathComponent("extracted", isDirectory: true)
             try LCHostPluginZip.extract(zipAt: zipURL, to: extracted,

@@ -284,7 +284,7 @@ public enum HostCertSignEngine {
 
         let semaphore = DispatchSemaphore(value: 0)
         var signError: Error?
-        _ = SecuritySigner.signWithAppURL(appURL, key: p12Data, pass: password) { success, error in
+        _ = SecuritySigner.sign(withAppURL: appURL, key: p12Data, pass: password) { success, error in
             if !success {
                 signError = error ?? HostCertSignError.message("SecuritySigner 签名失败")
             }
