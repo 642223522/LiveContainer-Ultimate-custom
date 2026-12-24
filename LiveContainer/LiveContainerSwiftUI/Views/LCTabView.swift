@@ -103,6 +103,8 @@ struct LCTabView: View {
             checkAndSaveBundleId()
             checkGetTaskAllow()
             checkPrivateContainerBookmark()
+            LCHostBuiltInModules.registerCertSignModule { AnyView(LCCertSignView()) }
+            LCHostPluginLoader.shared.loadEnabledPlugins()
         }
         .onReceive(pub) { out in
             if let scene1 = sceneDelegate.window?.windowScene, let scene2 = out.object as? UIWindowScene, scene1 == scene2 {
@@ -113,6 +115,7 @@ struct LCTabView: View {
         }
         .onOpenURL { url in
             let host = url.host?.lowercased() ?? ""
+            if LCCellularRefreshCoordinator.shared.handleIncomingURL(url) { return }
             if host == "airplane-jit-ready" || host == "vpn-callback" {
                 LCLocalDevVPNCoordinator.shared.resumePendingLaunchIfReady(requireActiveTunnel: true, waitForSettle: true)
                 return

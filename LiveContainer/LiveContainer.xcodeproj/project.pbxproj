@@ -564,6 +564,7 @@
 			name = LiveContainerSwiftUI;
 			packageProductDependencies = (
 				17FCB2D12F1B26B90070E560 /* SwiftASN1 */,
+				AA2020000000000000000002 /* SideSign */,
 			);
 			productName = LiveContainerSwiftUI;
 			productReference = 17413FB52D9C0BAE00F3F928 /* LiveContainerSwiftUI.framework */;
@@ -849,6 +850,7 @@
 			mainGroup = 17DCE9942C7067EC00731D42;
 			packageReferences = (
 				17FCB2D02F1B26B90070E560 /* XCRemoteSwiftPackageReference "swift-asn1" */,
+				AA2020000000000000000001 /* XCRemoteSwiftPackageReference "SideSign" */,
 			);
 			preferredProjectObjectVersion = 56;
 			productRefGroup = 17DCE99E2C7067EC00731D42 /* Products */;
@@ -2136,6 +2138,14 @@
 				version = 1.6.0;
 			};
 		};
+		AA2020000000000000000001 /* XCRemoteSwiftPackageReference "SideSign" */ = {
+			isa = XCRemoteSwiftPackageReference;
+			repositoryURL = "https://github.com/SideStore/SideSign.git";
+			requirement = {
+				kind = revision;
+				revision = 752d1ef602aa792a432ffa1e71646dc1ecf7363;
+			};
+		};
 /* End XCRemoteSwiftPackageReference section */
 
 /* Begin XCSwiftPackageProductDependency section */
@@ -2143,6 +2153,11 @@
 			isa = XCSwiftPackageProductDependency;
 			package = 17FCB2D02F1B26B90070E560 /* XCRemoteSwiftPackageReference "swift-asn1" */;
 			productName = SwiftASN1;
+		};
+		AA2020000000000000000002 /* SideSign */ = {
+			isa = XCSwiftPackageProductDependency;
+			package = AA2020000000000000000001 /* XCRemoteSwiftPackageReference "SideSign" */;
+			productName = SideSign;
 		};
 /* End XCSwiftPackageProductDependency section */
 	};

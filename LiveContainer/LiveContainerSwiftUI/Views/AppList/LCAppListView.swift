@@ -1140,7 +1140,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         let isSelfOverwrite = autoExitWhenSubmitted
         var autoExitScheduled = false
         do {
-            let submittedToSystem = try await LCSideStoreAppsClient.installIPA(
+            let submittedToSystem = try await HostSigningClient.installIPA(
                 fileName: fileName, extensionChoice: extensionChoice) { value in
                 Task { @MainActor in
                     installProgressPercentage = Float(value)

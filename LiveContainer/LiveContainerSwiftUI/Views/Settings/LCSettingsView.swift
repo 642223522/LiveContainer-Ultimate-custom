@@ -113,8 +113,7 @@ struct LCSettingsView: View {
         NavigationView {
             Form {
                 // Custom v20: signing entry at top of LC设置.
-                if UserDefaults.sideStoreExist() {
-                    Section {
+                Section {
                         NavigationLink {
                             LCLazyNavigationDestination {
                                 LCIntegratedSigningView()
@@ -129,6 +128,11 @@ struct LCSettingsView: View {
                             }
                             .padding(.vertical, 2)
                         }
+                    }
+                    NavigationLink {
+                        LCLazyNavigationDestination { LCHostPluginManagerView() }
+                    } label: {
+                        Label("宿主插件", systemImage: "puzzlepiece.extension")
                     }
                 }
 

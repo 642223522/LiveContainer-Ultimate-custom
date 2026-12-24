@@ -380,7 +380,7 @@ final class LCIntegratedSigningModel: ObservableObject {
 
     func fetchSignedApps() async {
         do {
-            let json = try await LCSideStoreAppsClient.fetchSignedAppsJSON()
+            let json = try await HostSigningClient.fetchSignedAppsJSON()
             guard let data = json.data(using: .utf8),
                   let obj = try JSONSerialization.jsonObject(with: data) as? [String: Any] else {
                 signedAppsError = "已签数据解析失败"
@@ -662,7 +662,7 @@ final class LCIntegratedSigningModel: ObservableObject {
         // (guest cfprefsd overwrote it). Set through the guest's
         // own UserDefaults and confirm with its readback.
         do {
-            let effective = try await LCSideStoreAppsClient.setAnisetteURL(address)
+            let effective = try await HostSigningClient.setAnisetteURL(address)
             currentServerURL = effective
             LCSideSharedStore.updateDefaults { $0["menuAnisetteURL"] = effective }
             statusMessage = "已切换节点并保存"
@@ -1032,7 +1032,7 @@ final class LCIntegratedSigningModel: ObservableObject {
     }
 
     private func attemptSignIn(email: String, password: String) async throws {
-        try await LCHeadlessSignInClient.signIn(email: email, password: password, verificationCode: { [weak self] prompt in
+        try await HostSigningClient.signIn(email: email, password: password, verificationCode: { [weak self] prompt in
             guard let self else { return nil }
             return await self.requestVerificationCode(prompt: prompt)
         }, twoFactorMethod: { [weak self] optionsJSON in

@@ -1125,7 +1125,7 @@ final class LCCertSignModel: ObservableObject {
 
             let optionsData = try JSONSerialization.data(withJSONObject: options)
             let optionsJSON = String(decoding: optionsData, as: UTF8.self)
-            let resultJSON = try await LCSideStoreAppsClient.certSign(optionsJSON: optionsJSON) { stage in
+            let resultJSON = try await HostCertSignEngine.certSign(optionsJSON: optionsJSON) { stage in
                 Task { @MainActor in self.stage = stage }
             }
             guard let resultData = resultJSON.data(using: .utf8),
@@ -1217,7 +1217,7 @@ final class LCCertSignModel: ObservableObject {
             ]
             let optionsData = try JSONSerialization.data(withJSONObject: options)
             let optionsJSON = String(decoding: optionsData, as: UTF8.self)
-            let resultJSON = try await LCSideStoreAppsClient.certSign(optionsJSON: optionsJSON) { stage in
+            let resultJSON = try await HostCertSignEngine.certSign(optionsJSON: optionsJSON) { stage in
                 Task { @MainActor in self.stage = stage }
             }
             guard let resultData = resultJSON.data(using: .utf8),
