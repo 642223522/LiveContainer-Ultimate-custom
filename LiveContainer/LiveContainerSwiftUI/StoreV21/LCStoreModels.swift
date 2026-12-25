@@ -145,3 +145,54 @@ enum LCStoreDownloadAction: String, CaseIterable {
 
     var isAvailableInThisBatch: Bool { self != .signWithP12 }
 }
+// MARK: - 错误
+
+enum LCStoreError: LocalizedError, Equatable {
+    case invalidLocator(String)
+    case duplicateSource
+    case httpStatus(Int, String)
+    case rateLimited(resetAt: Date?)
+    case malformedSource(String)
+    case responseTooLarge
+    case checksumMismatch(expected: String, actual: String)
+    case installerNotWired
+    case p12NotInThisBatch
+    case downloadFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidLocator(let s):
+            return LCStoreL10n("lc.store.error.invalid", "地址无法识别：") + s
+        case .duplicateSource:
+            return LCStoreL10n("lc.store.error.duplicate", "这个源已经添加过了")
+        case .httpStatus(let code, let body):
+            return "HTTP \(code)" + (body.isEmpty ? "" : "：\(body)")
+        case .rateLimited(let resetAt):
+            if let resetAt {
+                let f = DateFormatter()
+                f.timeStyle = .short
+                f.dateStyle = .none
+                return LCStoreL10n("lc.store.error.rateLimitedUntil",
+                                   "GitHub 未认证额度已用完（60 次/小时），请在 ")
+                    + f.string(from: resetAt)
+                    + LCStoreL10n("lc.store.error.rateLimitedAfter", " 后再刷新")
+            }
+            return LCStoreL10n("lc.store.error.rateLimited",
+                               "GitHub 未认证额度已用完（60 次/小时），稍后再刷新")
+        case .malformedSource(let s):
+            return LCStoreL10n("lc.store.error.malformed", "源格式不正确：") + s
+        case .responseTooLarge:
+            return LCStoreL10n("lc.store.error.tooLarge", "源文件过大，已拒绝解析")
+        case .checksumMismatch:
+            return LCStoreL10n("lc.store.error.checksum",
+                               "下载文件校验失败（SHA-256 不匹配），已停止安装")
+        case .installerNotWired:
+            return LCStoreL10n("lc.store.error.installerNotWired",
+                               "安装入口未接线：合并时需把现有 IPA 安装函数传给 LCStoreRootView")
+        case .p12NotInThisBatch:
+            return LCStoreL10n("lc.store.error.p12Later", "p12 签名不在这一批")
+        case .downloadFailed(let s):
+            return LCStoreL10n("lc.store.error.download", "下载失败：") + s
+        }
+    }
+}

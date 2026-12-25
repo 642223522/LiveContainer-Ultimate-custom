@@ -84,6 +84,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var gridPage = 0
     @State private var containerScope: LCV22ContainerScope = .all
     @State private var showSources = false
+    @State private var showPatches = false
     @State private var showJIT = false
     @State private var uninstallTarget: LCAppModel?
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
@@ -447,18 +448,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             .navigationTitle("容器")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // V23: individual system ToolbarItems, V19 positions —
-                // 源 / ⚡️ / 网格·列表 / 添加 at top-right. No ? help,
-                // no separate 补丁 icon (patches live in the ⚡️ page).
+                // V23: V19 toolbar positions. 补丁 + ⚡️ take the old
+                // SideStore / external-JIT (StikDebug) slots at
+                // top-left; 源 / 网格·列表 / 添加 stay top-right.
+                // No ? help button.
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showPatches = true } label: {
+                        Label("补丁", systemImage: "wrench.and.screwdriver").labelStyle(.iconOnly)
+                    }
+                    .accessibilityLabel("补丁")
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    Button { showJIT = true } label: { LCV22BoltIcon(isReachable: jitReachable).frame(width: 22, height: 22) }
+                    .accessibilityLabel("JIT")
+                }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showSources = true } label: {
                         Label("源", systemImage: "books.vertical").labelStyle(.iconOnly)
                     }
                     .accessibilityLabel("源")
-                }
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button { showJIT = true } label: { LCV22BoltIcon(isReachable: jitReachable).frame(width: 22, height: 22) }
-                    .accessibilityLabel("JIT")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button {
@@ -659,6 +667,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 NotificationCenter.default.post(name: NSNotification.InstallAppNotification, object: ["url": fileURL])
             })
         }
+        .sheet(isPresented: $showPatches) { LCTweaksView() }
         .sheet(isPresented: $showJIT) { NavigationView { LCV22JITPageView() } }
 
     }
