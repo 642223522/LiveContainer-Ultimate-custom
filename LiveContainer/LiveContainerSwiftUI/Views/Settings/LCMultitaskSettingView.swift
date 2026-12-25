@@ -45,9 +45,8 @@ struct LCMultitaskSettingView: View {
                             Text("lc.settings.onlyOneAppOnStage".loc)
                         }
                     }
-                    Toggle(isOn: $autoEndPiP) {
-                        Text("lc.settings.autoEndPiP".loc)
-                    }
+                    // V23: no auto-PiP option — PiP is manual-only
+                    // from the title-bar button, one control only.
                     Toggle(isOn: $skipTerminatedScreen) {
                         Text("lc.settings.skipTerminatedScreen".loc)
                     }
@@ -87,7 +86,7 @@ struct LCMultitaskSettingView: View {
                 }
             }
         }
-        .navigationTitle("lc.appBanner.multitask".loc)
+        .navigationTitle("多任务与小窗")
         .navigationBarTitleDisplayMode(.inline)
     }
 }

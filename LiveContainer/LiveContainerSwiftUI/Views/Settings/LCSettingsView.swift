@@ -149,18 +149,6 @@ struct LCSettingsView: View {
                     }
                 }
                 
-                if #available(iOS 16.1, *) {
-                    Section {
-                        NavigationLink {
-                            LCMultitaskSettingView()
-                        } label: {
-                            Text("lc.appBanner.multitask".loc)
-                        }
-                    } footer: {
-                        Text("lc.settings.multitaskDesc".loc)
-                    }
-                }
-                
                 Section {
                     Picker(selection: $selected32BitEmulator) {
                         ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
@@ -250,7 +238,9 @@ struct LCSettingsView: View {
                     NavigationLink { LCV22LanguageView() } label: { Text("语言设置") }
                     NavigationLink { LCV22WallpaperSettingsView() } label: { Text("容器壁纸") }
                     NavigationLink { LCV22GitHubSettingsView() } label: { Text("GitHub 令牌与额度") }
-                    NavigationLink { LCV22JITScriptsView() } label: { Text("内置 JIT 脚本") }
+                    if #available(iOS 16.1, *) {
+                        NavigationLink { LCMultitaskSettingView() } label: { Text("多任务与小窗") }
+                    }
                     NavigationLink { LCV22MCPView() } label: { Text("AI 插件调试 (MCP)") }
                     NavigationLink { LCV22LogView() } label: { Text("系统运行日志") }
                 } header: {
