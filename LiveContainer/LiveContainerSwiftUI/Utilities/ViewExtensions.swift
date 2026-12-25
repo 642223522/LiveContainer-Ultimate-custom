@@ -102,7 +102,15 @@ public struct DocModifier: ViewModifier {
                 controller.allowsMultipleSelection = multiple
                 controller.delegate = delegate
                 self.docController = controller
-                sceneDelegate.window?.rootViewController?.present(controller, animated: true)
+                // V24: present from the TOPMOST controller. The
+                // patches/JIT/sources pages are sheets themselves;
+                // presenting from root while a sheet is up failed
+                // silently ("interface not called").
+                var presenter = sceneDelegate.window?.rootViewController
+                while let presented = presenter?.presentedViewController {
+                    presenter = presented
+                }
+                presenter?.present(controller, animated: true)
             } else if !isPresented, let docController = docController {
                 docController.dismiss(animated: true)
                 self.docController = nil

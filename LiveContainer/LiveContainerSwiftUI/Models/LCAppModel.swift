@@ -111,6 +111,13 @@ class LCAppModel: ObservableObject, Hashable {
             appInfo.jitLaunchScriptJs = jitLaunchScriptJs
         }
     }
+
+    /// V24: per-app JIT script id; nil = follow ⚡️ selection.
+    @Published var jitLaunchScriptID: String? {
+        didSet {
+            appInfo.jitLaunchScriptID = jitLaunchScriptID
+        }
+    }
     
     @Published var uiSelected32BitEmulator : String {
         didSet {
@@ -200,6 +207,7 @@ class LCAppModel: ObservableObject, Hashable {
         self.uiDontLoadTweakLoader = appInfo.dontLoadTweakLoader
         self.uiDontSign = appInfo.dontSign
         self.jitLaunchScriptJs = appInfo.jitLaunchScriptJs
+        self.jitLaunchScriptID = appInfo.jitLaunchScriptID
         self.uiSelected32BitEmulator = appInfo.selected32BitEmulator ?? ""
         self.uiSpoofSDKVersion = appInfo.spoofSDKVersion
         self.uiRemark = appInfo.remark ?? ""
@@ -352,6 +360,12 @@ class LCAppModel: ObservableObject, Hashable {
         jitNeeded = false
 #endif
         if jitNeeded {
+            // V24: resolve the script that actually attaches —
+            // per-app choice, else the ⚡️ selection (default).
+            let resolvedJIT = LCV24ResolvedJITScript(
+                perAppID: jitLaunchScriptID,
+                localBase64: jitLaunchScriptJs)
+            LCV22LogWrite("JIT 启动 \(appInfo.displayName())：脚本 \(resolvedJIT.name)，script-data \(resolvedJIT.base64.count) 字符", category: .core)
             if multitask, #available(iOS 17.4, *) {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     LCUtils.launchMultitaskGuestApp(appInfo.displayName()) { pidNumber, error in
@@ -364,22 +378,13 @@ class LCAppModel: ObservableObject, Hashable {
                             return
                         }
                         Task {
-                            if let scriptData = self.jitLaunchScriptJs, !scriptData.isEmpty {
-                                await self.delegate?.jitLaunch(withPID: pidNumber.intValue, withScript: scriptData, appName: self.appInfo.displayName())
-                            } else {
-                                await self.delegate?.jitLaunch(withPID: pidNumber.intValue, withScript: nil, appName: self.appInfo.displayName())
-                            }
+                            await self.delegate?.jitLaunch(withPID: pidNumber.intValue, withScript: resolvedJIT.base64, appName: self.appInfo.displayName())
                             continuation.resume()
                         }
                     }
                 }
             } else {
-                // Non-multitask JIT flow remains unchanged
-                if let scriptData = jitLaunchScriptJs, !scriptData.isEmpty {
-                    await delegate?.jitLaunch(withScript: scriptData, appName: self.appInfo.displayName(), classicMode: classicMode)
-                } else {
-                    await delegate?.jitLaunch(appName: self.appInfo.displayName(), classicMode: classicMode)
-                }
+                await delegate?.jitLaunch(withScript: resolvedJIT.base64, appName: self.appInfo.displayName(), classicMode: classicMode)
             }
         } else if multitask, #available(iOS 16.0, *) {
             try await LCUtils.launchMultitaskGuestApp(appInfo.displayName())
@@ -576,6 +581,7 @@ class LCAppModel: ObservableObject, Hashable {
         
         toAppInfo.isJITNeeded = fromApp.appInfo.isJITNeeded
         toAppInfo.jitLaunchScriptJs = fromApp.appInfo.jitLaunchScriptJs
+        toAppInfo.jitLaunchScriptID = fromApp.appInfo.jitLaunchScriptID
         toAppInfo.helperProcessesSupport = fromApp.appInfo.helperProcessesSupport
         
         toAppInfo.multitaskSpecified = fromApp.appInfo.multitaskSpecified

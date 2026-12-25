@@ -365,8 +365,8 @@ private struct LCGitHubAssetDTO: Decodable {
 }
 
 enum LCStoreGitHubParser {
-    /// 一个仓库 = 商店里一个 app；每个 release 里每个 .ipa asset = 一个版本条目。
-    /// 这样多 asset（比如 UTM.ipa / UTM-SE.ipa）不会互相覆盖，用户在详情页选版本时能分辨。
+    /// 一个仓库 = 商店里一个 app；每个 release = 一个版本条目，
+    /// 该 release 的全部附件（不只 .ipa）挂在版本下展开显示。
     static func parse(data: Data, record: LCStoreSourceRecord) throws -> LCStoreCatalog {
         let releases: [LCGitHubReleaseDTO]
         do {
@@ -386,32 +386,36 @@ enum LCStoreGitHubParser {
             let tag = release.tagName ?? release.name ?? ""
             let versionString = tag.hasPrefix("v") || tag.hasPrefix("V")
                 ? String(tag.dropFirst()) : tag
-            let ipaAssets = (release.assets ?? []).filter {
-                ($0.name ?? "").lowercased().hasSuffix(".ipa")
-            }
-            for asset in ipaAssets {
+            // V24: pull ALL assets, not only .ipa. One version per
+            // release; attachments listed under it when expanded.
+            let assets: [LCStoreAsset] = (release.assets ?? []).compactMap { asset in
                 guard let rawURL = asset.browserDownloadURL,
-                      let url = URL(string: rawURL) else { continue }
-                var notes = release.body ?? ""
-                if ipaAssets.count > 1, let assetName = asset.name {
-                    notes = "[\(assetName)]\n" + notes
-                }
+                      let url = URL(string: rawURL) else { return nil }
                 var sha: String?
                 if let digest = asset.digest, digest.lowercased().hasPrefix("sha256:") {
                     sha = String(digest.dropFirst("sha256:".count)).lowercased()
                 }
-                versions.append(LCStoreVersion(
-                    version: versionString.isEmpty ? (asset.name ?? "unknown") : versionString,
-                    buildVersion: nil,
-                    date: LCStoreParsingUtil.parseDate(release.publishedAt),
-                    localizedDescription: notes.isEmpty ? nil : notes,
+                return LCStoreAsset(
+                    name: asset.name ?? url.lastPathComponent,
                     downloadURL: url,
                     size: asset.size,
-                    minOSVersion: nil, // 下载 IPA 前拿不到，详情页不显示假数据
-                    sha256: sha,
-                    fileName: asset.name ?? LCStoreParsingUtil.fileName(from: url, fallback: repo)
-                ))
+                    sha256: sha)
             }
+            let primary = assets.first(where: { $0.isIPA }) ?? assets.first
+            let notes = (release.body ?? "").trimmingCharacters(in: .whitespacesAndNewlines)
+            versions.append(LCStoreVersion(
+                version: versionString.isEmpty ? (primary?.name ?? "unknown") : versionString,
+                buildVersion: nil,
+                date: LCStoreParsingUtil.parseDate(release.publishedAt),
+                localizedDescription: notes.isEmpty ? nil : notes,
+                downloadURL: primary?.downloadURL
+                    ?? URL(string: release.htmlURL ?? "https://github.com/\(record.locator)")!,
+                size: primary?.size,
+                minOSVersion: nil,
+                sha256: primary?.sha256,
+                fileName: primary?.name ?? (versionString.isEmpty ? repo : versionString),
+                assets: assets
+            ))
         }
         // API 本身按创建时间倒序；再按日期兜底排一次，保证 versions[0] 最新
         versions.sort { ($0.date ?? .distantPast) > ($1.date ?? .distantPast) }
@@ -442,7 +446,7 @@ enum LCStoreGitHubParser {
             fetchedAt: Date(),
             errorMessage: versions.isEmpty
                 ? LCStoreL10n("lc.store.github.noIPA",
-                              "这个仓库的 Releases 里没有 .ipa（或都在 prerelease 里，可在管理页打开包含预发布）")
+                              "这个仓库还没有 Release（或都在 prerelease 里，可在管理页打开包含预发布）")
                 : nil
         )
     }

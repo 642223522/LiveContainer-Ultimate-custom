@@ -23,14 +23,38 @@ enum JITEnablerType : Int, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .StikJIT: "StikDebug"
-        case .StikJITLC: "StikDebug (Another LiveContainer/Multitask)"
+        case .StikJITLC: "StikDebug (另一个缝合怪/多任务)"
         case .StosDebug: "StosDebug"
-        case .StosDebugLC: "StosDebug (Another LiveContainer/Multitask)"
+        case .StosDebugLC: "StosDebug (另一个缝合怪/多任务)"
         case .SideStore: "SideStore"
         case .JITStreamerEBLegacy: "JitStreamer-EB (Relaunch)"
         case .SideJITServer: "SideJITServer/JITStreamer 2.0"
         case .BuiltInScript: "内置 JIT（脚本）"
         }
+    }
+
+    /// V24 root-cause fix: the launcher default was never
+    /// persisted, so integer(forKey:) read 0 = SideJITServer —
+    /// the deleted address/UDID path — and launch-with-JIT
+    /// silently never attached. Resolve + persist here: absent
+    /// key, or SideJITServer with no address/UDID (its fields
+    /// are gone), becomes BuiltInScript.
+    static var resolved: JITEnablerType {
+        let defaults = LCUtils.appGroupUserDefault
+        guard defaults.object(forKey: "LCJITEnablerType") != nil,
+              let stored = JITEnablerType(rawValue: defaults.integer(forKey: "LCJITEnablerType")) else {
+            defaults.set(JITEnablerType.BuiltInScript.rawValue, forKey: "LCJITEnablerType")
+            return .BuiltInScript
+        }
+        if stored == .SideJITServer {
+            let address = defaults.string(forKey: "LCSideJITServerAddress") ?? ""
+            let udid = defaults.string(forKey: "LCDeviceUDID") ?? ""
+            if address.isEmpty || udid.isEmpty {
+                defaults.set(JITEnablerType.BuiltInScript.rawValue, forKey: "LCJITEnablerType")
+                return .BuiltInScript
+            }
+        }
+        return stored
     }
 }
 
@@ -48,7 +72,6 @@ struct LCSettingsView: View {
     @StateObject private var certificateImportFileAlert = AlertHelper<URL>()
     @StateObject private var certificateImportPasswordAlert = InputHelper()
     
-    @AppStorage("LCFrameShortcutIcons") var frameShortIcon = false
     @AppStorage("LCSwitchAppWithoutAsking") var silentSwitchApp = false
     @AppStorage("LCOpenWebPageWithoutAsking") var silentOpenWebPage = false
     @AppStorage("LCDontSignApp", store: LCUtils.appGroupUserDefault) var dontSignApp = false
@@ -58,7 +81,7 @@ struct LCSettingsView: View {
     
     @AppStorage("LCSideJITServerAddress", store: LCUtils.appGroupUserDefault) var sideJITServerAddress : String = ""
     @AppStorage("LCDeviceUDID", store: LCUtils.appGroupUserDefault) var deviceUDID: String = ""
-    @AppStorage("LCJITEnablerType", store: LCUtils.appGroupUserDefault) var JITEnabler: JITEnablerType = .SideJITServer
+    @AppStorage("LCJITEnablerType", store: LCUtils.appGroupUserDefault) var JITEnabler: JITEnablerType = .BuiltInScript
     
     @State var store : Store = .Unknown
     
@@ -75,6 +98,11 @@ struct LCSettingsView: View {
     @State private var isViewAppeared = false
     
     let storeName = LCUtils.getStoreName()
+
+    /// V24: descriptions say 缝合怪， not LiveContainer.
+    func descText(_ text: String) -> String {
+        text.replacingOccurrences(of: "LiveContainer", with: "缝合怪")
+    }
     
     init() {
         _certificateDataFound = State(initialValue: LCSharedUtils.certificatePassword() != nil)
@@ -120,7 +148,7 @@ struct LCSettingsView: View {
                     } header: {
                         Text("lc.settings.jitLess".loc)
                     } footer: {
-                        Text("lc.settings.jitLessDesc".loc)
+                        Text(descText("lc.settings.jitLessDesc".loc))
                     }
                 }
                 if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
@@ -145,60 +173,8 @@ struct LCSettingsView: View {
                             }
                         }
                     } footer: {
-                        Text("lc.settings.multiLCDesc".loc)
+                        Text(descText("lc.settings.multiLCDesc".loc))
                     }
-                }
-                
-                Section {
-                    Picker(selection: $selected32BitEmulator) {
-                        ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
-                            Text("lc.common.none".loc).tag("")
-                            Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath!)
-                        }
-                    } label: {
-                        Text("lc.settings.selected32BitEmulator".loc)
-                    }
-                }
-                
-                Section{
-                    Toggle(isOn: $dynamicColors) {
-                        Text("lc.settings.dynamicColors".loc)
-                    }
-                    if #available(iOS 18.0, *) {
-                        Toggle(isOn: $darkModeIcon) {
-                            Text("lc.settings.darkModeIcon".loc)
-                        }
-                    }
-                    
-                } header: {
-                    Text("lc.settings.interface".loc)
-                } footer: {
-                    Text("lc.settings.dynamicColors.desc".loc)
-                }
-                Section{
-                    Toggle(isOn: $frameShortIcon) {
-                        Text("lc.settings.FrameIcon".loc)
-                    }
-                } header: {
-                    Text("lc.common.miscellaneous".loc)
-                } footer: {
-                    Text("lc.settings.FrameIconDesc".loc)
-                }
-                
-                Section {
-                    Toggle(isOn: $silentSwitchApp) {
-                        Text("lc.settings.silentSwitchApp".loc)
-                    }
-                } footer: {
-                    Text("lc.settings.silentSwitchAppDesc".loc)
-                }
-                
-                Section {
-                    Toggle(isOn: $silentOpenWebPage) {
-                        Text("lc.settings.silentOpenWebPage".loc)
-                    }
-                } footer: {
-                    Text("lc.settings.silentOpenWebPageDesc".loc)
                 }
                 
                 if sharedModel.isHiddenAppUnlocked {
@@ -207,16 +183,8 @@ struct LCSettingsView: View {
                             Text("lc.settings.strictHiding".loc)
                         }
                     } footer: {
-                        Text("lc.settings.strictHidingDesc".loc)
+                        Text(descText("lc.settings.strictHidingDesc".loc))
                     }
-                }
-                
-                Section {
-                    Toggle(isOn: $dontSignApp) {
-                        Text("lc.settings.dontSign".loc)
-                    }
-                } footer: {
-                    Text("lc.settings.dontSignDesc".loc)
                 }
 
                 Section {
@@ -240,6 +208,63 @@ struct LCSettingsView: View {
                     NavigationLink { LCV22GitHubSettingsView() } label: { Text(LCV23T("GitHub 令牌与额度","GitHub 權杖與額度","GitHub Token & Quota")) }
                     if #available(iOS 16.1, *) {
                         NavigationLink { LCMultitaskSettingView() } label: { Text(LCV23T("多任务与小窗","多工與小窗","Multitask & Windows")) }
+                    }
+                    NavigationLink { LCGameSettingsView() } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Label(LCV23T("游戏设置","遊戲設定","Game Settings"), systemImage: "gamecontroller")
+                            Text(LCV23T("数据包 / 存档 / Mod / 金手指","資料包 / 存檔 / Mod / 金手指","Data pack / Saves / Mods / Cheats"))
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    // V24 regrouped together, between multitask
+                    // settings and 系统运行日志: 32-bit emulator,
+                    // appearance, silent switch/open, dont-sign.
+                    Picker(selection: $selected32BitEmulator) {
+                        ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
+                            Text("lc.common.none".loc).tag("")
+                            Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath!)
+                        }
+                    } label: {
+                        Text("lc.settings.selected32BitEmulator".loc)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text("lc.settings.interface".loc)
+                        Toggle(isOn: $dynamicColors) {
+                            Text("lc.settings.dynamicColors".loc)
+                        }
+                        if #available(iOS 18.0, *) {
+                            Toggle(isOn: $darkModeIcon) {
+                                Text("lc.settings.darkModeIcon".loc)
+                            }
+                        }
+                        Text(descText("lc.settings.dynamicColors.desc".loc))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(isOn: $silentSwitchApp) {
+                            Text("lc.settings.silentSwitchApp".loc)
+                        }
+                        Text(descText("lc.settings.silentSwitchAppDesc".loc))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(isOn: $silentOpenWebPage) {
+                            Text("lc.settings.silentOpenWebPage".loc)
+                        }
+                        Text(descText("lc.settings.silentOpenWebPageDesc".loc))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        Toggle(isOn: $dontSignApp) {
+                            Text("lc.settings.dontSign".loc)
+                        }
+                        Text(descText("lc.settings.dontSignDesc".loc))
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
                     NavigationLink { LCV22LogView() } label: { Text(LCV23T("系统运行日志","系統運行日誌","Runtime Log")) }
                 } header: {

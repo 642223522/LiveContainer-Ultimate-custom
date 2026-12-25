@@ -487,10 +487,7 @@ enum LCV22ContainerScope: String, CaseIterable, Identifiable {
 /// actions stay system ToolbarItems at the call site.
 struct LCV22ContainerHeaderView: View {
     let totalCount: Int
-    let sharedCount: Int
-    let localCount: Int
     @Binding var query: String
-    @Binding var scope: LCV22ContainerScope
     /// True when a wallpaper sits behind the header; switches text and
     /// field fills to light-on-dark variants for legibility.
     var onWallpaper: Bool = false
@@ -510,15 +507,8 @@ struct LCV22ContainerHeaderView: View {
             .accessibilityElement(children: .combine)
 
             searchField
-
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 8) {
-                    ForEach(LCV22ContainerScope.allCases) { item in
-                        chip(for: item)
-                    }
-                }
-                .padding(.vertical, 2)
-            }
+            // V24: 全部/共享/本地 chips live only in the sort row
+            // below (chipsRow) — the duplicated row here is deleted.
         }
         .padding(.horizontal, 16)
         .padding(.top, 8)
@@ -551,38 +541,6 @@ struct LCV22ContainerHeaderView: View {
             RoundedRectangle(cornerRadius: 12, style: .continuous)
                 .fill(onWallpaper ? Color.white.opacity(0.18)
                                   : Color(UIColor.secondarySystemBackground)))
-    }
-
-    private func count(for scope: LCV22ContainerScope) -> Int {
-        switch scope {
-        case .all: return totalCount
-        case .shared: return sharedCount
-        case .local: return localCount
-        }
-    }
-
-    private func chip(for item: LCV22ContainerScope) -> some View {
-        let isSelected = scope == item
-        return Button {
-            scope = item
-        } label: {
-            HStack(spacing: 5) {
-                Text(item.title)
-                    .font(.subheadline.weight(isSelected ? .semibold : .regular))
-                Text("\(count(for: item))").font(.caption).opacity(0.75)
-            }
-            .padding(.horizontal, 13)
-            .padding(.vertical, 7)
-            .foregroundColor(isSelected || onWallpaper ? .white : .primary)
-            .background(
-                Capsule(style: .continuous)
-                    .fill(isSelected ? Color.accentColor
-                                     : onWallpaper ? Color.white.opacity(0.18)
-                                                   : Color(UIColor.secondarySystemBackground)))
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel("\(item.title)，\(count(for: item)) 个应用")
-        .accessibilityAddTraits(isSelected ? [.isSelected] : [])
     }
 }
 
@@ -747,23 +705,37 @@ struct LCV22BoltIcon: View {
 
 struct LCV22JITPageView: View {
     @AppStorage("LCJITEnablerType", store: LCUtils.appGroupUserDefault) private var jitEnabler: JITEnablerType = .BuiltInScript
+    @ObservedObject private var scriptStore = LCV22JITScriptStore.shared
     var body: some View {
         Form {
             Section {
                 Picker("JIT 启动器", selection: $jitEnabler) {
-                    ForEach(JITEnablerType.allCases) { type in
+                    // SideJITServer's address/UDID fields are gone;
+                    // offering it would be a dead path.
+                    ForEach(JITEnablerType.allCases.filter { $0 != .SideJITServer }) { type in
                         Text(type.displayName).tag(type)
                     }
                 }
             } header: { Text("JIT") }
             Section {
-                NavigationLink { LCV22JITScriptsView() } label: { Text("JIT 脚本（Ultimate / Gnoix / 自定义）") }
-                NavigationLink { LCTweaksView() } label: { Text("补丁") }
-            } footer: {
-                Text("脚本在客人启动时以 script-data 交给 StikDebug，attach 到客人进程执行；不是进程内真 JIT。⚡️ 发光表示本机能唤起 StikDebug/StikJIT。")
+                NavigationLink { LCV22JITScriptsView() } label: {
+                    HStack {
+                        Text("JIT 脚本（Ultimate / Gnoix / 自定义）")
+                        Spacer()
+                        Text(scriptStore.selectedScript.name)
+                            .foregroundColor(.secondary)
+                            .lineLimit(1)
+                    }
+                }
             }
+            // V24: patches do NOT live in the ⚡️ page — they are
+            // the top-toolbar module next to ⚡️.
         }
         .navigationTitle("JIT")
         .navigationBarTitleDisplayMode(.inline)
+        .onAppear {
+            // Persist/migrate the launcher default on sight.
+            jitEnabler = JITEnablerType.resolved
+        }
     }
 }

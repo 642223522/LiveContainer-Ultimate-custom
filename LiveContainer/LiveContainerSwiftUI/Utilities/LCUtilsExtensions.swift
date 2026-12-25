@@ -215,10 +215,11 @@ extension LCUtils {
             return true
         }
         
-        guard let groupUserDefaults = UserDefaults(suiteName: LCSharedUtils.appGroupID()),
-              let jitEnabler = JITEnablerType(rawValue: groupUserDefaults.integer(forKey: "LCJITEnablerType")) else {
+        guard let groupUserDefaults = UserDefaults(suiteName: LCSharedUtils.appGroupID()) else {
             return false
         }
+        // V24: persisted default (never the deleted-address path).
+        let jitEnabler = JITEnablerType.resolved
         
         if(jitEnabler == .SideJITServer){
             guard
@@ -318,12 +319,12 @@ extension LCUtils {
                     }
                 }
                 guard let appToLaunch else {
-                    onServerMessage?("StosDebug is not installed in LiveContainer.")
+                    onServerMessage?("StosDebug is not installed in 缝合怪.")
                     return false
                 }
                 
                 if !appToLaunch.uiIsShared {
-                    onServerMessage?("StosDebug is installed in LiveContainer, but is not a shared app. Convert it to a shared app to continue.")
+                    onServerMessage?("StosDebug is installed in 缝合怪, but is not a shared app. Convert it to a shared app to continue.")
                     return false
                 }
                 // check if stosdebug is already running
@@ -337,7 +338,7 @@ extension LCUtils {
                     }
                 }
                 guard let freeScheme else {
-                    onServerMessage?("No free LiveContainer is available. Please either: \n(1)close one, \n(2)install a new one, \n(3)choose another method to enable JIT.")
+                    onServerMessage?("没有空闲的缝合怪。请选择：\n(1)关掉一个，\n(2)再装一个，\n(3)换一种 JIT 方式。")
                     return false
                 }
                 
@@ -345,7 +346,7 @@ extension LCUtils {
                 LCUtils.appGroupUserDefault.set(freeScheme, forKey: "LCLaunchExtensionScheme")
                 LCUtils.appGroupUserDefault.set(appToLaunch.appInfo.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
                 LCUtils.appGroupUserDefault.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
-                onServerMessage?("JIT acquisition will continue in another LiveContainer.")
+                onServerMessage?("JIT acquisition will continue in another 缝合怪.")
                 
                 await UIApplication.shared.open(launchURL)
             } else {
@@ -355,11 +356,13 @@ extension LCUtils {
             }
             
         } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC || jitEnabler == .BuiltInScript {
-            // V23: selected preset (Ultimate/Gnoix/stock/custom) overrides
-            // the per-app script; follow-app keeps the per-app script.
-            // script-data is base64 JS handed to StikDebug, which
-            // attaches to the guest process and runs it there.
-            let effectiveScript = LCV23JITScriptOverrideBase64() ?? (script ?? "")
+            // V24: script arrives already resolved by LCAppModel
+            // (per-app choice, else ⚡️ selection). Only an empty
+            // hand-off (other callers) resolves here, so the ⚡️
+            // selection still hooks into the guest.
+            let effectiveScript = (script?.isEmpty == false)
+                ? (script ?? "")
+                : LCV24ResolvedJITScript(perAppID: nil, localBase64: nil).base64
             var components = URLComponents()
             components.scheme = "stikjit"
             components.host = "enable-jit"
@@ -369,7 +372,7 @@ extension LCUtils {
             }
             components.queryItems = queryItems
             let launchURLStr = components.string ?? "stikjit://enable-jit"
-            LCV22LogWrite("JIT 启动：脚本 \(LCV22SelectedJITScript().name)，script-data \(effectiveScript.count) 字符，经 StikDebug attach 客人进程", category: .core)
+            LCV22LogWrite("JIT 启动：script-data \(effectiveScript.count) 字符，经 StikDebug attach 客人进程（启动器 \(jitEnabler.displayName)）", category: .core)
             let launchURL : URL
             if jitEnabler == .StikJITLC {
                 let encodedStr = Data(launchURLStr.utf8).base64EncodedString()
@@ -389,12 +392,12 @@ extension LCUtils {
                     }
                 }
                 guard let appToLaunch else {
-                    onServerMessage?("StikDebug is not installed in LiveContainer.")
+                    onServerMessage?("StikDebug is not installed in 缝合怪.")
                     return false
                 }
                 
                 if !appToLaunch.uiIsShared {
-                    onServerMessage?("StikDebug is installed in LiveContainer, but is not a shared app. Convert it to a shared app to continue.")
+                    onServerMessage?("StikDebug is installed in 缝合怪, but is not a shared app. Convert it to a shared app to continue.")
                     return false
                 }
                 // check if stikdebug is already running
@@ -408,7 +411,7 @@ extension LCUtils {
                     }
                 }
                 guard let freeScheme else {
-                    onServerMessage?("No free LiveContainer is available. Please either: \n(1)close one, \n(2)install a new one, \n(3)choose another method to enable JIT.")
+                    onServerMessage?("没有空闲的缝合怪。请选择：\n(1)关掉一个，\n(2)再装一个，\n(3)换一种 JIT 方式。")
                     return false
                 }
                 
@@ -416,7 +419,7 @@ extension LCUtils {
                 LCUtils.appGroupUserDefault.set(freeScheme, forKey: "LCLaunchExtensionScheme")
                 LCUtils.appGroupUserDefault.set(appToLaunch.appInfo.relativeBundlePath, forKey: "LCLaunchExtensionBundleID")
                 LCUtils.appGroupUserDefault.set(Date.now, forKey: "LCLaunchExtensionLaunchDate")
-                onServerMessage?("JIT acquisition will continue in another LiveContainer.")
+                onServerMessage?("JIT acquisition will continue in another 缝合怪.")
                 
             } else {
                 launchURL = URL(string: launchURLStr)!

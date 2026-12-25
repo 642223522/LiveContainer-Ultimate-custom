@@ -415,10 +415,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 VStack(spacing: 10) {
                     LCV22ContainerHeaderView(
                         totalCount: sortedApps.count,
-                        sharedCount: sortedApps.filter { $0.uiIsShared }.count,
-                        localCount: sortedApps.filter { !$0.uiIsShared }.count,
                         query: $searchContext.query,
-                        scope: $containerScope,
                         onWallpaper: wallpaper.hasWallpaper
                     )
                     chipsRow
@@ -668,7 +665,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             })
         }
         .sheet(isPresented: $showPatches) { LCTweaksView() }
-        .sheet(isPresented: $showJIT) { NavigationView { LCV22JITPageView() } }
+        .sheet(isPresented: $showJIT, onDismiss: { updateJITReachable() }) { NavigationView { LCV22JITPageView() } }
 
     }
     
@@ -721,10 +718,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         await openWebView(urlString: urlToOpen)
         
     }
-    func onAppear() {
+    func updateJITReachable() {
+        _ = JITEnablerType.resolved
         jitReachable = ["stikjit://", "stosdebug://", "sidestore://"].contains { scheme in
             URL(string: scheme).map { UIApplication.shared.canOpenURL($0) } ?? false
         }
+    }
+
+    func onAppear() {
+        updateJITReachable()
         for app in sharedModel.apps {
             app.delegate = self
         }
@@ -1310,9 +1312,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     self.jitLog += "\(newMsg)\n"
                 }}
             }
-            guard let _ = JITEnablerType(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType")) else {
-                return
-            }
+            _ = JITEnablerType.resolved
         }
         guard let result = await jitAlert.open(), result else {
             UserDefaults.standard.removeObject(forKey: "selected")
@@ -1328,7 +1328,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             let encodedData = script?.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
                 
             
-            if let jitEnabler = JITEnablerType(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType")) {
+            do {
+                let jitEnabler = JITEnablerType.resolved
                 if jitEnabler == .StosDebug || jitEnabler == .StosDebugLC {
                     let encoded = encodedData.map { "&script=\($0)" } ?? ""
                     if jitEnabler == .StosDebugLC {
@@ -1340,7 +1341,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 Task { await openWebView(urlString: url.absoluteString) }
                             }
                         } else {
-                            errorInfo = "StosDebug is not found. Please install it first and switch it to shared app."
+                            errorInfo = "未找到 StosDebug，请先安装并转为共享应用。"
                             errorShow = true
                             return
                         }
@@ -1352,8 +1353,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     return
                 }
                 
-                // V23: global preset override wins over per-app script.
-                let effectiveScript = LCV23JITScriptOverrideBase64() ?? (script ?? "")
+                // V24: script already resolved by LCAppModel
+                // (per-app, else ⚡️); empty hand-off resolves here.
+                let effectiveScript = (script?.isEmpty == false)
+                    ? (script ?? "")
+                    : LCV24ResolvedJITScript(perAppID: nil, localBase64: nil).base64
                 var components = URLComponents()
                 components.scheme = "stikjit"
                 components.host = "enable-jit"
@@ -1363,7 +1367,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     queryItems.append(URLQueryItem(name: "script-data", value: effectiveScript))
                 }
                 components.queryItems = queryItems
-                LCV22LogWrite("JIT 启动（PID \(pid)）：脚本 \(LCV22SelectedJITScript().name)，script-data \(effectiveScript.count) 字符，经 StikDebug attach 客人进程", category: .core)
+                LCV22LogWrite("JIT 启动（PID \(pid)）：script-data \(effectiveScript.count) 字符，经 StikDebug attach 客人进程（启动器 \(jitEnabler.displayName)）", category: .core)
                 if let url = components.url {
                     if jitEnabler == .StikJITLC {
                         if let app = sharedModel.apps.first(where: { app in
@@ -1372,7 +1376,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         }) {
                             Task { await openWebView(urlString: url.absoluteString) }
                         } else {
-                            errorInfo = "StikDebug is not found. Please install it first and switch it to shared app."
+                            errorInfo = "未找到 StikDebug，请先安装并转为共享应用。"
                             errorShow = true
                             return
                         }

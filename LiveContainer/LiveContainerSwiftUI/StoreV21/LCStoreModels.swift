@@ -188,6 +188,23 @@ struct LCStoreVersion: Identifiable, Equatable, Hashable {
     var sha256: String?
     /// 建议保存的文件名（GitHub asset 名 / downloadURL 最后一段）。
     var fileName: String
+    /// V24: ALL attachments of this version (GitHub release
+    /// assets, not only .ipa). Empty = synthesize from
+    /// downloadURL/fileName in the UI (non-GitHub sources).
+    var assets: [LCStoreAsset] = []
+
+    var isIPA: Bool { fileName.lowercased().hasSuffix(".ipa") }
+}
+
+/// One downloadable attachment of a version.
+struct LCStoreAsset: Identifiable, Equatable, Hashable {
+    var name: String
+    var downloadURL: URL
+    var size: Int64?
+    var sha256: String?
+
+    var id: String { downloadURL.absoluteString }
+    var isIPA: Bool { name.lowercased().hasSuffix(".ipa") }
 }
 
 // MARK: - 下载动作（详情页的选项）

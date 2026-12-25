@@ -152,50 +152,68 @@ struct LCAppSettingsView: View {
                     Text("lc.appSettings.launchWithJit".loc)
                 }
                 .disabled(model.uiIs32bit)
-                if #available(iOS 26.0, *), model.uiIsJITNeeded, !model.uiIs32bit {
-                    HStack {
-                        Text("lc.appSettings.jit26.script".loc)
-                        Spacer()
-                        if let base64String = model.jitLaunchScriptJs, !base64String.isEmpty {
-                            // Show a generic name since we're not storing the filename
-                            Text("lc.appSettings.jit26.scriptLoaded".loc)
-                                .lineLimit(1)
-                                .truncationMode(.middle)
-                                .foregroundColor(.primary)
-
-                            Button(action: {
-                                model.jitLaunchScriptJs = nil
-                            }) {
-                                Image(systemName: "xmark.circle.fill")
-                                    .foregroundColor(.gray)
-                            }
-                            .buttonStyle(BorderlessButtonStyle())
-                        } else {
-                            Text("No file selected")
-                                .foregroundColor(.gray)
+                if model.uiIsJITNeeded, !model.uiIs32bit {
+                    // V24: per-app JIT script picker — built-in
+                    // presets + custom + local file, not only a
+                    // local file. Default follows the ⚡️ selection.
+                    Picker(selection: Binding(
+                        get: { model.jitLaunchScriptID ?? "follow-bolt" },
+                        set: { model.jitLaunchScriptID = $0 == "follow-bolt" ? nil : $0 }
+                    )) {
+                        Text("跟随 ⚡️（\(LCV22JITScriptStore.shared.selectedScript.name)）")
+                            .tag("follow-bolt")
+                        ForEach(LCV22JITScript.builtIns.filter { $0.id != "builtin.follow-app" }) { script in
+                            Text(script.name).tag(script.id)
                         }
-                        Button(action: {
-                            // This will trigger the file picker
-                            let picker = UIDocumentPickerViewController(forOpeningContentTypes: [.javaScript], asCopy: true)
-                            picker.allowsMultipleSelection = false
-                            documentPickerCoordinator.onDocumentPicked = { url in
-                                do {
-                                    let data = try Data(contentsOf: url)
-                                    // Store the Base64-encoded string of the file content
-                                    model.jitLaunchScriptJs = data.base64EncodedString()
-                                } catch {
-                                    errorInfo = "Failed to read file: \(error.localizedDescription)"
-                                    errorShow = true
+                        ForEach(LCV22JITScriptStore.shared.customScripts) { script in
+                            Text(script.name).tag(script.id)
+                        }
+                        Text(model.jitLaunchScriptJs?.isEmpty == false
+                             ? "本地脚本文件（已导入）" : "本地脚本文件（未导入）")
+                            .tag("local-file")
+                    } label: {
+                        Text("JIT 脚本")
+                    }
+                    if model.jitLaunchScriptID == "local-file" {
+                        HStack {
+                            Text(model.jitLaunchScriptJs?.isEmpty == false
+                                 ? "lc.appSettings.jit26.scriptLoaded".loc
+                                 : "未选择文件")
+                                .foregroundColor(.secondary)
+                            Spacer()
+                            if model.jitLaunchScriptJs?.isEmpty == false {
+                                Button {
+                                    model.jitLaunchScriptJs = nil
+                                } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                        .foregroundColor(.gray)
                                 }
+                                .buttonStyle(BorderlessButtonStyle())
                             }
-                            picker.delegate = documentPickerCoordinator
-
-                            if let windowScene = UIApplication.shared.connectedScenes.first as? UIWindowScene,
-                               let rootViewController = windowScene.windows.first?.rootViewController {
-                                rootViewController.present(picker, animated: true)
+                            Button("lc.common.select".loc) {
+                                let picker = UIDocumentPickerViewController(
+                                    forOpeningContentTypes: [.javaScript, .plainText, .data],
+                                    asCopy: true)
+                                picker.allowsMultipleSelection = false
+                                documentPickerCoordinator.onDocumentPicked = { url in
+                                    do {
+                                        let data = try Data(contentsOf: url)
+                                        model.jitLaunchScriptJs = data.base64EncodedString()
+                                        model.jitLaunchScriptID = "local-file"
+                                    } catch {
+                                        errorInfo = "Failed to read file: \(error.localizedDescription)"
+                                        errorShow = true
+                                    }
+                                }
+                                picker.delegate = documentPickerCoordinator
+                                var presenter = UIApplication.shared.connectedScenes
+                                    .compactMap { $0 as? UIWindowScene }
+                                    .first?.windows.first?.rootViewController
+                                while let presented = presenter?.presentedViewController {
+                                    presenter = presented
+                                }
+                                presenter?.present(picker, animated: true)
                             }
-                        }) {
-                            Text("lc.common.select".loc)
                         }
                     }
                 }
@@ -210,12 +228,8 @@ struct LCAppSettingsView: View {
                     }
                 }
             } footer: {
-                    if #available(iOS 26.0, *), model.uiIsJITNeeded {
-                        Text("lc.appSettings.launchWithJitDesc".loc + "\n" + "lc.appSettings.jit26.scriptDesc".loc)
-
-                    } else {
-                        Text("lc.appSettings.launchWithJitDesc".loc)
-                    }
+                    Text("lc.appSettings.launchWithJitDesc".loc
+                         + "\n默认跟随 ⚡️ 选中的脚本，启动时 attach 到客人进程执行。")
             }
 
             Section {

@@ -46,7 +46,8 @@
                 @"cachedColor",
                 @"LCContainers",
                 @"hideLiveContainer",
-                @"jitLaunchScriptJs"
+                @"jitLaunchScriptJs",
+                @"jitLaunchScriptID"
             ];
             for(NSString* key in lcAppInfoKeys) {
                 _info[key] = _infoPlist[key];
@@ -227,21 +228,8 @@
 }
 
 - (UIImage *)generateLiveContainerWrappedIconWithStyle:(GeneratedIconStyle)style {
-    UIImage* icon = [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath] style:style hasBorder:NO];
-    if (![NSUserDefaults.standardUserDefaults boolForKey:@"LCFrameShortcutIcons"]) {
-        return icon;
-    }
-
-    UIImage *lcIcon = [UIImage imageNamed:@"AppIcon60x60@2x"];
-    CGFloat iconXY = (lcIcon.size.width - 40) / 2;
-    UIGraphicsBeginImageContextWithOptions(lcIcon.size, NO, 0.0);
-    [lcIcon drawInRect:CGRectMake(0, 0, lcIcon.size.width, lcIcon.size.height)];
-    CGRect rect = CGRectMake(iconXY, iconXY, 40, 40);
-    [[UIBezierPath bezierPathWithRoundedRect:rect cornerRadius:7] addClip];
-    [icon drawInRect:rect];
-    UIImage *newIcon = UIGraphicsGetImageFromCurrentImageContext();
-    UIGraphicsEndImageContext();
-    return newIcon;
+    // V24: 在App图标外加边框 setting deleted — never frame.
+    return [UIImage generateIconForBundleURL:[NSURL fileURLWithPath:_bundlePath] style:style hasBorder:NO];
 }
 
 - (NSDictionary *)generateWebClipConfigWithContainerId:(NSString*)containerId iconStyle:(GeneratedIconStyle)style{
@@ -260,7 +248,7 @@
         @"IgnoreManifestScope": @YES,
         @"IsRemovable": @YES,
         @"Label": self.displayName,
-        @"PayloadDescription": [NSString stringWithFormat:@"Web Clip for launching %@ (%@) in LiveContainer", self.displayName, self.bundlePath.lastPathComponent],
+        @"PayloadDescription": [NSString stringWithFormat:@"Web Clip for launching %@ (%@) in 缝合怪", self.displayName, self.bundlePath.lastPathComponent],
         @"PayloadDisplayName": self.displayName,
         @"PayloadIdentifier": self.bundleIdentifier,
         @"PayloadType": @"com.apple.webClip.managed",
@@ -272,7 +260,7 @@
     };
     return @{
         @"ConsentText": @{
-            @"default": [NSString stringWithFormat:@"This profile installs a web clip which opens %@ (%@) in LiveContainer", self.displayName, self.bundlePath.lastPathComponent]
+            @"default": [NSString stringWithFormat:@"This profile installs a web clip which opens %@ (%@) in 缝合怪", self.displayName, self.bundlePath.lastPathComponent]
         },
         @"PayloadContent": @[payload],
         @"PayloadDescription": payload[@"PayloadDescription"],
@@ -787,6 +775,19 @@
         _info[@"jitLaunchScriptJs"] = jitLaunchScriptJs;
     } else {
         [_info removeObjectForKey:@"jitLaunchScriptJs"];
+    }
+    if (!_autoSaveDisabled) [self save];
+}
+
+- (NSString *)jitLaunchScriptID {
+    return _info[@"jitLaunchScriptID"];
+}
+
+- (void)setJitLaunchScriptID:(NSString *)jitLaunchScriptID {
+    if (jitLaunchScriptID.length > 0) {
+        _info[@"jitLaunchScriptID"] = jitLaunchScriptID;
+    } else {
+        [_info removeObjectForKey:@"jitLaunchScriptID"];
     }
     if (!_autoSaveDisabled) [self save];
 }

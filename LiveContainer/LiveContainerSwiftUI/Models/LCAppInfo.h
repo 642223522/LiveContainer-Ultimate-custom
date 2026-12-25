@@ -46,6 +46,9 @@ typedef NS_ENUM(NSInteger, MultitaskSpecified){
 @property bool dontSign;
 @property bool spoofSDKVersion;
 @property (nonatomic, strong) NSString* jitLaunchScriptJs;
+// V24: per-app JIT script choice (built-in/custom id, "local-file",
+// or nil = follow the ⚡️ selection). Persisted in app info.
+@property (nonatomic, strong) NSString* jitLaunchScriptID;
 @property (nonatomic, strong) NSString* selected32BitEmulator;
 @property NSDate* lastLaunched;
 @property NSDate* installationDate;

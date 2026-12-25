@@ -13,6 +13,10 @@
 
 import SwiftUI
 import UIKit
+import NaturalLanguage
+#if canImport(Translation)
+import Translation
+#endif
 
 /// 容器现有安装入口的适配签名：给本地 IPA 文件 + app/版本元数据，
 /// 内部走现有解包/签名/入容器流程。抛错会原样显示给用户。
@@ -26,6 +30,7 @@ struct LCStoreRootView: View {
     private let installer: LCStoreInstaller?
 
     @State private var searchText = ""
+    @State private var expandedAppID: String?
     @State private var showingManage = false
     @State private var didInitialRefresh = false
 
@@ -118,10 +123,26 @@ struct LCStoreRootView: View {
                         }
                     }
                     ForEach(filteredApps(catalog)) { app in
-                        NavigationLink {
-                            LCStoreAppDetailView(app: app, installer: installer)
+                        // V24: detail expands inline below the item
+                        // (V19 style), not a pushed page.
+                        Button {
+                            withAnimation {
+                                expandedAppID = expandedAppID == app.id ? nil : app.id
+                            }
                         } label: {
-                            LCStoreAppRow(app: app)
+                            HStack {
+                                LCStoreAppRow(app: app)
+                                Spacer()
+                                Image(systemName: expandedAppID == app.id
+                                      ? "chevron.up" : "chevron.down")
+                                    .font(.footnote.weight(.semibold))
+                                    .foregroundColor(.secondary)
+                            }
+                            .contentShape(Rectangle())
+                        }
+                        .buttonStyle(.plain)
+                        if expandedAppID == app.id {
+                            LCStoreAppDetailView(app: app, installer: installer, embedded: true)
                         }
                     }
                 }
@@ -234,9 +255,12 @@ struct LCStoreIconView: View {
 struct LCStoreAppDetailView: View {
     let app: LCStoreApp
     let installer: LCStoreInstaller?
+    /// V24: rendered inline under the store-list item.
+    var embedded: Bool = false
 
     @StateObject private var downloader = LCStoreDownloader()
     @State private var selectedVersion: LCStoreVersion?
+    @State private var expandedVersionID: String?
     @State private var showingDownloadOptions = false
     @State private var working = false
     @State private var errorMessage: String?
@@ -248,28 +272,23 @@ struct LCStoreAppDetailView: View {
     }
 
     var body: some View {
-        List {
-            headerSection
-            if !app.screenshotURLs.isEmpty {
-                screenshotsSection
-            }
-            if let desc = app.localizedDescription, !desc.isEmpty {
-                Section(header: Text(LCStoreL10n("lc.store.detail.about", "简介"))) {
-                    Text(desc).font(.subheadline)
+        Group {
+            if embedded {
+                VStack(alignment: .leading, spacing: 16) {
+                    detailSections
+                    downloadBar
+                }
+                .padding(.vertical, 4)
+            } else {
+                List {
+                    detailSections
+                }
+                .navigationTitle(app.name)
+                .navigationBarTitleDisplayMode(.inline)
+                .safeAreaInset(edge: .bottom) {
+                    downloadBar
                 }
             }
-            versionsSection
-            if let notes = version?.localizedDescription, !notes.isEmpty {
-                Section(header: Text(LCStoreL10n("lc.store.detail.notes", "更新说明"))) {
-                    Text(notes).font(.subheadline)
-                }
-            }
-            metaSection
-        }
-        .navigationTitle(app.name)
-        .navigationBarTitleDisplayMode(.inline)
-        .safeAreaInset(edge: .bottom) {
-            downloadBar
         }
         .confirmationDialog(
             LCStoreL10n("lc.store.detail.downloadTitle", "下载选项"),
@@ -279,12 +298,10 @@ struct LCStoreAppDetailView: View {
             Button(LCStoreDownloadAction.installToContainer.displayName) {
                 Task { await perform(.installToContainer) }
             }
+            .disabled(version?.isIPA != true)
             Button(LCStoreDownloadAction.saveLocally.displayName) {
                 Task { await perform(.saveLocally) }
             }
-            // p12 占位：位置留好，本批禁用。后续批次把 disabled 去掉并接签名流程。
-            Button(LCStoreDownloadAction.signWithP12.displayName) {}
-                .disabled(!LCStoreDownloadAction.signWithP12.isAvailableInThisBatch)
             Button(LCStoreL10n("lc.store.cancel", "取消"), role: .cancel) {}
         }
         .alert(LCStoreL10n("lc.store.error.title", "出错了"),
@@ -300,6 +317,21 @@ struct LCStoreAppDetailView: View {
                 LCStoreShareSheet(items: [savedFileURL])
             }
         }
+    }
+
+    @ViewBuilder
+    private var detailSections: some View {
+        headerSection
+        if !app.screenshotURLs.isEmpty {
+            screenshotsSection
+        }
+        if let desc = app.localizedDescription, !desc.isEmpty {
+            Section(header: Text(LCStoreL10n("lc.store.detail.about", "简介"))) {
+                LCV24TranslatableText(text: desc)
+            }
+        }
+        versionsSection
+        metaSection
     }
 
     private var headerSection: some View {
@@ -348,25 +380,90 @@ struct LCStoreAppDetailView: View {
     private var versionsSection: some View {
         Section(header: Text(LCStoreL10n("lc.store.detail.versions", "版本"))) {
             ForEach(app.versions) { v in
-                Button {
-                    selectedVersion = v
-                } label: {
-                    HStack {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("v\(v.version)" + (v.buildVersion.map { " (\($0))" } ?? ""))
-                                .foregroundColor(.primary)
-                            Text(versionSubtitle(v))
+                VStack(alignment: .leading, spacing: 8) {
+                    Button {
+                        selectedVersion = v
+                        withAnimation {
+                            expandedVersionID = expandedVersionID == v.id ? nil : v.id
+                        }
+                    } label: {
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text("v\(v.version)" + (v.buildVersion.map { " (\($0))" } ?? ""))
+                                    .foregroundColor(.primary)
+                                Text(versionSubtitle(v))
+                                    .font(.caption)
+                                    .foregroundColor(.secondary)
+                            }
+                            Spacer()
+                            if v.id == version?.id {
+                                Image(systemName: "checkmark")
+                                    .foregroundColor(.accentColor)
+                            }
+                            Image(systemName: expandedVersionID == v.id
+                                  ? "chevron.up" : "chevron.down")
+                                .font(.footnote.weight(.semibold))
+                                .foregroundColor(.secondary)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    // V24: expanding a version shows its release
+                    // notes (translatable) right here, then ALL
+                    // attachments below them.
+                    if expandedVersionID == v.id {
+                        if let notes = v.localizedDescription, !notes.isEmpty {
+                            LCV24TranslatableText(text: notes)
+                        }
+                        ForEach(assets(of: v)) { asset in
+                            assetRow(asset, version: v)
+                        }
+                        if assets(of: v).isEmpty {
+                            Text("这个版本没有附件。")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
-                        Spacer()
-                        if v.id == version?.id {
-                            Image(systemName: "checkmark")
-                                .foregroundColor(.accentColor)
-                        }
                     }
                 }
+                .padding(.vertical, 2)
             }
+        }
+    }
+
+    private func assets(of v: LCStoreVersion) -> [LCStoreAsset] {
+        if !v.assets.isEmpty { return v.assets }
+        // Non-GitHub sources: the version itself is the attachment.
+        return [LCStoreAsset(name: v.fileName, downloadURL: v.downloadURL,
+                             size: v.size, sha256: v.sha256)]
+    }
+
+    private func assetRow(_ asset: LCStoreAsset, version v: LCStoreVersion) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: asset.isIPA ? "app.badge" : "doc")
+                .foregroundColor(.secondary)
+            VStack(alignment: .leading, spacing: 1) {
+                Text(asset.name)
+                    .font(.subheadline)
+                    .lineLimit(2)
+                if let size = asset.size {
+                    Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                        .font(.caption2)
+                        .foregroundColor(.secondary)
+                }
+            }
+            Spacer()
+            if asset.isIPA {
+                Button("安装") {
+                    Task { await perform(.installToContainer, asset: asset, version: v) }
+                }
+                .buttonStyle(.bordered)
+                .disabled(working || downloader.isDownloading)
+            }
+            Button("保存") {
+                Task { await perform(.saveLocally, asset: asset, version: v) }
+            }
+            .buttonStyle(.bordered)
+            .disabled(working || downloader.isDownloading)
         }
     }
 
@@ -451,28 +548,44 @@ struct LCStoreAppDetailView: View {
 
     private func perform(_ action: LCStoreDownloadAction) async {
         guard let version else { return }
+        let asset = assets(of: version).first(where: { $0.isIPA })
+            ?? assets(of: version).first
+        guard let asset else {
+            errorMessage = "这个版本没有可下载的附件。"
+            return
+        }
+        await perform(action, asset: asset, version: version)
+    }
+
+    private func perform(_ action: LCStoreDownloadAction,
+                         asset: LCStoreAsset,
+                         version: LCStoreVersion) async {
         guard action.isAvailableInThisBatch else {
             errorMessage = LCStoreError.p12NotInThisBatch.errorDescription
+            return
+        }
+        if action == .installToContainer, !asset.isIPA {
+            errorMessage = "只有 .ipa 附件能安装到容器，其它文件请保存。"
             return
         }
         working = true
         defer { working = false }
         do {
             let fileURL = try await downloader.download(
-                from: version.downloadURL, fileName: version.fileName)
+                from: asset.downloadURL, fileName: asset.name)
             // 有校验值就必须验，验不过不安装、也不存
             try LCStoreViewModel.verifyChecksum(
-                fileURL: fileURL, expectedSHA256: version.sha256)
+                fileURL: fileURL, expectedSHA256: asset.sha256)
 
             switch action {
             case .installToContainer:
                 guard let installer else { throw LCStoreError.installerNotWired }
                 try await installer(fileURL, app, version)
             case .saveLocally:
-                savedFileURL = try saveToLocalDownloads(fileURL, fileName: version.fileName)
+                savedFileURL = try saveToLocalDownloads(fileURL, fileName: asset.name)
                 showingShareSheet = true
             case .signWithP12:
-                throw LCStoreError.p12NotInThisBatch // 上面已拦截，这里兜底
+                throw LCStoreError.p12NotInThisBatch
             }
         } catch {
             if (error as NSError).code != NSURLErrorCancelled {
@@ -744,3 +857,215 @@ struct LCStoreShareSheet: UIViewControllerRepresentable {
 
     func updateUIViewController(_ vc: UIActivityViewController, context: Context) {}
 }
+
+// MARK: - V24 source translation (system offline Translation)
+//
+// Restored from 缝合怪 V19's LCTranslatableSection mechanism:
+// explicit source-language detection, paragraph batching, 25s hard
+// timeout with the error shown, prepareTranslation() only when the
+// pack still needs downloading (unconditional prepare hangs on the
+// download-approval UI even with every pack installed). Target
+// follows the global language picker.
+
+struct LCV24TranslatableText: View {
+    let text: String
+    @State private var translatedText: String?
+    @State private var showsTranslation = false
+    @State private var isTranslating = false
+    @State private var translationError: String?
+
+    static func isPredominantlyChinese(_ text: String) -> Bool {
+        var cjk = 0
+        var letters = 0
+        for scalar in text.unicodeScalars {
+            if (0x4E00...0x9FFF).contains(scalar.value)
+                || (0x3400...0x4DBF).contains(scalar.value) {
+                cjk += 1
+                letters += 1
+            } else if CharacterSet.letters.contains(scalar) {
+                letters += 1
+            }
+        }
+        return letters > 0 && Double(cjk) / Double(letters) > 0.5
+    }
+
+    private var targetIdentifier: String {
+        switch LCV22Language.current.effective {
+        case .zhTW: return "zh-Hant"
+        case .en, .system: return "en"
+        case .zhCN: return "zh-Hans"
+        }
+    }
+
+    private var needsTranslation: Bool {
+        let chinese = Self.isPredominantlyChinese(text)
+        return targetIdentifier == "en" ? chinese : !chinese
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(showsTranslation ? (translatedText ?? text) : text)
+                .font(.subheadline)
+                .textSelection(.enabled)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            if #available(iOS 18.0, *), needsTranslation {
+                if isTranslating {
+                    HStack(spacing: 6) {
+                        ProgressView().scaleEffect(0.8)
+                        Text("翻译中…").font(.footnote).foregroundColor(.secondary)
+                    }
+                } else if translatedText != nil {
+                    Button {
+                        showsTranslation.toggle()
+                    } label: {
+                        Label(showsTranslation ? "原文" : "译文", systemImage: "translate")
+                            .font(.footnote)
+                    }
+                    .buttonStyle(.borderless)
+                } else {
+                    Button {
+                        isTranslating = true
+                        translationError = nil
+                    } label: {
+                        Label("翻译", systemImage: "translate")
+                            .font(.footnote)
+                    }
+                    .buttonStyle(.borderless)
+                }
+            }
+            if let translationError {
+                Text(translationError)
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+            }
+        }
+        .modifier(LCV24TranslationTaskModifier(
+            isActive: isTranslating,
+            text: text,
+            targetIdentifier: targetIdentifier,
+            onResult: { result, errorMessage in
+                isTranslating = false
+                if let result {
+                    translatedText = result
+                    showsTranslation = true
+                } else {
+                    translationError = errorMessage ?? "翻译失败，请重试"
+                }
+            }
+        ))
+    }
+}
+
+private struct LCV24TranslationTaskModifier: ViewModifier {
+    let isActive: Bool
+    let text: String
+    let targetIdentifier: String
+    let onResult: (String?, String?) -> Void
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18.0, *) {
+            content.modifier(LCV24TranslationTaskModifier18(
+                isActive: isActive, text: text,
+                targetIdentifier: targetIdentifier, onResult: onResult))
+        } else {
+            content
+        }
+    }
+}
+
+#if canImport(Translation)
+@available(iOS 18.0, *)
+private struct LCV24TranslationTaskModifier18: ViewModifier {
+    let isActive: Bool
+    let text: String
+    let targetIdentifier: String
+    let onResult: (String?, String?) -> Void
+    @State private var configuration: TranslationSession.Configuration?
+    @State private var finishedAttempt = 0
+
+    func body(content: Content) -> some View {
+        content
+            .onChange(of: isActive) { active in
+                if active {
+                    var source: Locale.Language?
+                    let recognizer = NLLanguageRecognizer()
+                    recognizer.processString(String(text.prefix(2000)))
+                    if let lang = recognizer.dominantLanguage {
+                        source = Locale.Language(identifier: lang.rawValue)
+                    }
+                    configuration = TranslationSession.Configuration(
+                        source: source,
+                        target: Locale.Language(identifier: targetIdentifier))
+                } else {
+                    configuration = nil
+                }
+            }
+            .translationTask(configuration) { session in
+                guard configuration != nil else { return }
+                let attempt = finishedAttempt + 1
+                await translate(session: session, attempt: attempt)
+            }
+    }
+
+    private func finish(attempt: Int, result: String?, error: String?) async {
+        await MainActor.run {
+            guard finishedAttempt < attempt else { return }
+            finishedAttempt = attempt
+            onResult(result, error)
+        }
+    }
+
+    private func translate(session: TranslationSession, attempt: Int) async {
+        let timeout = Task {
+            try? await Task.sleep(nanoseconds: 25_000_000_000)
+            await finish(attempt: attempt, result: nil, error: "翻译超时，请重试")
+        }
+        defer { timeout.cancel() }
+        do {
+            if let source = configuration?.source {
+                let status = await LanguageAvailability().status(
+                    from: source,
+                    to: Locale.Language(identifier: targetIdentifier))
+                switch status {
+                case .installed:
+                    break
+                case .supported:
+                    try await session.prepareTranslation()
+                case .unsupported:
+                    await finish(attempt: attempt, result: nil,
+                                 error: "该语言暂不支持离线翻译")
+                    return
+                @unknown default:
+                    break
+                }
+            }
+            let paragraphs = text.components(separatedBy: "\n")
+            let requests = paragraphs.enumerated().compactMap { index, para -> TranslationSession.Request? in
+                let trimmed = para.trimmingCharacters(in: .whitespaces)
+                guard !trimmed.isEmpty else { return nil }
+                return TranslationSession.Request(
+                    sourceText: para, clientIdentifier: String(index))
+            }
+            var translatedByIndex: [Int: String] = [:]
+            if requests.count == 1, let only = requests.first {
+                let response = try await session.translate(only.sourceText)
+                translatedByIndex[Int(only.clientIdentifier ?? "0") ?? 0] = response.targetText
+            } else if !requests.isEmpty {
+                let responses = try await session.translations(from: requests)
+                for response in responses {
+                    if let id = response.clientIdentifier, let index = Int(id) {
+                        translatedByIndex[index] = response.targetText
+                    }
+                }
+            }
+            let joined = paragraphs.enumerated().map { index, para in
+                translatedByIndex[index] ?? para
+            }.joined(separator: "\n")
+            await finish(attempt: attempt, result: joined, error: nil)
+        } catch {
+            await finish(attempt: attempt, result: nil,
+                         error: "翻译失败：\(error.localizedDescription)")
+        }
+    }
+}
+#endif

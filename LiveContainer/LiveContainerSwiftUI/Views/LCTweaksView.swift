@@ -70,6 +70,14 @@ struct LCTweakFolderView : View {
     var body: some View {
         List {
             Section {
+                Button {
+                    choosingTweak = true
+                } label: {
+                    Label("导入补丁 / 模块（.dylib / .framework）", systemImage: "square.and.arrow.down")
+                }
+                .disabled(isTweakSigning)
+            }
+            Section {
                 ForEach(tweakItems, id:\.self) { tweakItem in
                     HStack {
                         Group {
@@ -142,7 +150,7 @@ struct LCTweakFolderView : View {
         .navigationTitle(isRoot ? "lc.tabView.tweaks".loc : baseUrl.lastPathComponent)
         .toolbar {
             ToolbarItem(placement: .topBarTrailing) {
-                if !isTweakSigning && LCSharedUtils.certificatePassword() != nil {
+                if !isTweakSigning {
                     Button {
                         Task { await signAllTweaks() }
                     } label: {
@@ -211,7 +219,7 @@ struct LCTweakFolderView : View {
                 renameFileInput.close(result: "")
             }
         )
-        .betterFileImporter(isPresented: $choosingTweak, types: [.dylib, .lcFramework, /*.deb*/], multiple: true, callback: { fileUrls in
+        .betterFileImporter(isPresented: $choosingTweak, types: [.dylib, .lcFramework, .data], multiple: true, callback: { fileUrls in
             Task { await startInstallTweak(fileUrls) }
         }, onDismiss: {
             choosingTweak = false
@@ -328,6 +336,11 @@ struct LCTweakFolderView : View {
     }
     
     func signAllTweaks() async {
+        guard LCSharedUtils.certificatePassword() != nil else {
+            errorInfo = "还没有导入签名证书：先在设置里导入证书（免 JIT 模式），模块会在客人启动时自动签名。"
+            errorShow = true
+            return
+        }
         do {
             defer {
                 isTweakSigning = false
@@ -366,26 +379,53 @@ struct LCTweakFolderView : View {
     func startInstallTweak(_ urls: [URL]) async {
         do {
             let fm = FileManager()
-            // we will sign later before app launch
-            
+            var skipped: [String] = []
             for fileUrl in urls {
-                // handle deb file
-                if(!fileUrl.isFileURL) {
+                if !fileUrl.isFileURL {
                     throw "lc.tweakView.notFileError %@".localizeWithFormat(fileUrl.lastPathComponent)
                 }
-                let toPath = self.baseUrl.appendingPathComponent(fileUrl.lastPathComponent)
+                // V24: picker allows .data so .dylib is not greyed
+                // out; only real patches/modules get in.
+                let name = fileUrl.lastPathComponent
+                let lower = name.lowercased()
+                guard lower.hasSuffix(".dylib") || lower.hasSuffix(".framework") else {
+                    skipped.append(name)
+                    continue
+                }
+                let toPath = self.baseUrl.appendingPathComponent(name)
+                if fm.fileExists(atPath: toPath.path) {
+                    try fm.removeItem(at: toPath)
+                }
                 try fm.moveItem(at: fileUrl, to: toPath)
                 LCParseMachO((toPath.path as NSString).utf8String, false) { path, header, _, _, _ in
                     LCPatchAddRPath(path, header);
                 }
-
-                let isFramework = toPath.lastPathComponent.hasSuffix(".framework")
-                let isTweak = toPath.lastPathComponent.hasSuffix(".dylib")
-                self.tweakItems.append(LCTweakItem(fileUrl: toPath, isFolder: false, isFramework: isFramework, isTweak: isTweak, isEnabled: true))
+                var isFolder: ObjCBool = false
+                fm.fileExists(atPath: toPath.path, isDirectory: &isFolder)
+                let isFramework = isFolder.boolValue && lower.hasSuffix(".framework")
+                let isTweak = !isFolder.boolValue && lower.hasSuffix(".dylib")
+                tweakItems.removeAll { $0.fileUrl == toPath }
+                tweakItems.append(LCTweakItem(fileUrl: toPath, isFolder: isFolder.boolValue, isFramework: isFramework, isTweak: isTweak, isEnabled: true))
+                LCV22LogWrite("补丁/模块已导入：\(name)", category: .core)
+            }
+            if !skipped.isEmpty {
+                errorInfo = "只支持 .dylib / .framework，已跳过：\(skipped.joined(separator: ", "))"
+                errorShow = true
+            }
+            // Sign now when a certificate is present; otherwise
+            // LCAppModel.signApp signs tweaks before guest launch
+            // (same signTweaks path) once a cert exists.
+            if LCSharedUtils.certificatePassword() != nil {
+                isTweakSigning = true
+                defer { isTweakSigning = false }
+                try await LCUtils.signTweaks(tweakFolderUrl: self.baseUrl, force: false) { _ in }
+                LCV22LogWrite("补丁/模块导入后签名完成", category: .core)
+            } else {
+                LCV22LogWrite("补丁/模块已导入，无证书暂未签名（客人启动时签）", category: .core)
             }
         } catch {
             errorInfo = error.localizedDescription
-            errorShow = true            
+            errorShow = true
             return
         }
     }

@@ -605,12 +605,17 @@ final class LCV22JITScriptStore: ObservableObject {
     private static let customScriptsKey = "LCV22JITScripts.custom.v1"
     private static let selectedIDKey = "LCV22JITScripts.selectedID.v1"
 
+    /// V24: fresh installs default to a real preset (Ultimate
+    /// universal) so launch-with-JIT attaches with a script out of
+    /// the box; an explicit earlier ⚡️ choice is kept as-is.
+    static let defaultSelectedID = "builtin.ultimate-universal"
+
     @Published private(set) var customScripts: [LCV22JITScript] = []
-    @Published private(set) var selectedID: String = LCV22JITScript.builtIns[0].id
+    @Published private(set) var selectedID: String = LCV22JITScriptStore.defaultSelectedID
 
     private let lock = NSLock()
     private var customScriptsValue: [LCV22JITScript] = []
-    private var selectedIDValue: String = LCV22JITScript.builtIns[0].id
+    private var selectedIDValue: String = LCV22JITScriptStore.defaultSelectedID
 
     private init() {
         if let data = UserDefaults.standard.data(forKey: Self.customScriptsKey),
@@ -623,7 +628,7 @@ final class LCV22JITScriptStore: ObservableObject {
         }
         // 选中 id 指向已删除的自定义脚本时回退默认内置脚本。
         if script(withID: selectedIDValue, custom: customScriptsValue) == nil {
-            selectedIDValue = LCV22JITScript.builtIns[0].id
+            selectedIDValue = Self.defaultSelectedID
         }
         customScripts = customScriptsValue
         selectedID = selectedIDValue
@@ -640,7 +645,17 @@ final class LCV22JITScriptStore: ObservableObject {
         let id = selectedIDValue
         let custom = customScriptsValue
         lock.unlock()
-        return script(withID: id, custom: custom) ?? LCV22JITScript.builtIns[0]
+        return script(withID: id, custom: custom)
+            ?? script(withID: Self.defaultSelectedID, custom: custom)
+            ?? LCV22JITScript.builtIns[0]
+    }
+
+    /// Look up any script (built-in or custom) by id. Any thread.
+    func script(withID id: String) -> LCV22JITScript? {
+        lock.lock()
+        let custom = customScriptsValue
+        lock.unlock()
+        return script(withID: id, custom: custom)
     }
 
     func select(id: String) {
@@ -676,7 +691,7 @@ final class LCV22JITScriptStore: ObservableObject {
         lock.lock()
         customScriptsValue.removeAll { $0.id == id }
         if selectedIDValue == id {
-            selectedIDValue = LCV22JITScript.builtIns[0].id
+            selectedIDValue = Self.defaultSelectedID
             UserDefaults.standard.set(selectedIDValue, forKey: Self.selectedIDKey)
         }
         let snapshot = customScriptsValue
@@ -728,21 +743,58 @@ func LCV22SelectedJITScript() -> LCV22JITScript {
     LCV22JITScriptStore.shared.selectedScript
 }
 
-/// V23：全局脚本覆盖。nil = 跟随应用设置（用客人自己的脚本）；
-/// "" = 无脚本只 attach；非空 = 选中脚本正文的 base64，
-/// 由调用方拼进 stikjit://enable-jit 的 script-data 交给
-/// StikDebug attach 到客人进程执行（非进程内真 JIT）。
-func LCV23JITScriptOverrideBase64() -> String? {
-    let script = LCV22JITScriptStore.shared.selectedScript
-    switch script.id {
-    case "builtin.follow-app":
-        return nil
-    case "builtin.none":
-        return ""
+/// V24 per-app JIT script resolution — the single owner of
+/// "which script attaches to this guest".
+/// - perAppID nil / "" / "follow-bolt": follow the ⚡️ selection.
+///   If ⚡️ itself is 跟随应用设置， use the app's local-file script,
+///   else the stock universal.js, so script-data is never empty
+///   by accident.
+/// - "local-file": the app's imported .js (base64 in appInfo).
+/// - a built-in/custom script id: that script (builtin.none = "").
+/// - unknown id (deleted custom): fall back to the ⚡️ selection.
+/// Returns base64 script-data ("" = attach with no script) + name
+/// for the launch log.
+func LCV24ResolvedJITScript(perAppID: String?,
+                            localBase64: String?) -> (base64: String, name: String) {
+    let store = LCV22JITScriptStore.shared
+    func base64(of script: LCV22JITScript) -> String {
+        script.body.isEmpty ? "" : Data(script.body.utf8).base64EncodedString()
+    }
+    func stockUniversal() -> (base64: String, name: String) {
+        if let stock = store.script(withID: "builtin.stock-universal") {
+            return (base64(of: stock), stock.name)
+        }
+        return ("", "无脚本（只 attach）")
+    }
+    func followBolt() -> (base64: String, name: String) {
+        let bolt = store.selectedScript
+        if bolt.id == "builtin.follow-app" {
+            if let localBase64, !localBase64.isEmpty {
+                return (localBase64, "应用本地脚本文件")
+            }
+            return stockUniversal()
+        }
+        return (base64(of: bolt), "⚡️ \(bolt.name)")
+    }
+    switch perAppID ?? "" {
+    case "", "follow-bolt":
+        return followBolt()
+    case "local-file":
+        if let localBase64, !localBase64.isEmpty {
+            return (localBase64, "应用本地脚本文件")
+        }
+        return followBolt()
     default:
-        let body = script.body
-        guard !body.isEmpty else { return nil }
-        return Data(body.utf8).base64EncodedString()
+        guard let script = store.script(withID: perAppID ?? "") else {
+            return followBolt()
+        }
+        if script.id == "builtin.follow-app" {
+            if let localBase64, !localBase64.isEmpty {
+                return (localBase64, "应用本地脚本文件")
+            }
+            return stockUniversal()
+        }
+        return (base64(of: script), script.name)
     }
 }
 
