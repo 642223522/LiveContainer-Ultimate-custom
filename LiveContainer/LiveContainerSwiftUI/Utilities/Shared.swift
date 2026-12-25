@@ -57,7 +57,6 @@ class SharedModel: ObservableObject {
     @Published var deepLink: URL?
     
     @Published var isHiddenAppUnlocked = false
-    @Published var developerMode = false
     // 0 = current liveContainer is the primary one,
     // 2 = current liveContainer is not the primary one
     @Published var multiLCStatus = 0

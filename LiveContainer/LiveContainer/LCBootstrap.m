@@ -938,6 +938,14 @@ int LiveContainerMain(int argc, char *argv[]) {
         void* sideStoreHandle = dlopen("@executable_path/Frameworks/SideStoreSupport.framework/SideStoreSupport", RTLD_LAZY);
     }
 
+    // V23: load modules into the LC host by default ON
+    // (向LiveContainer加载模块). One-time migration forces it on
+    // for installs that stored the old default-off value.
+    [lcUserDefaults registerDefaults:@{@"LCLoadTweaksToSelf": @YES}];
+    if (![lcUserDefaults boolForKey:@"LCV23LoadModulesDefaultOnApplied"]) {
+        [lcUserDefaults setBool:YES forKey:@"LCLoadTweaksToSelf"];
+        [lcUserDefaults setBool:YES forKey:@"LCV23LoadModulesDefaultOnApplied"];
+    }
     if ([lcUserDefaults boolForKey:@"LCLoadTweaksToSelf"]) {
         NSString *tweakFolder = nil;
         if (isSharedBundle) {
