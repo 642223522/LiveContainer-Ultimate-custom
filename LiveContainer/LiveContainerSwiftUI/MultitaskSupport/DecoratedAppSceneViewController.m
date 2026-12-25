@@ -217,7 +217,7 @@
             NSString *pidText = weakSelf.appSceneVC.isAppRunning
                 ? [NSString stringWithFormat:@"PID: %d", weakSelf.appSceneVC.pid]
                 : NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil);
-            completion(@[[UIMenu menuWithTitle:pidText options:UIMenuOptionsDisplayInline children:menuItems]]);
+            completion(@[[UIMenu menuWithTitle:pidText image:nil identifier:nil options:UIMenuOptionsDisplayInline children:menuItems]]);
         }]
     ]];
     // Manual PiP only: this button (and the menu entry) are the sole
