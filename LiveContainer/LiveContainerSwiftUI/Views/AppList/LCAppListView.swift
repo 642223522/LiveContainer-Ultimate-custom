@@ -136,10 +136,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 .hidden()
                 
                 HStack(spacing: 8) {
-                    ForEach([(0, "全部"), (1, "共享"), (2, "本地")], id: \.0) { item in
-                        Button(item.1) { containerFilter = item.0 }
+                    ForEach([0, 1, 2], id: \.self) { idx in
+                        Button(idx == 0 ? "全部" : (idx == 1 ? "共享" : "本地")) { containerFilter = idx }
                             .buttonStyle(.bordered)
-                            .tint(containerFilter == item.0 ? .accentColor : .gray)
+                            .tint(containerFilter == idx ? .accentColor : .gray)
                     }
                     Spacer()
                 }
