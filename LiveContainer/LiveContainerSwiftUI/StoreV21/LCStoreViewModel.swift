@@ -46,13 +46,6 @@ final class LCStoreViewModel: ObservableObject {
         records.filter(\.isEnabled).compactMap { catalogs[$0.id] }
     }
 
-    func isAdded(_ recommended: LCStoreRecommendedSource) -> Bool {
-        records.contains {
-            $0.kind == recommended.kind
-                && $0.locator.lowercased() == recommended.locator.lowercased()
-        }
-    }
-
     // MARK: - 增删改
 
     /// 添加源。locator 传用户原始输入，内部规范化；失败抛 LCStoreError。
@@ -93,16 +86,6 @@ final class LCStoreViewModel: ObservableObject {
             lastError = error
         }
         return record
-    }
-
-    func addRecommended(_ recommended: LCStoreRecommendedSource) async {
-        do {
-            try await addSource(kind: recommended.kind,
-                                rawLocator: recommended.locator,
-                                remark: recommended.suggestedRemark)
-        } catch {
-            lastError = error.localizedDescription
-        }
     }
 
     func removeSource(_ record: LCStoreSourceRecord) {

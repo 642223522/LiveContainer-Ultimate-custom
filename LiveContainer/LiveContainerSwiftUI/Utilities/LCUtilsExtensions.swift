@@ -355,12 +355,21 @@ extension LCUtils {
             }
             
         } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC || jitEnabler == .BuiltInScript {
-            var launchURLStr = "stikjit://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)"
-
-            let effectiveScript = (script?.isEmpty == false) ? script! : (UserDefaults.standard.string(forKey: "LCV22JITSelectedScript") ?? "")
+            // V23: selected preset (Ultimate/Gnoix/stock/custom) overrides
+            // the per-app script; follow-app keeps the per-app script.
+            // script-data is base64 JS handed to StikDebug, which
+            // attaches to the guest process and runs it there.
+            let effectiveScript = LCV23JITScriptOverrideBase64() ?? (script ?? "")
+            var components = URLComponents()
+            components.scheme = "stikjit"
+            components.host = "enable-jit"
+            var queryItems = [URLQueryItem(name: "bundle-id", value: Bundle.main.bundleIdentifier ?? "")]
             if !effectiveScript.isEmpty {
-                launchURLStr += "&script-data=\(effectiveScript)"
+                queryItems.append(URLQueryItem(name: "script-data", value: effectiveScript))
             }
+            components.queryItems = queryItems
+            let launchURLStr = components.string ?? "stikjit://enable-jit"
+            LCV22LogWrite("JIT 启动：脚本 \(LCV22SelectedJITScript().name)，script-data \(effectiveScript.count) 字符，经 StikDebug attach 客人进程", category: .core)
             let launchURL : URL
             if jitEnabler == .StikJITLC {
                 let encodedStr = Data(launchURLStr.utf8).base64EncodedString()

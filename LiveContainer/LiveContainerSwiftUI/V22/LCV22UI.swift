@@ -710,7 +710,10 @@ struct LCV22JITPageView: View {
                 }
             } header: { Text("JIT") }
             Section {
-                NavigationLink { LCV22JITScriptsView() } label: { Text("内置 JIT 脚本") }
+                NavigationLink { LCV22JITScriptsView() } label: { Text("JIT 脚本（Ultimate / Gnoix / 自定义）") }
+                NavigationLink { LCTweaksView() } label: { Text("补丁") }
+            } footer: {
+                Text("脚本在客人启动时以 script-data 交给 StikDebug，attach 到客人进程执行；不是进程内真 JIT。⚡️ 发光表示本机能唤起 StikDebug/StikJIT。")
             }
         }
         .navigationTitle("JIT")

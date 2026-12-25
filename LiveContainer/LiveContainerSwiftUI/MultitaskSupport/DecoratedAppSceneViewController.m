@@ -13,8 +13,17 @@
 @property(nonatomic) NSString* dataUUID;
 @property(nonatomic) int pid;
 @property(nonatomic) CGRect originalFrame;
-@property(nonatomic) UIBarButtonItem *maximizeButton;
-@property(nonatomic) UIBarButtonItem *pipButton;
+@property(nonatomic) UIButton *maximizeButton;
+@property(nonatomic) UIButton *pipButton;
+@property(nonatomic) UIButton *minimizeButton;
+@property(nonatomic) UIButton *closeButton;
+@property(nonatomic) UIButton *menuButton;
+@property(nonatomic) UILabel *titleLabel;
+@property(nonatomic) UIImageView *titleIconView;
+@property(nonatomic) UIView *statusDotView;
+@property(nonatomic) UIVisualEffectView *titleBlurView;
+@property(nonatomic) UIView *titleSeparatorView;
+@property(nonatomic, copy) NSString *bundleIdStr;
 @property(nonatomic) BOOL isWindowTransitioning;
 @property(nonatomic) bool isAppTerminationRequested;
 @end
@@ -27,6 +36,7 @@
     [rootVC addChildViewController:self];
     
     _dataUUID = dataUUID;
+    _bundleIdStr = bundleId;
     _scaleRatio = 1.0;
     _isMaximized = [NSUserDefaults.lcUserDefaults boolForKey:@"LCLaunchMultitaskMaximized"];
     _appSceneVC = [[AppSceneViewController alloc] initWithBundleId:bundleId dataUUID:dataUUID delegate:self];
@@ -52,57 +62,13 @@
     ];
     
 
-    __weak typeof(self) weakSelf = self;
-    [self.navigationItem setTitleMenuProvider:^UIMenu *(NSArray<UIMenuElement *> *suggestedActions){
-        if(!weakSelf.appSceneVC.isAppRunning) {
-            return [UIMenu menuWithTitle:NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil) children:@[]];
-        } else {
-            NSString *pidText = [NSString stringWithFormat:@"PID: %d", weakSelf.pid];
-            return [UIMenu menuWithTitle:pidText children:menuItems];
-        }
-    }];
-    
-    UIImage *minimizeImage = [UIImage systemImageNamed:@"minus.circle"];
-    UIImageConfiguration *minimizeConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-    minimizeImage = [minimizeImage imageWithConfiguration:minimizeConfig];
-    UIBarButtonItem *minimizeButton = [[UIBarButtonItem alloc] initWithImage:minimizeImage style:UIBarButtonItemStylePlain target:self action:@selector(minimizeWindow)];
-    minimizeButton.tintColor = [UIColor systemYellowColor];
-    
-    NSString *maximizeImageName = _isMaximized ? @"arrow.down.right.and.arrow.up.left.circle" : @"arrow.up.left.and.arrow.down.right.circle";
-    UIImage *maximizeImage = [UIImage systemImageNamed:maximizeImageName];
-    UIImageConfiguration *maximizeConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-    maximizeImage = [maximizeImage imageWithConfiguration:maximizeConfig];
-    self.maximizeButton = [[UIBarButtonItem alloc] initWithImage:maximizeImage style:UIBarButtonItemStylePlain target:self action:@selector(maximizeWindow)];
-    self.maximizeButton.tintColor = [UIColor systemGreenColor];
-    
-    UIImage *closeImage = [UIImage systemImageNamed:@"xmark.circle"];
-    UIImageConfiguration *closeConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-    closeImage = [closeImage imageWithConfiguration:closeConfig];
-    UIBarButtonItem *closeButton = [[UIBarButtonItem alloc] initWithImage:closeImage style:UIBarButtonItemStylePlain target:self action:@selector(closeWindow)];
-    closeButton.tintColor = [UIColor systemRedColor];
-    
-    UIImage *pipImage = [UIImage systemImageNamed:@"pip.enter"];
-    UIImageConfiguration *pipConfig = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-    pipImage = [pipImage imageWithConfiguration:pipConfig];
-    self.pipButton = [[UIBarButtonItem alloc] initWithImage:pipImage style:UIBarButtonItemStylePlain target:self action:@selector(togglePiP)];
-    self.pipButton.tintColor = [UIColor systemBlueColor];
-    NSArray *barButtonItems = @[closeButton, self.maximizeButton, minimizeButton, self.pipButton];
-    if([NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"]) {
-        // resize handle overlaps the close button, so put the buttons on the left
-        self.navigationItem.leftBarButtonItems = barButtonItems;
-    } else {
-        self.navigationItem.rightBarButtonItems = barButtonItems;
-    }
-
-    dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.1 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-        [self adjustNavigationBarButtonSpacingWithNegativeSpacing:-8.0 rightMargin:-4.0];
-    });
+    [self setupTitleBarWithMenuItems:menuItems];
 
     return self;
 }
 
 - (void)setupDecoratedView {
-    CGFloat navBarHeight = 44;
+    CGFloat navBarHeight = 38;
     BOOL isLandscape = UIInterfaceOrientationIsLandscape(UIApp.statusBarOrientation);
     CGRect frame = CGRectMake(0, 0, isLandscape ? 480 : 320, (isLandscape ? 320 : 480) + navBarHeight);
     CGPoint rootViewCenter = self.view.superview.center;
@@ -118,21 +84,18 @@
         self.view.frame = frame;
     }
     
-    // Navigation bar
-    UINavigationBar *navigationBar = [[UINavigationBar alloc] initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, navBarHeight)];
-    navigationBar.autoresizingMask = UIViewAutoresizingFlexibleWidth;
-    UINavigationItem *navigationItem = [[UINavigationItem alloc] initWithTitle:self.title];
-    navigationBar.items = @[navigationItem];
-    
+    // V23: V19 integrated title bar, contents in setupTitleBar.
+    UIView *titleBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, navBarHeight)];
+    titleBar.clipsToBounds = YES;
     self.view.axis = UILayoutConstraintAxisVertical;
     self.view.backgroundColor = UIColor.systemBackgroundColor;
-    self.view.layer.cornerRadius = 10;
+    self.view.layer.cornerRadius = 16;
     self.view.layer.masksToBounds = YES;
-
-    self.navigationBar = navigationBar;
-    self.navigationItem = navigationBar.items.firstObject;
-    if (!self.navigationBar.superview) {
+    self.navigationBar = titleBar;
+    if([NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"]) {
         [self.view addArrangedSubview:self.navigationBar];
+    } else {
+        [self.view insertArrangedSubview:self.navigationBar atIndex:0];
     }
     
     CGRect contentFrame = CGRectMake(0, 0, self.view.frame.size.width, self.view.frame.size.height - navBarHeight);
@@ -173,8 +136,8 @@
     [self.resizeHandle addGestureRecognizer:resizeGesture];
     [self.view addSubview:self.resizeHandle];
     
-    self.view.layer.borderWidth = _isMaximized ? 0.0 : 1.0;
-    self.view.layer.borderColor = UIColor.secondarySystemBackgroundColor.CGColor;
+    self.view.layer.borderWidth = _isMaximized ? 0.0 : 0.75;
+    self.view.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.55].CGColor;
     
     [self addChildViewController:_appSceneVC];
     [self.view insertSubview:_appSceneVC.view atIndex:0];
@@ -193,6 +156,128 @@
     [self updateOriginalFrame];
 }
 
+
+
+// MARK: - V23 V19 title bar
+
+- (UIButton *)titleBarButtonWithSymbol:(NSString *)symbol tint:(UIColor *)tint action:(SEL)action {
+    UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
+    UIImage *image = [UIImage systemImageNamed:symbol];
+    image = [image imageWithConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold]];
+    [button setImage:image forState:UIControlStateNormal];
+    button.tintColor = tint;
+    if (action) {
+        [button addTarget:self action:action forControlEvents:UIControlEventTouchUpInside];
+    }
+    [self.navigationBar addSubview:button];
+    return button;
+}
+
+- (UIImage *)guestIconImage {
+    // Loose PNG only, never private IconServices on a guest bundle.
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *bundleDir = [[docs stringByAppendingPathComponent:@"Applications"] stringByAppendingPathComponent:self.bundleIdStr ?: @""];
+    for (NSString *name in @[@"LCAppIconLight.png", @"LCAppIconDark.png"]) {
+        UIImage *icon = [UIImage imageWithContentsOfFile:[bundleDir stringByAppendingPathComponent:name]];
+        if (icon) return icon;
+    }
+    return [UIImage systemImageNamed:@"app.fill"];
+}
+
+- (void)setupTitleBarWithMenuItems:(NSArray *)menuItems {
+    self.titleBlurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
+    [self.navigationBar addSubview:self.titleBlurView];
+    self.titleSeparatorView = [[UIView alloc] init];
+    self.titleSeparatorView.backgroundColor = [UIColor.separatorColor colorWithAlphaComponent:0.35];
+    [self.navigationBar addSubview:self.titleSeparatorView];
+
+    self.titleIconView = [[UIImageView alloc] initWithImage:[self guestIconImage]];
+    self.titleIconView.contentMode = UIViewContentModeScaleAspectFit;
+    self.titleIconView.clipsToBounds = YES;
+    self.titleIconView.layer.cornerRadius = 5;
+    [self.navigationBar addSubview:self.titleIconView];
+
+    self.statusDotView = [[UIView alloc] init];
+    self.statusDotView.backgroundColor = UIColor.systemGreenColor;
+    self.statusDotView.layer.cornerRadius = 3.5;
+    [self.navigationBar addSubview:self.statusDotView];
+
+    self.titleLabel = [[UILabel alloc] init];
+    self.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
+    self.titleLabel.textColor = UIColor.labelColor;
+    self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
+    self.titleLabel.text = self.title;
+    [self.navigationBar addSubview:self.titleLabel];
+
+    __weak typeof(self) weakSelf = self;
+    self.menuButton = [self titleBarButtonWithSymbol:@"ellipsis.circle.fill" tint:UIColor.secondaryLabelColor action:nil];
+    self.menuButton.showsMenuAsPrimaryAction = YES;
+    self.menuButton.menu = [UIMenu menuWithTitle:@"" children:@[
+        [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+            NSString *pidText = weakSelf.appSceneVC.isAppRunning
+                ? [NSString stringWithFormat:@"PID: %d", weakSelf.appSceneVC.pid]
+                : NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil);
+            completion(@[[UIMenu menuWithTitle:pidText options:UIMenuOptionsDisplayInline children:menuItems]]);
+        }]
+    ]];
+    // Manual PiP only: this button (and the menu entry) are the sole
+    // PiP triggers. No auto-PiP anywhere.
+    self.pipButton = [self titleBarButtonWithSymbol:@"pip.enter" tint:UIColor.systemBlueColor action:@selector(togglePiP)];
+    self.minimizeButton = [self titleBarButtonWithSymbol:@"minus.circle.fill" tint:UIColor.systemYellowColor action:@selector(minimizeWindow)];
+    NSString *maxSymbol = _isMaximized ? @"arrow.down.right.and.arrow.up.left.circle.fill" : @"arrow.up.left.and.arrow.down.right.circle.fill";
+    self.maximizeButton = [self titleBarButtonWithSymbol:maxSymbol tint:UIColor.systemGreenColor action:@selector(maximizeWindow)];
+    self.closeButton = [self titleBarButtonWithSymbol:@"xmark.circle.fill" tint:UIColor.systemRedColor action:@selector(closeWindow)];
+    [self layoutTitleBar];
+}
+
+// V19 metrics: buttons first from the trailing edge (leading in
+// bottom-bar mode), name truncates in what remains.
+- (void)layoutTitleBar {
+    // Nil guard (V19 v17 crash): layout can run before buttons exist.
+    if (!self.menuButton || !self.closeButton) return;
+    CGFloat width = self.view.bounds.size.width;
+    CGFloat headerH = 38;
+    if (width <= 0) return;
+    self.titleBlurView.frame = CGRectMake(0, 0, width, headerH);
+    BOOL bottomBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
+    self.titleSeparatorView.frame = bottomBar ? CGRectMake(0, 0, width, 0.5) : CGRectMake(0, headerH - 0.5, width, 0.5);
+    CGFloat btnSize = 24, spacing = 3;
+    BOOL showPiP = width >= 260;
+    self.pipButton.alpha = showPiP ? 1.0 : 0.0;
+    self.pipButton.userInteractionEnabled = showPiP;
+    NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
+    for (id btn in @[self.closeButton ?: [NSNull null], self.maximizeButton ?: [NSNull null], self.minimizeButton ?: [NSNull null]]) {
+        if ([btn isKindOfClass:UIButton.class]) [buttons addObject:btn];
+    }
+    if (showPiP && self.pipButton) [buttons addObject:self.pipButton];
+    if (self.menuButton) [buttons addObject:self.menuButton];
+    if (bottomBar) {
+        CGFloat x = 8;
+        for (UIButton *btn in buttons) {
+            btn.frame = CGRectMake(x, (headerH - btnSize) * 0.5, btnSize, btnSize);
+            x += btnSize + spacing;
+        }
+        self.titleIconView.frame = CGRectMake(x + 4, 9, 20, 20);
+        self.statusDotView.frame = CGRectMake(CGRectGetMaxX(self.titleIconView.frame) + 5, 15.5, 7, 7);
+        CGFloat titleX = CGRectGetMaxX(self.statusDotView.frame) + 5;
+        self.titleLabel.frame = CGRectMake(titleX, 0, MAX(width - titleX - 32, 24), headerH);
+    } else {
+        self.titleIconView.frame = CGRectMake(10, 9, 20, 20);
+        self.statusDotView.frame = CGRectMake(35, 15.5, 7, 7);
+        CGFloat rightX = width - 8;
+        for (UIButton *btn in buttons) {
+            rightX -= btnSize;
+            btn.frame = CGRectMake(rightX, (headerH - btnSize) * 0.5, btnSize, btnSize);
+            rightX -= spacing;
+        }
+        self.titleLabel.frame = CGRectMake(47, 0, MAX(rightX - 47 - 4, 24), headerH);
+    }
+}
+
+- (void)viewDidLayoutSubviews {
+    [super viewDidLayoutSubviews];
+    [self layoutTitleBar];
+}
 
 // Stolen from UIKitester
 - (UIView *)scaleSliderViewWithTitle:(NSString *)title min:(CGFloat)minValue max:(CGFloat)maxValue value:(CGFloat)initialValue stepInterval:(CGFloat)step {
@@ -289,8 +374,8 @@
 - (void)updatePiPButton {
     BOOL inPiP = [PiPManager.shared isPiPWithVC:self.appSceneVC];
     UIImage *image = [UIImage systemImageNamed:inPiP ? @"pip.exit" : @"pip.enter"];
-    UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-    self.pipButton.image = [image imageWithConfiguration:config];
+    UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold];
+    [self.pipButton setImage:[image imageWithConfiguration:config] forState:UIControlStateNormal];
 }
 
 - (void)togglePiP {
@@ -365,11 +450,11 @@
     }
     self.isMaximized = willMaximize;
 
-    NSString *imageName = willMaximize ? @"arrow.down.right.and.arrow.up.left.circle"
-                                       : @"arrow.up.left.and.arrow.down.right.circle";
+    NSString *imageName = willMaximize ? @"arrow.down.right.and.arrow.up.left.circle.fill"
+                                       : @"arrow.up.left.and.arrow.down.right.circle.fill";
     UIImage *image = [UIImage systemImageNamed:imageName];
-    UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:16.0 weight:UIImageSymbolWeightMedium];
-    self.maximizeButton.image = [image imageWithConfiguration:config];
+    UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold];
+    [self.maximizeButton setImage:[image imageWithConfiguration:config] forState:UIControlStateNormal];
 
     CGRect targetFrame = willMaximize ? maxFrame
                                       : [self restoredWindowedFrameInMaxFrame:maxFrame];
@@ -377,7 +462,7 @@
     [self updateVerticalConstraints];
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.frame = targetFrame;
-        self.view.layer.borderWidth = willMaximize ? 0 : 1;
+        self.view.layer.borderWidth = willMaximize ? 0 : 0.75;
         self.resizeHandle.alpha = willMaximize ? 0 : 1;
         // Safe area only here: the frame animation drives layout, and
         // AppSceneVC pushes the guest frame from layout (debounced).
@@ -527,55 +612,17 @@
     }];
 }
 
-- (void)adjustNavigationBarButtonSpacingWithNegativeSpacing:(CGFloat)spacing rightMargin:(CGFloat)margin {
-    if (!self.navigationBar) return;
-    [self findAndAdjustButtonBarStackView:self.navigationBar withSpacing:spacing rightMargin:margin];
-}
-
-- (void)findAndAdjustButtonBarStackView:(UIView *)view withSpacing:(CGFloat)spacing rightMargin:(CGFloat)margin {
-    for (UIView *subview in view.subviews) {
-        if ([subview isKindOfClass:NSClassFromString(@"_UIButtonBarStackView")]) {
-            if ([subview respondsToSelector:@selector(setSpacing:)]) {
-                [(_UIButtonBarStackView *)subview setSpacing:spacing];
-            }
-            
-            if (subview.superview) {
-                for (NSLayoutConstraint *constraint in subview.superview.constraints) {
-                    if ((constraint.firstItem == subview && constraint.firstAttribute == NSLayoutAttributeTrailing) ||
-                        (constraint.secondItem == subview && constraint.secondAttribute == NSLayoutAttributeTrailing)) {
-                        constraint.constant = (constraint.firstItem == subview) ? -margin : margin;
-                        break;
-                    }
-                }
-                
-                [subview setNeedsLayout];
-                [subview.superview setNeedsLayout];
-            }
-            
-            return;
-        }
-        
-        [self findAndAdjustButtonBarStackView:subview withSpacing:spacing rightMargin:margin];
-    }
-}
-
-
 - (void)observeValueForKeyPath:(NSString *)keyPath ofObject:(id)object change:(NSDictionary *)change context:(void *)context {
     [self.view layoutIfNeeded];
     [UIView animateWithDuration:0.3 animations:^{
         BOOL bottomWindowBar = [change[NSKeyValueChangeNewKey] boolValue];
         if(bottomWindowBar) {
-            self.navigationItem.leftBarButtonItems = self.navigationItem.rightBarButtonItems;
-            self.navigationItem.rightBarButtonItems = nil;
             [self.view addArrangedSubview:self.navigationBar];
         } else {
-            self.navigationItem.rightBarButtonItems = self.navigationItem.leftBarButtonItems;
-            self.navigationItem.leftBarButtonItems = nil;
             [self.view insertArrangedSubview:self.navigationBar atIndex:0];
         }
-        
+        [self layoutTitleBar];
         [self updateVerticalConstraints];
-        [self adjustNavigationBarButtonSpacingWithNegativeSpacing:-8.0 rightMargin:-4.0];
         
         if(_isMaximized) {
             [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
@@ -620,7 +667,7 @@
     [UIView animateWithDuration:0.3 animations:^{
         BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
         BOOL hideWindowBar = MultitaskDockManager.shared.isCollapsed && self.isMaximized;
-        CGFloat navBarHeight = hideWindowBar ? 0 : 44;
+        CGFloat navBarHeight = hideWindowBar ? 0 : 38;
         self.navigationBar.alpha = hideWindowBar ? 0 : 1;
         self.navigationBar.hidden = hideWindowBar;
         

@@ -140,8 +140,14 @@ enum LCV22SourceParser {
     ///   - sourceURL: 源地址，用于相对 URL 解析与格式提示，可为 nil。
     static func parse(data: Data, sourceURL: URL?) throws -> LCV22ParseResult {
         guard !data.isEmpty else { throw LCV22SourceError.emptyData }
+        // V23: compressed Packages (.gz/.bz2/.xz/.zst) decompress
+        // in-process via libarchive, then parse as plain text.
+        var data = data
         if let kind = compressionKind(of: data) {
-            throw LCV22SourceError.unsupportedCompression(kind)
+            guard let decompressed = LCDecompressData(data), !decompressed.isEmpty else {
+                throw LCV22SourceError.unsupportedCompression(kind)
+            }
+            data = decompressed
         }
 
         let trimmed = trimmedData(data)

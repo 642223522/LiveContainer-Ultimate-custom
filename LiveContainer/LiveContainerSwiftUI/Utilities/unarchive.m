@@ -109,3 +109,37 @@ int extract(NSString* fileToExtract, NSString* extractionPath, NSProgress* progr
     
     return 0;
 }
+
+NSData* LCDecompressData(NSData* data) {
+    struct archive *a = archive_read_new();
+    if (!a) return nil;
+    archive_read_support_filter_all(a);
+    archive_read_support_format_raw(a);
+    if (archive_read_open_memory(a, data.bytes, data.length) != ARCHIVE_OK) {
+        archive_read_free(a);
+        return nil;
+    }
+    struct archive_entry *entry = NULL;
+    if (archive_read_next_header(a, &entry) != ARCHIVE_OK) {
+        archive_read_close(a);
+        archive_read_free(a);
+        return nil;
+    }
+    NSMutableData *out = [NSMutableData data];
+    const void *buff = NULL;
+    size_t size = 0;
+    la_int64_t offset = 0;
+    int r;
+    while ((r = archive_read_data_block(a, &buff, &size, &offset)) == ARCHIVE_OK) {
+        [out appendBytes:buff length:size];
+        if (out.length > 64 * 1024 * 1024) { // sanity cap for a Packages file
+            archive_read_close(a);
+            archive_read_free(a);
+            return nil;
+        }
+    }
+    archive_read_close(a);
+    archive_read_free(a);
+    if (r != ARCHIVE_EOF || out.length == 0) return nil;
+    return out;
+}

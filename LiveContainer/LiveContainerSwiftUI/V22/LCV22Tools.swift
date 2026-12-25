@@ -9,7 +9,8 @@
 //     不是完整的 MCP Streamable HTTP 实现（无 SSE、无会话管理、无鉴权），
 //     仅供本机 AI 插件 / 脚本调试；开启期间本机其他 App 或网页理论上也能访问。
 //  3) JIT 脚本：LCV22JITScript / LCV22JITScriptStore / LCV22JITScriptsView
-//     内置脚本均为占位模板，尚未接通 StikDebug 执行链路；目前只做保存与选择。
+//     V23 内置为 Ultimate/Gnoix/原版真脚本，选中后经 script-data
+//     交给 StikDebug attach 到客人进程执行（非进程内真 JIT）。
 //
 //  iOS 15+，仅系统框架（Foundation / SwiftUI / UIKit / Network / Combine）。
 //  未真机验证（无 Mac 构建环境），接入工程后需编译 + 真机各验一遍。
@@ -1051,12 +1052,12 @@ struct LCV22MCPView: View {
     }
 }
 
-// MARK: - 3) JIT 脚本：模型与内置预设（占位模板）
+// MARK: - 3) JIT 脚本：模型与内置预设（V23 真脚本）
 
 /// 一条 JIT 脚本。内置脚本 isBuiltIn = true，只读；
 /// 自定义脚本由用户编辑，持久化在 UserDefaults。
-/// 注意：内置脚本全部是占位模板，尚未接通 StikDebug 的脚本执行链路，
-/// 真正接入时需按 StikDebug 实际脚本 API 改写，不能当成已生效的功能。
+/// V23：内置脚本为 Ultimate（三合一）/ Gnoix / 原版的真脚本，
+/// 客人启动时以 script-data 交给 StikDebug 在客人进程执行。
 struct LCV22JITScript: Identifiable, Codable, Equatable {
     var id: String
     var name: String
@@ -1066,133 +1067,63 @@ struct LCV22JITScript: Identifiable, Codable, Equatable {
 }
 
 extension LCV22JITScript {
-    /// 内置预设（6 条，均为占位模板，已在名称 / 说明 / 脚本注释里标注）。
+    /// V23 内置预设：Ultimate（三合一）+ Gnoix 的真脚本，逐字导入。
+    /// 选中后经 stikjit://enable-jit 的 script-data（base64）交给
+    /// StikDebug，由它 attach 到客人进程执行——不是进程内真 JIT。
+    static func decoded(_ base64: String) -> String {
+        guard let data = Data(base64Encoded: base64),
+              let text = String(data: data, encoding: .utf8) else { return "" }
+        return text
+    }
+
     static let builtIns: [LCV22JITScript] = [
         LCV22JITScript(
-            id: "builtin.default",
-            name: "默认（占位）",
-            summary: "占位模板：只打一行日志。接通 StikDebug 后替换为其默认脚本。",
-            body: """
-            // LCV22 内置 JIT 脚本：默认（占位模板，未接通 StikDebug 执行链路）
-            // 接入时按 StikDebug 的脚本 API 改写本文件内容。
-            (function () {
-              var log = (typeof console !== "undefined" && console.log)
-                ? console.log
-                : function () {};
-              log("[LCV22 JIT] default placeholder script loaded");
-              // TODO: 在此调用 StikDebug 提供的 JIT 启用接口（占位）。
-              return true;
-            })();
-            """,
+            id: "builtin.follow-app",
+            name: "跟随应用设置（默认）",
+            summary: "不覆盖：用每个应用自己设置的 JIT 脚本（没设过默认原版 universal.js）。",
+            body: "",
             isBuiltIn: true
         ),
         LCV22JITScript(
-            id: "builtin.memory-limit-raise",
-            name: "提高内存上限（占位，未生效）",
-            summary: "占位模板：JS 本身改不了内存上限，真正靠 increased-memory-limit 权限；此处仅预留钩子。",
-            body: """
-            // LCV22 内置 JIT 脚本：提高内存上限（占位模板，未生效）
-            // 说明：iOS 内存上限由 entitlement（increased-memory-limit）
-            // 与系统 memorystatus 决定，JS 脚本无法直接提高。
-            // 本脚本只预留钩子位置，接通 StikDebug 后若其提供对应接口再填。
-            (function () {
-              var log = (typeof console !== "undefined" && console.log)
-                ? console.log
-                : function () {};
-              function raiseMemoryLimitPlaceholder() {
-                log("[LCV22 JIT] memory-limit raise is a placeholder, no effect");
-                return false;
-              }
-              return raiseMemoryLimitPlaceholder();
-            })();
-            """,
+            id: "builtin.ultimate-universal",
+            name: "Ultimate universal.js（三合一）",
+            summary: "三合一 V19 内置 universal（10983 字节，TXM brk 守卫增强版），全局覆盖所有客人。",
+            body: decoded(LCV23JITData_ultimateUniversal.base64),
             isBuiltIn: true
         ),
         LCV22JITScript(
-            id: "builtin.verbose-log",
-            name: "详细日志（占位）",
-            summary: "占位模板：预留分级日志输出，排查 JIT 附加失败时用。",
-            body: """
-            // LCV22 内置 JIT 脚本：详细日志（占位模板，未接通 StikDebug 执行链路）
-            (function () {
-              var log = (typeof console !== "undefined" && console.log)
-                ? console.log
-                : function () {};
-              var levels = ["debug", "info", "warning", "error"];
-              for (var i = 0; i < levels.length; i++) {
-                log("[LCV22 JIT][verbose][" + levels[i] + "] placeholder");
-              }
-              // TODO: 接通后把 StikDebug 的附加过程日志转发到运行日志。
-              return true;
-            })();
-            """,
+            id: "builtin.gnoix-universal",
+            name: "Gnoix universal.js（优化版）",
+            summary: "Gnoix 内置优化 universal（10558 字节），全局覆盖所有客人。",
+            body: decoded(LCV23JITData_gnoixUniversal.base64),
             isBuiltIn: true
         ),
         LCV22JITScript(
-            id: "builtin.minimal",
-            name: "最小脚本（占位）",
-            summary: "占位模板：什么都不做，验证脚本链路本身是否通。",
-            body: """
-            // LCV22 内置 JIT 脚本：最小脚本（占位模板）
-            // 用途：链路接通后先跑它，确认脚本能被加载执行，再换正式脚本。
-            (function () {
-              return true;
-            })();
-            """,
+            id: "builtin.ultimate-geode",
+            name: "Ultimate Geode.js（三合一）",
+            summary: "三合一内置 Geode 脚本（5859 字节），Geode 类客人用。",
+            body: decoded(LCV23JITData_ultimateGeode.base64),
             isBuiltIn: true
         ),
         LCV22JITScript(
-            id: "builtin.delayed-attach",
-            name: "延迟附加（占位）",
-            summary: "占位模板：预留延迟执行钩子；脚本环境未必有 setTimeout，已做存在性判断。",
-            body: """
-            // LCV22 内置 JIT 脚本：延迟附加（占位模板，未接通 StikDebug 执行链路）
-            // 注意：StikDebug 脚本环境未必提供 setTimeout，下面已做判断，
-            // 没有定时器时退化为立即执行占位逻辑。
-            (function () {
-              var log = (typeof console !== "undefined" && console.log)
-                ? console.log
-                : function () {};
-              function attachPlaceholder() {
-                log("[LCV22 JIT] delayed attach placeholder fired");
-                // TODO: 在此调用 StikDebug 的附加 / JIT 启用接口（占位）。
-              }
-              if (typeof setTimeout === "function") {
-                setTimeout(attachPlaceholder, 1000);
-              } else {
-                attachPlaceholder();
-              }
-              return true;
-            })();
-            """,
+            id: "builtin.ultimate-macios",
+            name: "Ultimate maciOS.js（三合一）",
+            summary: "三合一内置 maciOS 脚本（3990 字节）。",
+            body: decoded(LCV23JITData_ultimateMacIOS.base64),
             isBuiltIn: true
         ),
         LCV22JITScript(
-            id: "builtin.diagnostics",
-            name: "环境诊断（占位）",
-            summary: "占位模板：枚举脚本环境里常见全局对象是否存在，接通后用来摸清可用 API。",
-            body: """
-            // LCV22 内置 JIT 脚本：环境诊断（占位模板，未接通 StikDebug 执行链路）
-            // 用途：链路接通后跑一遍，看脚本环境到底暴露了哪些全局对象，
-            // 再据此改写其他脚本，避免凭空假设 API。
-            (function () {
-              var log = (typeof console !== "undefined" && console.log)
-                ? console.log
-                : function () {};
-              var names = ["console", "setTimeout", "setInterval",
-                           "require", "module", "process", "globalThis"];
-              var report = {};
-              for (var i = 0; i < names.length; i++) {
-                try {
-                  report[names[i]] = typeof eval(names[i]);
-                } catch (e) {
-                  report[names[i]] = "undefined";
-                }
-              }
-              log("[LCV22 JIT] diagnostics: " + JSON.stringify(report));
-              return report;
-            })();
-            """,
+            id: "builtin.stock-universal",
+            name: "原版 universal.js（LC 3.8.16）",
+            summary: "原版 LiveContainer 内置 universal（9828 字节），全局覆盖所有客人。",
+            body: decoded(LCV23JITData_stockUniversal.base64),
+            isBuiltIn: true
+        ),
+        LCV22JITScript(
+            id: "builtin.none",
+            name: "无脚本（只 attach）",
+            summary: "不带 script-data，只让 StikDebug attach 客人进程。",
+            body: "",
             isBuiltIn: true
         )
     ]
@@ -1204,14 +1135,10 @@ extension LCV22JITScript {
             name: "新自定义脚本",
             summary: "",
             body: """
-            // 自定义 JIT 脚本（占位：尚未接通 StikDebug 执行链路）
-            (function () {
-              var log = (typeof console !== "undefined" && console.log)
-                ? console.log
-                : function () {};
-              log("[LCV22 JIT] custom script loaded");
-              return true;
-            })();
+            // 自定义 JIT 脚本：选中后以 script-data 交给 StikDebug，
+            // 在客人进程的调试会话里执行（send_command / log 等 API
+            // 与 universal.js 相同）。可复制内置脚本再改。
+            log("custom JIT script loaded");
             """,
             isBuiltIn: false
         )
@@ -1351,6 +1278,24 @@ func LCV22SelectedJITScript() -> LCV22JITScript {
     LCV22JITScriptStore.shared.selectedScript
 }
 
+/// V23：全局脚本覆盖。nil = 跟随应用设置（用客人自己的脚本）；
+/// "" = 无脚本只 attach；非空 = 选中脚本正文的 base64，
+/// 由调用方拼进 stikjit://enable-jit 的 script-data 交给
+/// StikDebug attach 到客人进程执行（非进程内真 JIT）。
+func LCV23JITScriptOverrideBase64() -> String? {
+    let script = LCV22JITScriptStore.shared.selectedScript
+    switch script.id {
+    case "builtin.follow-app":
+        return nil
+    case "builtin.none":
+        return ""
+    default:
+        let body = script.body
+        guard !body.isEmpty else { return nil }
+        return Data(body.utf8).base64EncodedString()
+    }
+}
+
 // MARK: - 3) JIT 脚本：SwiftUI 选择页与编辑器
 
 /// 内置 JIT 脚本页：点选当前脚本，查看 / 编辑 / 新建 / 删除自定义脚本。
@@ -1361,9 +1306,9 @@ struct LCV22JITScriptsView: View {
     var body: some View {
         List {
             Section {
-                Text("内置脚本均为占位模板，尚未接通 StikDebug 执行链路；当前只保存与选择，选中脚本供后续接入时读取。")
+                Text("选中脚本会在客人启动时以 script-data 交给 StikDebug，attach 到客人进程执行（不是进程内真 JIT）。选「跟随应用设置」则不覆盖，用每个应用自己的脚本。")
                     .font(.footnote)
-                    .foregroundColor(.orange)
+                    .foregroundColor(.secondary)
                 HStack {
                     Text("当前选中")
                     Spacer()
@@ -1378,7 +1323,7 @@ struct LCV22JITScriptsView: View {
                     scriptRow(script)
                 }
             } header: {
-                Text("内置脚本（占位模板）")
+                Text("内置脚本（Ultimate / Gnoix / 原版）")
             }
 
             Section {
@@ -1472,29 +1417,50 @@ struct LCV22JITScriptEditorView: View {
 
     var body: some View {
         NavigationView {
-            Form {
-                Section {
-                    TextField("名称", text: $name)
-                        .disabled(isReadOnly)
-                    TextField("说明（可选）", text: $summary)
-                        .disabled(isReadOnly)
-                } header: {
-                    Text(isReadOnly ? "内置脚本（只读，占位模板）" : "自定义脚本")
+            // V23 fix: code box must scroll. TextEditor inside a Form
+            // fights the form's own scroll view and long scripts get
+            // clipped (overflow hidden). Full-height VStack instead:
+            // editable scripts use a TextEditor filling the remaining
+            // height (internal scroll), read-only built-ins use a
+            // ScrollView+Text (a disabled TextEditor cannot scroll).
+            VStack(alignment: .leading, spacing: 12) {
+                Text(isReadOnly ? "内置脚本（只读）" : "自定义脚本")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                TextField("名称", text: $name)
+                    .disabled(isReadOnly)
+                    .textFieldStyle(.roundedBorder)
+                TextField("说明（可选）", text: $summary)
+                    .disabled(isReadOnly)
+                    .textFieldStyle(.roundedBorder)
+                Text("脚本正文（JavaScript）")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                Group {
+                    if isReadOnly {
+                        ScrollView([.vertical, .horizontal], showsIndicators: true) {
+                            Text(scriptBody.isEmpty ? "（无脚本正文）" : scriptBody)
+                                .font(.system(.footnote, design: .monospaced))
+                                .textSelection(.enabled)
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                                .padding(8)
+                        }
+                    } else {
+                        TextEditor(text: $scriptBody)
+                            .font(.system(.footnote, design: .monospaced))
+                            .autocorrectionDisabled(true)
+                            .textInputAutocapitalization(.never)
+                    }
                 }
-
-                Section {
-                    TextEditor(text: $scriptBody)
-                        .font(.system(.footnote, design: .monospaced))
-                        .frame(minHeight: 260)
-                        .disabled(isReadOnly)
-                        .autocorrectionDisabled(true)
-                } header: {
-                    Text("脚本正文（JavaScript）")
-                } footer: {
-                    Text("尚未接通 StikDebug 执行链路，保存后只作为当前选中脚本的候选正文。")
-                }
-
-                Section {
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .overlay(
+                    RoundedRectangle(cornerRadius: 8)
+                        .stroke(Color(uiColor: UIColor.separator), lineWidth: 0.5)
+                )
+                Text("保存并选中后，客人启动时正文以 script-data 交给 StikDebug 在客人进程执行。")
+                    .font(.footnote)
+                    .foregroundColor(.secondary)
+                HStack(spacing: 16) {
                     if isReadOnly {
                         Button("复制为自定义并选中") {
                             store.duplicateAsCustom(initial)
@@ -1510,18 +1476,19 @@ struct LCV22JITScriptEditorView: View {
                             dismiss()
                         }
                         .disabled(!canSave)
-
                         if existsInCustom {
                             Button("删除此脚本", role: .destructive) {
                                 showDeleteConfirm = true
                             }
                         }
                     }
+                    Spacer()
                     Button("取消", role: .cancel) {
                         dismiss()
                     }
                 }
             }
+            .padding()
             .navigationTitle(initial.name)
             .navigationBarTitleDisplayMode(.inline)
             .confirmationDialog("删除此自定义脚本？", isPresented: $showDeleteConfirm, titleVisibility: .visible) {

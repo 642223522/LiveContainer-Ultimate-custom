@@ -80,7 +80,7 @@ struct LCStoreRootView: View {
         .navigationViewStyle(.stack)
     }
 
-    // MARK: 空状态：推荐 + 手动添加，不预订阅任何源
+    // MARK: 空状态：手动添加
 
     private var emptyState: some View {
         List {
@@ -89,7 +89,7 @@ struct LCStoreRootView: View {
                     Text(LCStoreL10n("lc.store.empty.title", "还没有添加任何源"))
                         .font(.headline)
                     Text(LCStoreL10n("lc.store.empty.body",
-                                     "添加 AltStore 源或 GitHub 仓库后，这里会显示可安装的应用。推荐源不会自动订阅，点「添加」才会加入。"))
+                                     "在「解析源地址」里粘贴 AltStore / Feather / ESign / TrollStore / Sileo·Zebra 越狱源（含 Packages.gz 等压缩）地址，或在 GitHub 栏添加仓库，这里会显示可安装的应用。"))
                         .font(.subheadline)
                         .foregroundColor(.secondary)
                     Button(LCStoreL10n("lc.store.empty.add", "手动添加源")) {
@@ -97,15 +97,6 @@ struct LCStoreRootView: View {
                     }
                 }
                 .padding(.vertical, 4)
-            }
-            recommendedSection
-        }
-    }
-
-    private var recommendedSection: some View {
-        Section(header: Text(LCStoreL10n("lc.store.recommended", "热门推荐"))) {
-            ForEach(LCStoreRecommended.all) { item in
-                LCStoreRecommendedRow(item: item, viewModel: viewModel)
             }
         }
     }
@@ -135,7 +126,6 @@ struct LCStoreRootView: View {
                     }
                 }
             }
-            // 有源时推荐收进管理页，商店列表保持干净；这里不再重复展示
         }
         .refreshable {
             await viewModel.refreshAllEnabled()
@@ -168,46 +158,6 @@ struct LCStoreRootView: View {
                 || ($0.bundleIdentifier ?? "").lowercased().contains(query)
                 || ($0.developerName ?? "").lowercased().contains(query)
                 || ($0.subtitle ?? "").lowercased().contains(query)
-        }
-    }
-}
-
-// MARK: - 推荐行
-
-struct LCStoreRecommendedRow: View {
-    let item: LCStoreRecommendedSource
-    @ObservedObject var viewModel: LCStoreViewModel
-    @State private var adding = false
-
-    var body: some View {
-        HStack {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(item.name)
-                Text(item.detail)
-                    .font(.caption)
-                    .foregroundColor(.secondary)
-                Text(item.locator)
-                    .font(.caption2)
-                    .foregroundColor(.secondary)
-                    .lineLimit(1)
-            }
-            Spacer()
-            if viewModel.isAdded(item) {
-                Text(LCStoreL10n("lc.store.recommended.added", "已添加"))
-                    .font(.subheadline)
-                    .foregroundColor(.secondary)
-            } else if adding {
-                ProgressView()
-            } else {
-                Button(LCStoreL10n("lc.store.recommended.add", "添加")) {
-                    adding = true
-                    Task {
-                        await viewModel.addRecommended(item)
-                        adding = false
-                    }
-                }
-                .buttonStyle(.bordered)
-            }
         }
     }
 }
@@ -567,13 +517,6 @@ struct LCStoreManageView: View {
                 addSection
                 if !viewModel.records.isEmpty {
                     sourcesSection
-                }
-                Section(header: Text(LCStoreL10n("lc.store.recommended", "热门推荐")),
-                        footer: Text(LCStoreL10n("lc.store.recommended.footer",
-                                                  "推荐源不会自动订阅，点「添加」才会加入。"))) {
-                    ForEach(LCStoreRecommended.all) { item in
-                        LCStoreRecommendedRow(item: item, viewModel: viewModel)
-                    }
                 }
             }
             .navigationTitle(LCStoreL10n("lc.store.manage", "管理源"))
