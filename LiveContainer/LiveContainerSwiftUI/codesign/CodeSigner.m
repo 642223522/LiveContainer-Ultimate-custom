@@ -32,10 +32,10 @@ static void installAppleDevelopmentIntermediate(void) {
     dispatch_once(&onceToken, ^{
         id intermediate;
         
-        CFDataRef data = (__bridge CFDataRef)(CFBridgingRelease(CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull)));
+        CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull);
 
         intermediate = CFBridgingRelease(SecCertificateCreateWithData(NULL, data));
-
+        CFRetain(data);
         if (intermediate) {
             NSDictionary *query = @{
                 (__bridge id)kSecClass: (__bridge id)kSecClassCertificate,
@@ -158,6 +158,32 @@ static NSError *signFile(NSURL *url, NSDictionary *parameters) {
     return error;
 }
 
+static void fixMachO(NSURL *file) {
+    LCParseMachO(file.fileSystemRepresentation, NO, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t sliceSize) {
+        
+        struct load_command *command;
+        if(header->magic == MH_MAGIC) {
+            command = (struct load_command *)((uint8_t*)header + sizeof(struct mach_header));
+        } else {
+            command = (struct load_command *)((uint8_t*)header + sizeof(struct mach_header_64));
+        }
+        
+        for(int i = 0; i < header->ncmds; i++) {
+            if (command->cmd == LC_CODE_SIGNATURE) {
+                // fix #1794, malformed mach-o file, LC_CODE_SIGNATURE does not point to end of file
+                // https://github.com/apple-oss-distributions/Security/blob/db15acbe6a7f257a859ad9a3bb86097bfe0679d9/OSX/include/security_codesigning/codesign_alloc.cpp#L244
+                struct linkedit_data_command* csCmd = (struct linkedit_data_command* )command;
+                if(csCmd->dataoff + csCmd->datasize < sliceSize - 7 || csCmd->dataoff + csCmd->datasize > sliceSize) {
+                    csCmd->datasize = (uint32_t)sliceSize - csCmd->dataoff;
+                }
+                
+            }
+            
+            command = (struct load_command *)((void *)command + command->cmdsize);
+        }
+    });
+}
+
 static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password, NSProgress *progress,
                       void (^completion)(BOOL, NSError *)) {
     NSError *error;
@@ -175,6 +201,7 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
     NSMutableArray<NSString *> *failures = [NSMutableArray array];
     for (NSURL *url in files) {
         @autoreleasepool {
+            fixMachO(url);
             NSError *fileError = signFile(url, parameters);
             if (fileError) {
                 [failures addObject:[NSString stringWithFormat:@"%@: %@", url.path, fileError.localizedDescription]];
@@ -262,9 +289,10 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
 }
 
 - (BOOL)checkValidityWithError:(NSError **)error {
-    CFDataRef data = (__bridge CFDataRef)(CFBridgingRelease(CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull)));
+    CFDataRef data = CFDataCreateWithBytesNoCopy(NULL, Apple_Worldwide_Developer_Relations_Certification_Authority_G3, sizeof(Apple_Worldwide_Developer_Relations_Certification_Authority_G3), kCFAllocatorNull);
 
     id intermediate = CFBridgingRelease(SecCertificateCreateWithData(NULL, data));
+    CFRelease(data);
     
     NSArray *certificates = intermediate ? @[_certificate, intermediate] : @[_certificate];
     id basicPolicy = CFBridgingRelease(SecPolicyCreateBasicX509());

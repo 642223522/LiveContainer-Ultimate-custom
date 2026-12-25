@@ -4,10 +4,6 @@
 <dict>
 	<key>CADisableMinimumFrameDurationOnPhone</key>
 	<true/>
-	<key>GCSupportsGameMode</key>
-	<true/>
-	<key>LSSupportsGameMode</key>
-	<true/>
 	<key>MusicHapticsSupported</key>
 	<true/>
 	<key>CFBundleURLTypes</key>
@@ -20,17 +16,6 @@
 				<string>liveprocess</string>
 			</array>
 		</dict>
-	</array>
-	<key>LSApplicationQueriesSchemes</key>
-	<array>
-		<string>livecontainer</string>
-		<string>livecontainer2</string>
-		<string>livecontainer3</string>
-		<string>stikdebug</string>
-		<string>stikjit</string>
-		<string>localdevvpn</string>
-		<string>sing-box</string>
-		<string>sidestore</string>
 	</array>
 	<key>GCSupportedGameControllers</key>
 	<array>

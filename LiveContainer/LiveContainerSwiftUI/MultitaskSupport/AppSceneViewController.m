@@ -18,11 +18,8 @@
 @property int resizeDebounceToken;
 @property CFTimeInterval lastResizeRequestTime;
 @property CGPoint normalizedOrigin;
+@property bool isNativeWindow;
 @property NSUUID* identifier;
-@property(nonatomic) BOOL isRehosting;
-@property(nonatomic) CGSize lastNativeGeometrySize;
-@property(nonatomic) BOOL nativeGeometryRefreshScheduled;
-@property(nonatomic, weak) UIWindowScene *registeredWindowScene;
 @end
 
 @interface AppSceneViewController()
@@ -30,9 +27,24 @@
 @property(nonatomic) NSString *sceneID;
 @property(nonatomic) NSExtension* extension;
 @property(nonatomic) bool isAppTerminationCleanUpCalled;
+@property(nonatomic) BOOL isLiveMigrating;
+@property(nonatomic) BOOL shouldIgnoreSceneUpdatesBeforeMigration;
 @end
 
 @implementation AppSceneViewController
+
+- (void)beginLiveMigration {
+    if (_isLiveMigrating) return;
+    _isLiveMigrating = YES;
+    _shouldIgnoreSceneUpdatesBeforeMigration = _shouldIgnoreSceneUpdates;
+    _shouldIgnoreSceneUpdates = YES;
+}
+
+- (void)endLiveMigration {
+    if (!_isLiveMigrating) return;
+    _isLiveMigrating = NO;
+    _shouldIgnoreSceneUpdates = _shouldIgnoreSceneUpdatesBeforeMigration;
+}
 
 
 - (instancetype)initWithBundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID delegate:(id<AppSceneViewControllerDelegate>)delegate {
@@ -75,19 +87,7 @@
     }
     
     NSURL *docURL = [NSFileManager.defaultManager URLsForDirectory:NSDocumentDirectory inDomains:NSUserDomainMask].lastObject;
-    if ([bundleId isEqualToString:@"builtinStikDebug"]) {
-        NSFileManager *fm = NSFileManager.defaultManager;
-        NSURL *stikDebugHomeURL = [docURL URLByAppendingPathComponent:@"StikDebugApp" isDirectory:YES];
-        NSURL *stikJITURL = [docURL URLByAppendingPathComponent:@"StikJIT" isDirectory:YES];
-        NSURL *ddiURL = [docURL URLByAppendingPathComponent:@"SideStore/Documents/DMG" isDirectory:YES];
-        [fm createDirectoryAtURL:stikDebugHomeURL withIntermediateDirectories:YES attributes:nil error:nil];
-        [fm createDirectoryAtURL:stikJITURL withIntermediateDirectories:YES attributes:nil error:nil];
-        [fm createDirectoryAtURL:ddiURL withIntermediateDirectories:YES attributes:nil error:nil];
-        for (NSURL *u in @[stikDebugHomeURL, stikJITURL, ddiURL]) {
-            NSData *bm = [u bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
-            if (bm) [bookmarks addObject:bm];
-        }
-    } else if ([NSUserDefaults.standardUserDefaults boolForKey:@"LCSharePrivateDataWithLiveProcess"]) {
+    if ([NSUserDefaults.standardUserDefaults boolForKey:@"LCSharePrivateDataWithLiveProcess"]) {
         NSData* bookmarkData = [docURL bookmarkDataWithOptions:(1<<11) includingResourceValuesForKeys:0 relativeToURL:0 error:0];
         [bookmarks addObject:bookmarkData];
     } else {
@@ -206,16 +206,7 @@
         
         // Now it's time to get the initial settings from decorated VC
         [self.delegate appSceneVCWillActivateScene:self];
-        // Custom v18: unparent first if a previous host still owns it.
-        UIViewController *sceneVC = self.hostingController.sceneViewController;
-        if (sceneVC.parentViewController && sceneVC.parentViewController != self) {
-            [sceneVC willMoveToParentViewController:nil];
-            [sceneVC.view removeFromSuperview];
-            [sceneVC removeFromParentViewController];
-        }
-        if (!sceneVC.parentViewController) {
-            [self addChildViewController:sceneVC];
-        }
+        [self addChildViewController:self.hostingController.sceneViewController];
         
         // For new API, let FBSSceneObserver send host scene events instead of NSExtensionContext
         NSNotificationCenter *center = NSNotificationCenter.defaultCenter;
@@ -259,120 +250,10 @@
     self.contentView.layer.anchorPoint = CGPointMake(0, 0);
     self.contentView.layer.position = CGPointMake(0, 0);
     
-    [self registerSettingsDiffOnWindowScene:self.view.window.windowScene];
-}
-
-- (void)registerSettingsDiffOnWindowScene:(UIWindowScene *)windowScene {
-    if (!windowScene || !self.sceneID) return;
-    if (self.registeredWindowScene == windowScene) return;
-    [self unregisterSettingsDiff];
-    [windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
-    self.registeredWindowScene = windowScene;
-}
-
-- (void)unregisterSettingsDiff {
-    if (self.registeredWindowScene && self.sceneID) {
-        [self.registeredWindowScene _unregisterSettingsDiffActionArrayForKey:self.sceneID];
-    }
-    self.registeredWindowScene = nil;
-}
-
-// Custom v15: Gnoix-style live rehost. The guest process and its
-// FBScene stay alive; only the host window changes. v13 failed on
-// device because viewDidMoveToWindow nilled the delegate (settings
-// forwarding died) and settings-diff registration stayed on the old
-// host scene. Here rehosting keeps the delegate, re-registers diffs
-// on the new scene (viewDidMoveToWindow), and pushes foreground /
-// status-bar settings for the target mode.
-- (void)prepareForRehostToNative:(BOOL)native {
-    self.isRehosting = YES;
-    self.isNativeWindow = native;
-    self.scaleRatio = 1.0;
-    self.shouldSkipDebounceOnce = YES;
-    if (self.contentView) {
-        self.contentView.transform = CGAffineTransformIdentity;
-        if (self.contentView.layer) {
-            self.contentView.layer.sublayerTransform = CATransform3DIdentity;
-        }
-        self.contentView.autoresizingMask = native
-            ? (UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight)
-            : UIViewAutoresizingNone;
-    }
-    if (self.presenter) {
-        if ([self.presenter respondsToSelector:@selector(activate)]) {
-            [self.presenter activate];
-        }
-        [self.presenter.scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-            settings.foreground = YES;
-            settings.deactivationReasons = 0;
-            settings.statusBarDisabled = !native;
-        }];
-    }
-}
-
-- (void)finishRehost {
-    self.isRehosting = NO;
-    [self registerSettingsDiffOnWindowScene:self.view.window.windowScene];
-    if (self.presenter) {
-        BOOL native = self.isNativeWindow;
-        [self.presenter.scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-            settings.foreground = YES;
-            settings.deactivationReasons = 0;
-            settings.statusBarDisabled = !native;
-        }];
-    }
-    self.shouldSkipDebounceOnce = YES;
-    [self.view setNeedsLayout];
-    // Custom v16: adoption happens before the view is in its new
-    // window, so geometry pushed here is stale (virtual-window size,
-    // zero insets) — guest arrived incomplete with the top strip
-    // missing until a background cycle forced a settings diff.
-    // Gnoix pushes updateSceneFrame(withDebounce:false) right after
-    // attaching to the native scene and again on didBecomeActive.
-    // Refresh once layout settles, and again on viewDidMoveToWindow.
-    dispatch_async(dispatch_get_main_queue(), ^{
-        [self.view layoutIfNeeded];
-        [self refreshGeometryAfterRehost];
-    });
-}
-
-// Custom v16: force correct scene frame + insets for the host we
-// now live in, immediately — no background/foreground cycle needed.
-- (void)refreshGeometryAfterRehost {
-    UIWindow *window = self.view.window;
-    if (!window || CGRectIsEmpty(self.view.bounds) || !self.presenter) return;
-    if (self.isNativeWindow) {
-        CGSize size = self.view.bounds.size;
-        self.lastNativeGeometrySize = size;
-        if (self.contentView) {
-            self.contentView.frame = self.view.bounds;
-            self.contentView.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
-        }
-        UIEdgeInsets insets = window.safeAreaInsets;
-        UIInterfaceOrientation orientation = window.windowScene.interfaceOrientation;
-        [self.presenter.scene updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-            settings.foreground = YES;
-            settings.deactivationReasons = 0;
-            settings.statusBarDisabled = NO;
-            settings.interfaceOrientation = orientation;
-            settings.deviceOrientation = UIDevice.currentDevice.orientation;
-            settings.peripheryInsets = insets;
-            settings.safeAreaInsetsPortrait = insets;
-            if (UIInterfaceOrientationIsLandscape(orientation)) {
-                settings.frame = CGRectMake(0, 0, size.height, size.width);
-            } else {
-                settings.frame = CGRectMake(0, 0, size.width, size.height);
-            }
-        }];
-    } else if ([self.delegate respondsToSelector:@selector(appSceneVCWillActivateScene:)]) {
-        // Back in a virtual window: decorated shell recomputes the
-        // windowed frame/insets from its current bounds.
-        [self.delegate appSceneVCWillActivateScene:self];
-    }
+    [self.view.window.windowScene _registerSettingsDiffActionArray:@[self] forKey:self.sceneID];
 }
 
 - (void)terminate {
-    self.terminationRequested = YES;
     if(self.isAppRunning) {
         [self.extension _kill:SIGTERM];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -397,16 +278,6 @@
     /// For native window we let iPadOS handle it however it wants, which is usually live resize (autoresizingMask set in appSceneVCWillActivateScene)
     if(_contentView.autoresizingMask != (UIViewAutoresizingFlexibleWidth|UIViewAutoresizingFlexibleHeight)) {
         [self updateFrameWithSettingsBlock:nil];
-    } else if (self.isNativeWindow && self.view.window &&
-               !CGSizeEqualToSize(self.view.bounds.size, self.lastNativeGeometrySize) &&
-               !self.nativeGeometryRefreshScheduled) {
-        // Custom v16: native scene resized/settled after adoption —
-        // push the real frame+insets once layout lands.
-        self.nativeGeometryRefreshScheduled = YES;
-        dispatch_async(dispatch_get_main_queue(), ^{
-            self.nativeGeometryRefreshScheduled = NO;
-            [self refreshGeometryAfterRehost];
-        });
     }
 }
 - (void)updateFrameWithSettingsBlock:(void (^)(UIMutableApplicationSceneSettings *settings))block {
@@ -486,22 +357,6 @@
     if(_isAppTerminationCleanUpCalled) {
         return;
     }
-    // Custom v10 false-exit guard: the extension interruption block can
-    // fire while the guest process is still alive (e.g. host background /
-    // foreground churn). Tearing the scene down then made auto-restart
-    // relaunch a guest that never died. If nobody asked to terminate and
-    // the process is alive, recheck shortly and only clean up once it is
-    // truly gone.
-    if(!self.terminationRequested && self.isAppRunning) {
-        dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(1.0 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
-            if(!self.terminationRequested && self.isAppRunning) {
-                NSLog(@"[LC] ignoring spurious guest exit; pid %d still alive", self.pid);
-                return;
-            }
-            [self appTerminationCleanUp];
-        });
-        return;
-    }
     _isAppTerminationCleanUpCalled = true;
     dispatch_async(dispatch_get_main_queue(), ^{
         if(self.sceneID) {
@@ -548,19 +403,14 @@
 
 - (void)viewDidMoveToWindow:(UIWindow *)newWindow shouldAppearOrDisappear:(BOOL)appear {
     [super viewDidMoveToWindow:newWindow shouldAppearOrDisappear:appear];
-    if (newWindow) {
-        // Custom v15: (re)register settings diffs on the scene we now
-        // live in — essential after a live virtual⇄native rehost.
-        [self registerSettingsDiffOnWindowScene:newWindow.windowScene];
-        // Custom v16: Gnoix refreshes scene frame in
-        // viewDidMoveToWindow; do the same so native arrival is
-        // complete on first frame (no missing top strip).
-        dispatch_async(dispatch_get_main_queue(), ^{
-            [self.view layoutIfNeeded];
-            [self refreshGeometryAfterRehost];
-        });
-    } else if (!self.isRehosting) {
-        [self unregisterSettingsDiff];
+    // V21: a live migration necessarily leaves the old window first.
+    // Tearing down the settings-diff registration / delegate here would
+    // leave the guest scene deaf in its new host, so skip it mid-migration.
+    if (_isLiveMigrating) return;
+    if(!newWindow) {
+        if(self.sceneID) {
+            [self.view.window.windowScene _unregisterSettingsDiffActionArrayForKey:self.sceneID];
+        }
         self.delegate = nil;
     }
 }

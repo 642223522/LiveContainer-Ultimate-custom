@@ -11,6 +11,9 @@ enum MultitaskMode : Int {
 }
 
 @objc class MultitaskManager : NSObject {
+    @objc class func registerV21Defaults() {
+        UserDefaults.standard.register(defaults: ["LCLaunchInMultitaskMode": true])
+    }
     static private var usingMultitaskContainers : [String] = []
     
     @objc class func registerMultitaskContainer(container: String) {

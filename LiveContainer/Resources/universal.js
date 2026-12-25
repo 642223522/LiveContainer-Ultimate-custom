@@ -55,31 +55,14 @@ let attachResponse = send_command(`vAttach;${pid.toString(16)}`);
 
 log(`pid = ${pid}`);
 log(`attach_response = ${attachResponse}`);
-if (!attachResponse || attachResponse.length === 0 || /^E[0-9a-fA-F]{2}(?:[;,].*)?$/.test(attachResponse)) {
-    throw new Error(`vAttach failed: ${attachResponse || 'empty response'}`);
-}
     
 let totalBreakpoints = 0;
-let pendingStop = null;
 while (!detached) {
     totalBreakpoints++;
     log(`Handling signal ${totalBreakpoints}`);
     
-    let brkResponse = pendingStop !== null ? pendingStop : send_command(`c`);
-    pendingStop = null;
+    let brkResponse = send_command(`c`);
     log_verbose(`brkResponse = ${brkResponse}`);
-
-    if (!brkResponse || brkResponse.length === 0) {
-        throw new Error(`Debug connection closed while waiting for signal ${totalBreakpoints}`);
-    }
-    if (/^[WX][0-9a-fA-F]{2}/.test(brkResponse)) {
-        log(`Target process exited: ${brkResponse}`);
-        detached = true;
-        break;
-    }
-    if (/^E[0-9a-fA-F]{2}(?:[;,].*)?$/.test(brkResponse)) {
-        throw new Error(`Debugserver error while continuing: ${brkResponse}`);
-    }
     
     // extract tid, pc, x16
     let tmpMatch = /T[0-9a-f]+thread:(?<tid>[0-9a-f]+);/.exec(brkResponse);
@@ -110,10 +93,7 @@ while (!detached) {
                 continue;
             }
             log(`Continuing with signal 0x${signum}`);
-            const vContResp = send_command(`vCont;S${signum}:${tid}`);
-            if (vContResp && vContResp !== 'OK') {
-                pendingStop = vContResp;
-            }
+            send_command(`vCont;S${signum}:${tid}`);
         }
         continue;
     }
@@ -210,8 +190,8 @@ function JIT26PrepareRegion(brkResponse) {
         let requestRXResponse = send_command(`_M${x1.toString(16)},rx`);
         log_verbose(`requestRXResponse = ${requestRXResponse}`);
         
-        if (!requestRXResponse || requestRXResponse.length === 0 || /^E[0-9a-fA-F]{2}(?:[;,].*)?$/.test(requestRXResponse)) {
-            log(`Failed to allocate RX memory: ${requestRXResponse || 'empty'}`);
+        if (!requestRXResponse || requestRXResponse.length === 0) {
+            log(`Failed to allocate RX memory`);
             return;
         }
         
@@ -219,7 +199,7 @@ function JIT26PrepareRegion(brkResponse) {
         log(`Allocated JIT page at address: 0x${jitPageAddress.toString(16)}`);
     }
 
-    let prepareJITPageResponse = prepare_memory_region(Number(jitPageAddress), Number(x1));
+    let prepareJITPageResponse = prepare_memory_region(jitPageAddress, x1);
     log(`prepareJITPageResponse = ${prepareJITPageResponse}`);
 
     let putX0Response = send_command(`P0=${numberToLittleEndianHexString(jitPageAddress)};thread:${tid};`);
@@ -252,14 +232,7 @@ function numberToLittleEndianHexString(num) {
 }
 
 function littleEndianHexToU32(hexStr) {
-    if (!hexStr || hexStr.length < 8 || /^E[0-9a-fA-F]{2}/.test(hexStr)) {
-        return 0;
-    }
-    const pairs = hexStr.match(/../g);
-    if (!pairs || pairs.length < 4) {
-        return 0;
-    }
-    return parseInt(pairs.slice(0, 4).reverse().join(''), 16);
+    return parseInt(hexStr.match(/../g).reverse().join(''), 16);
 }
 
 function extractBrkImmediate(u32) {

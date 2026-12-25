@@ -29,10 +29,7 @@ static PiPManager* sharedInstance = nil;
 }
 
 - (DecoratedAppSceneViewController *)displayingDecoratedVC {
-    // Custom v13: in native-window mode the delegate is not a decorated
-    // VC; messaging it as one would crash. Return nil there.
-    id delegate = self.displayingVC.delegate;
-    return [delegate isKindOfClass:[DecoratedAppSceneViewController class]] ? delegate : nil;
+    return (id)self.displayingVC.delegate;
 }
 
 - (BOOL)isPiP {
@@ -48,23 +45,9 @@ static PiPManager* sharedInstance = nil;
 }
 
 - (instancetype)init {
-    self = [super init];
-    if(self) {
-        NSError* error = nil;
-        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&error];
-        [[AVAudioSession sharedInstance] setActive:YES withOptions:1 error:&error];
-        // Custom v10/v11: no auto-PiP of our own (duplicated LC built-in,
-        // device-verified). PiP is manual via the title-bar button.
-        // Custom v12 root-cause fix: built-in 自动结束画中画模式
-        // (LCAutoEndPiP) only nils the controller in DidStop — nothing
-        // ever stopped PiP when returning to LC, so PiP stayed floating
-        // (device finding 2026-12-15). Stop it on foreground return,
-        // governed by that same built-in setting; no duplicate toggle.
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(hostDidBecomeActive)
-                                                     name:UIApplicationDidBecomeActiveNotification
-                                                   object:nil];
-    }
+    NSError* error = nil;
+    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&error];
+    [[AVAudioSession sharedInstance] setActive:YES withOptions:1 error:&error];
     return self;
 }
 
@@ -89,7 +72,10 @@ static PiPManager* sharedInstance = nil;
         }
         AVPictureInPictureControllerContentSource* contentSource =  [[AVPictureInPictureControllerContentSource alloc] initWithActiveVideoCallSourceView:vc.view contentViewController:self.pipVideoCallViewController];
         self.pipController = [[AVPictureInPictureController alloc] initWithContentSource:contentSource];
-        self.pipController.canStartPictureInPictureAutomaticallyFromInline = YES;
+        // V21: PiP is manual-only. The only entry points are the title-bar
+        // PiP button and the title menu (both call startPiPWithVC: from a
+        // user tap). Never auto-start when the app backgrounds.
+        self.pipController.canStartPictureInPictureAutomaticallyFromInline = NO;
         self.pipController.delegate = self;
         [self.pipController setValue:@1 forKey:@"controlsStyle"];
         dispatch_after(dispatch_time(DISPATCH_TIME_NOW, (int64_t)(0.3 * NSEC_PER_SEC)), dispatch_get_main_queue(), ^{
@@ -101,12 +87,6 @@ static PiPManager* sharedInstance = nil;
 
 - (void)stopPiP {
     [self.pipController stopPictureInPicture];
-}
-
-- (void)hostDidBecomeActive {
-    if ([NSUserDefaults.lcSharedDefaults boolForKey:@"LCAutoEndPiP"] && self.pipController.isPictureInPictureActive) {
-        [self stopPiP];
-    }
 }
 
 // PIP delegate
@@ -131,6 +111,10 @@ static PiPManager* sharedInstance = nil;
 
 
 
+- (void)pictureInPictureControllerDidStartPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
+    
+}
+
 - (void)pictureInPictureControllerWillStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
     self.displayingVC.shouldIgnoreSceneUpdates = NO;
     [self.displayingDecoratedVC unminimizeWindowPiP];
@@ -138,12 +122,6 @@ static PiPManager* sharedInstance = nil;
 
 - (void)pictureInPictureControllerDidStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
     [self.displayingVC.view insertSubview:self.displayingVC.contentView atIndex:0];
-    // Custom v10: restore guest window geometry/visibility so it does not
-    // come back black or hidden after PiP ends.
-    self.displayingVC.contentView.frame = self.displayingVC.view.bounds;
-    self.displayingVC.contentView.alpha = 1;
-    self.displayingVC.contentView.hidden = NO;
-    [self.displayingDecoratedVC unminimizeWindowPiP];
     [self.displayingVC setBackgroundNotificationEnabled:true];
     // resize if needed (eg orientation differs)
     [self.displayingDecoratedVC updateVerticalConstraints];

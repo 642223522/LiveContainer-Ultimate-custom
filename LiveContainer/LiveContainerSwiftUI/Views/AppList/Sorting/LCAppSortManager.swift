@@ -15,10 +15,6 @@ enum AppSortType: String, CaseIterable {
     case reverseAlphabetical = "reverse_alphabetical"
     case lastLaunched = "last_launched"
     case installationDate = "installationDate"
-    // Custom v10: Gnoix-style extra sort orders.
-    case installationDateOldest = "installationDateOldest"
-    case sizeDescending = "sizeDescending"
-    case sizeAscending = "sizeAscending"
     case custom = "custom"
     
     var displayName: String {
@@ -32,13 +28,7 @@ enum AppSortType: String, CaseIterable {
         case .lastLaunched:
             return "lc.appList.sort.lastLaunched".loc
         case .installationDate:
-            return "最新安装".loc
-        case .installationDateOldest:
-            return "最早安装".loc
-        case .sizeDescending:
-            return "体积从大到小".loc
-        case .sizeAscending:
-            return "体积从小到大".loc
+            return "lc.appList.sort.installationDate".loc
         case .custom:
             return "lc.appList.sort.custom".loc
         }
@@ -54,14 +44,12 @@ enum AppSortType: String, CaseIterable {
             return "chevron.up"
         case .lastLaunched:
             return "clock"
-        case .installationDate, .installationDateOldest:
+        case .installationDate:
             if #available(iOS 18.0, *) {
                 return "square.and.arrow.down.badge.clock"
             } else {
                 return "square.and.arrow.down"
             }
-        case .sizeDescending, .sizeAscending:
-            return "externaldrive"
         case .custom:
             return "list.bullet"
         }
@@ -183,28 +171,6 @@ class LCAppSortManager: ObservableObject {
             }
             
             return appsWithinstallationDate + appsWithoutInstallationDate
-        case .installationDateOldest:
-            let appsWithDate = appList.compactMap { app -> (LCAppModel, Date)? in
-                guard let date = app.appInfo.installationDate else { return nil }
-                return (app, date)
-            }
-            .sorted { $0.1 < $1.1 }
-            .map { $0.0 }
-            let appsWithoutDate = appList.filter { $0.appInfo.installationDate == nil }
-            return appsWithDate + appsWithoutDate
-        case .sizeDescending, .sizeAscending:
-            // Sizes come from the shared cache; requesting fills it async
-            // and the list re-sorts when the user reopens the menu. Unknown
-            // sizes sort as 0.
-            let cache = LCAppSizeCache.shared
-            for app in appList {
-                _ = cache.sizeText(for: app)
-            }
-            return appList.sorted { a, b in
-                let sizeA = LCCategoryManager.uniqueId(for: a).flatMap { cache.sizes[$0] } ?? 0
-                let sizeB = LCCategoryManager.uniqueId(for: b).flatMap { cache.sizes[$0] } ?? 0
-                return sortType == .sizeDescending ? sizeA > sizeB : sizeA < sizeB
-            }
         case .custom:
             return sortByCustomOrder(appList, customSortOrder: customSortOrder)
         }

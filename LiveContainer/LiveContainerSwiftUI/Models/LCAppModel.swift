@@ -9,7 +9,7 @@ protocol LCAppModelDelegate {
     func showRunWhenMultitaskAlert() async -> Bool?
 }
 
-class LCAppModel: ObservableObject, Hashable, Identifiable {
+class LCAppModel: ObservableObject, Hashable {
     
     @Published var appInfo : LCAppInfo
     
@@ -124,12 +124,6 @@ class LCAppModel: ObservableObject, Hashable, Identifiable {
         }
     }
     
-    @Published var uiFixWindowSceneBlackScreen : Bool {
-        didSet {
-            appInfo.fixWindowSceneBlackScreen = uiFixWindowSceneBlackScreen
-        }
-    }
-    
     @Published var uiRemark : String {
         didSet {
             appInfo.remark = uiRemark
@@ -208,7 +202,6 @@ class LCAppModel: ObservableObject, Hashable, Identifiable {
         self.jitLaunchScriptJs = appInfo.jitLaunchScriptJs
         self.uiSelected32BitEmulator = appInfo.selected32BitEmulator ?? ""
         self.uiSpoofSDKVersion = appInfo.spoofSDKVersion
-        self.uiFixWindowSceneBlackScreen = appInfo.fixWindowSceneBlackScreen
         self.uiRemark = appInfo.remark ?? ""
         self.uiIs32bit = appInfo.is32bit
         self.uiIs32bitEmulator = appInfo.is32bitEmulator
@@ -354,18 +347,10 @@ class LCAppModel: ObservableObject, Hashable, Identifiable {
         var jitNeeded = appInfo.isJITNeeded || appInfo.is32bit
         if let forceJIT {
             jitNeeded = forceJIT
-            UserDefaults.standard.set(forceJIT, forKey: "LCForceJITForNextLaunch")
-            UserDefaults.standard.set(!forceJIT, forKey: "LCSkipJITForNextLaunch")
-        } else {
-            UserDefaults.standard.removeObject(forKey: "LCForceJITForNextLaunch")
-            UserDefaults.standard.removeObject(forKey: "LCSkipJITForNextLaunch")
         }
 #if targetEnvironment(simulator)
         jitNeeded = false
 #endif
-        if !multitask {
-            LCPerformanceOptimizer.prepareForGuestLaunchIfEnabled()
-        }
         if jitNeeded {
             if multitask, #available(iOS 17.4, *) {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
@@ -576,7 +561,6 @@ class LCAppModel: ObservableObject, Hashable, Identifiable {
         toAppInfo.dataUUID = fromApp.appInfo.dataUUID
         
         toAppInfo.spoofSDKVersion = fromApp.appInfo.spoofSDKVersion
-        toAppInfo.fixWindowSceneBlackScreen = fromApp.appInfo.fixWindowSceneBlackScreen
         toAppInfo.doSymlinkInbox = fromApp.appInfo.doSymlinkInbox
 
         toAppInfo.selectedLanguage = fromApp.appInfo.selectedLanguage

@@ -323,10 +323,10 @@
     if (needPatch) {
         __block bool has64bitSlice = NO;
         __block bool isEncrypted = false;
-        NSString *error = LCParseMachO(execPath.UTF8String, false, ^(const char *path, struct mach_header_64 *header, int fd, void* filePtr) {
+        NSString *error = LCParseMachO(execPath.UTF8String, false, ^(const char *path, struct mach_header_64 *header, int fd, void* filePtr, uint64_t size) {
             if(header->cputype == CPU_TYPE_ARM64) {
                 has64bitSlice |= YES;
-                int patchResult = LCPatchExecSlice(path, header, ![self dontInjectTweakLoader]);
+                int patchResult = LCPatchExecSlice(path, header, size, ![self dontInjectTweakLoader]);
                 if(patchResult & PATCH_EXEC_RESULT_NO_SPACE_FOR_TWEAKLOADER) {
                     info[@"LCTweakLoaderCantInject"] = @YES;
                     info[@"dontInjectTweakLoader"] = @YES;
@@ -334,6 +334,9 @@
                 if(patchResult & (PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH | PATCH_EXEC_RESULT_MISALIGNED_LINKEDIT_STRING_POOL)) {
                     info[@"segCountMismatch"] = @YES;
                 }
+            } else {
+                // fix #1803: to make Security's codesign happy we change all slices' file type to MH_DYLIB
+                header->filetype = MH_DYLIB;
             }
             isEncrypted |= LCIsMachOEncrypted(header);
         });
@@ -428,13 +431,17 @@
         __block BOOL hasARM64 = NO;
         __block BOOL encrypted = NO;
         __block BOOL mismatch = NO;
-        NSString *error = LCParseMachO(temporaryPath.fileSystemRepresentation, false, ^(const char *slicePath, struct mach_header_64 *header, int fd, void *filePtr) {
-            if (header->cputype != CPU_TYPE_ARM64) return;
-            hasARM64 = YES;
-            encrypted |= LCIsMachOEncrypted(header);
-            if (!encrypted) {
-                int patchResult = LCPatchExecSlice(path.fileSystemRepresentation, header, false);
-                mismatch |= (patchResult & (PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH | PATCH_EXEC_RESULT_MISALIGNED_LINKEDIT_STRING_POOL)) != 0;
+        NSString *error = LCParseMachO(temporaryPath.fileSystemRepresentation, false, ^(const char *slicePath, struct mach_header_64 *header, int fd, void *filePtr, uint64_t size) {
+            if (header->cputype == CPU_TYPE_ARM64) {
+                hasARM64 = YES;
+                encrypted |= LCIsMachOEncrypted(header);
+                if (!encrypted) {
+                    int patchResult = LCPatchExecSlice(path.fileSystemRepresentation, header, size, false);
+                    mismatch |= (patchResult & (PATCH_EXEC_RESULT_SEG_COUNT_MISMATCH | PATCH_EXEC_RESULT_MISALIGNED_LINKEDIT_STRING_POOL)) != 0;
+                }
+            } else {
+                // fix #1803: to make Security's codesign happy we change all slices' flie type to MH_DYLIB
+                header->filetype = MH_DYLIB;
             }
         });
         if (!error && (!hasARM64 || encrypted)) {
@@ -811,7 +818,7 @@
     } else {
         NSString *execPath = [NSString stringWithFormat:@"%@/%@", _bundlePath, _infoPlist[@"CFBundleExecutable"]];
         __block uint32_t sdkVersion = 0;
-        LCParseMachO(execPath.UTF8String, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr) {
+        LCParseMachO(execPath.UTF8String, true, ^(const char *path, struct mach_header_64 *header, int fd, void *filePtr, uint64_t size) {
             sdkVersion = dyld_get_sdk_version((const struct mach_header *)header);
         });
         // Hardcode spoofed SDK to iOS 11 if lower, as lower causes `Error in compatibility flow` crashes
@@ -824,18 +831,6 @@
         _info[@"spoofSDKVersion"] = [NSNumber numberWithUnsignedInt:sdkVersion];
     }
     [self save];
-}
-
-- (bool)fixWindowSceneBlackScreen {
-    if (_info[@"fixWindowSceneBlackScreen"] != nil) {
-        return [_info[@"fixWindowSceneBlackScreen"] boolValue];
-    }
-    return NO;
-}
-
-- (void)setFixWindowSceneBlackScreen:(bool)enabled {
-    _info[@"fixWindowSceneBlackScreen"] = @(enabled);
-    if (!_autoSaveDisabled) [self save];
 }
 
 - (NSDate*)lastLaunched {

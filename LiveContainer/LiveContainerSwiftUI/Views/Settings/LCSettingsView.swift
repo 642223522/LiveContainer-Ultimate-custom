@@ -18,34 +18,10 @@ enum JITEnablerType : Int, CaseIterable, Identifiable {
     case SideStore = 4
     case StosDebug = 5
     case StosDebugLC = 6
-    case StikJITHeadless = 7
-    case StikDebugBuiltIn = 8
-
-    static var availableCases: [JITEnablerType] {
-        var cases: [JITEnablerType] = []
-#if LC_ENABLE_BUILTIN_STIKJIT
-        if #available(iOS 17.4, *) {
-            cases.append(.StikDebugBuiltIn)
-            cases.append(.StikJITHeadless)
-        }
-#endif
-        cases.append(contentsOf: [
-            .StikJIT,
-            .StikJITLC,
-            .StosDebug,
-            .StosDebugLC,
-            .SideStore,
-            .JITStreamerEBLegacy,
-            .SideJITServer
-        ])
-        return cases
-    }
-
+    
     var displayName: String {
         switch self {
-        case .StikDebugBuiltIn: "StikDebug (内置 3.3.0 · 自动脚本/协议拦截)".loc
-        case .StikJITHeadless: "StikJIT (内置 · 纯净快速)".loc
-        case .StikJIT: "StikDebug (外置备用)".loc
+        case .StikJIT: "StikDebug"
         case .StikJITLC: "StikDebug (Another LiveContainer/Multitask)"
         case .StosDebug: "StosDebug"
         case .StosDebugLC: "StosDebug (Another LiveContainer/Multitask)"
@@ -63,8 +39,6 @@ struct LCSettingsView: View {
     @State var successInfo = ""
 
     @State private var certificateDataFound = false
-    @State private var showLanguageRestart = false
-    @AppStorage("LCAppLanguage", store: LCUtils.appGroupUserDefault) private var appLanguage = ""
     
     @StateObject private var certificateImportAlert = YesNoHelper()
     @StateObject private var certificateImportFromBuiltInSideStoreAlert = YesNoHelper()
@@ -82,13 +56,11 @@ struct LCSettingsView: View {
     
     @AppStorage("LCSideJITServerAddress", store: LCUtils.appGroupUserDefault) var sideJITServerAddress : String = ""
     @AppStorage("LCDeviceUDID", store: LCUtils.appGroupUserDefault) var deviceUDID: String = ""
-    @AppStorage("LCJITEnablerType", store: LCUtils.appGroupUserDefault) var JITEnabler: JITEnablerType = LCEditionInfo.defaultJITEnabler
+    @AppStorage("LCJITEnablerType", store: LCUtils.appGroupUserDefault) var JITEnabler: JITEnablerType = .SideJITServer
     
     @State var store : Store = .Unknown
     
     @AppStorage("LCLoadTweaksToSelf") var injectToLCItelf = false
-    @AppStorage(LCBuiltInModulesManager.animeThemeEnabledKey) var builtInAnimeThemeEnabled = true
-    @AppStorage(LCBuiltInModulesManager.modHubEnabledKey) var builtInModHubEnabled = true
     @AppStorage("LCIgnoreJITOnLaunch") var ignoreJITOnLaunch = false
     @AppStorage("LCSelected32BitEmulator", store: LCUtils.appGroupUserDefault) var selected32BitEmulator : String = ""
     @AppStorage("LCKeepSelectedWhenQuit") var keepSelectedWhenQuit = false
@@ -97,10 +69,8 @@ struct LCSettingsView: View {
     @AppStorage("BKNoWatchdogs") var disableLiveProcessWatchdog = false
     
     @EnvironmentObject private var sharedModel : SharedModel
-    @ObservedObject private var backgroundKeepAlive = LCBackgroundKeepAliveManager.shared
     
     @State private var isViewAppeared = false
-    @State private var pairingStatus: LCPairingFileStatus? = nil
     
     let storeName = LCUtils.getStoreName()
     
@@ -112,117 +82,6 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
-                // Custom v20: signing entry at top of LC设置.
-                Section {
-                        NavigationLink {
-                            LCLazyNavigationDestination {
-                                LCIntegratedSigningView()
-                            }
-                        } label: {
-                            VStack(alignment: .leading, spacing: 3) {
-                                Label("签名", systemImage: "checkmark.seal.fill")
-                                    .font(.headline)
-                                Text("账号 / Anisette 节点与覆盖 / 立即刷新 / 体检")
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                            .padding(.vertical, 2)
-                        }
-                    NavigationLink {
-                        LCLazyNavigationDestination { LCHostPluginManagerView() }
-                    } label: {
-                        Label("宿主插件", systemImage: "puzzlepiece.extension")
-                    }
-                }
-
-                languageSection
-
-                Section {
-                    NavigationLink {
-                        LCLazyNavigationDestination {
-                            LCPerformanceJITCenterView()
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 3) {
-                            Label("性能与 JIT 中心".loc, systemImage: "gauge.with.dots.needle.67percent")
-                                .font(.headline)
-                            Text(LCEditionInfo.editionName + " · " + "内存权限核对 / 配对与 DDI / 脚本管理".loc)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(.vertical, 2)
-                    }
-
-                    NavigationLink {
-                        LCLazyNavigationDestination {
-                            LCLoopbackProxyGuideView()
-                        }
-                    } label: {
-                        Label("本地回环检测与代理共存 / 流量指南".loc, systemImage: "network.badge.shield.half.filled")
-                    }
-
-                    // Custom: keep-alive entry expands into the 后台与显示 page.
-                    NavigationLink {
-                        LCLazyNavigationDestination {
-                            LCBackgroundDisplaySettingsView()
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label("后台与显示".loc, systemImage: backgroundKeepAlive.isActive ? "bolt.heart.fill" : "bolt.heart")
-                            Text((backgroundKeepAlive.isEnabled
-                                  ? (backgroundKeepAlive.isActive
-                                     ? "保活已开启 · 静音保活运行中（不打断其他 App 音频）"
-                                     : "保活已开启 · 正在激活后台静音会话")
-                                  : "后台保活防冻结 / 定时关闭 / 自动重启 / 画中画").loc)
-                                .font(.caption)
-                                .foregroundColor(backgroundKeepAlive.isActive ? .green : .secondary)
-                        }
-                        .padding(.vertical, 2)
-                    }
-
-                    // Custom v10: 游戏设置 (Duo v22 spec).
-                    NavigationLink {
-                        LCLazyNavigationDestination {
-                            LCGameSettingsView()
-                        }
-                    } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label("游戏设置".loc, systemImage: "gamecontroller")
-                            Text("数据包 / 存档 / Mod / 金手指".loc)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                        .padding(.vertical, 2)
-                    }
-                } header: {
-                    Text("Ultimate 性能增强".loc)
-                }
-
-                if LCBuiltInModulesManager.hasAnyBuiltInModule {
-                    Section {
-                        if LCBuiltInModulesManager.isAnimeThemeBundled {
-                            Toggle(isOn: $builtInAnimeThemeEnabled) {
-                                Label("启用二次元美化界面（关掉即切回原版）".loc, systemImage: "sparkles")
-                            }
-                            .onChange(of: builtInAnimeThemeEnabled) { newVal in
-                                LCBuiltInModulesManager.isAnimeThemeEnabled = newVal
-                            }
-                        }
-                        if LCBuiltInModulesManager.isModHubBundled {
-                            Toggle(isOn: $builtInModHubEnabled) {
-                                Label("启用 Mod 工坊悬浮球（LCModHub）".loc, systemImage: "puzzlepiece.extension.fill")
-                            }
-                            .onChange(of: builtInModHubEnabled) { newVal in
-                                LCBuiltInModulesManager.isModHubEnabled = newVal
-                            }
-                        }
-                    } header: {
-                        Text("内置主题与 Mod 模块".loc)
-                    } footer: {
-                        Text("本版本已原生内嵌 LCAnimeTheme 美化模块与 LCModHub Mod 工坊模块，启动第 1 帧直接进入二次元界面（无原版闪烁）。随时可关闭开关无损切回纯原版界面，或再切回二次元主题。".loc)
-                    }
-                }
-
                 if sharedModel.multiLCStatus != 2 {
                     Section{
                         if !certificateDataFound {
@@ -251,9 +110,7 @@ struct LCSettingsView: View {
                         }
                         
                         NavigationLink {
-                            LCLazyNavigationDestination {
-                                LCJITLessDiagnoseView()
-                            }
+                            LCJITLessDiagnoseView()
                         } label: {
                             Text("lc.settings.jitlessDiagnose".loc)
                         }
@@ -267,9 +124,7 @@ struct LCSettingsView: View {
                 if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
                     Section{
                         NavigationLink {
-                            LCLazyNavigationDestination {
-                                LCMultiLCManagementView()
-                            }
+                            LCMultiLCManagementView()
                         } label: {
                             if sharedModel.multiLCStatus == 0 {
                                 Text("lc.settings.multiLC".loc)
@@ -282,9 +137,7 @@ struct LCSettingsView: View {
                         
                         if(sharedModel.multiLCStatus == 2) {
                             NavigationLink {
-                                LCLazyNavigationDestination {
-                                    LCJITLessDiagnoseView()
-                                }
+                                LCJITLessDiagnoseView()
                             } label: {
                                 Text("lc.settings.jitlessDiagnose".loc)
                             }
@@ -297,9 +150,7 @@ struct LCSettingsView: View {
                 if #available(iOS 16.1, *) {
                     Section {
                         NavigationLink {
-                            LCLazyNavigationDestination {
-                                LCMultitaskSettingView()
-                            }
+                            LCMultitaskSettingView()
                         } label: {
                             Text("lc.appBanner.multitask".loc)
                         }
@@ -326,48 +177,11 @@ struct LCSettingsView: View {
                         }
                     }
                     Picker(selection: $JITEnabler) {
-                        ForEach(JITEnablerType.availableCases) { enablerType in
+                        ForEach(JITEnablerType.allCases) { enablerType in
                             Text(enablerType.displayName).tag(enablerType)
                         }
                     } label: {
                         Text("lc.settings.jitEnabler".loc)
-                    }
-                    if JITEnabler == .StikJITHeadless || JITEnabler == .StikDebugBuiltIn {
-                        HStack {
-                            Text("内置 StikJIT / StikDebug 配对状态".loc)
-                            Spacer()
-                            if let pairingStatus {
-                                Text(pairingStatus.summaryText)
-                                    .font(.caption)
-                                    .foregroundColor(pairingStatus.isReadyForBuiltInStikJIT ? .green : .orange)
-                                    .multilineTextAlignment(.trailing)
-                            } else {
-                                Text("检测中...".loc)
-                                    .font(.caption)
-                                    .foregroundColor(.secondary)
-                            }
-                        }
-                        if UserDefaults.stikDebugExist() {
-                            Button {
-                                LCUtils.openStikDebug(multitask: true)
-                            } label: {
-                                Label("打开内置 StikDebug 3.3.0（多任务浮窗）".loc, systemImage: "ladybug.fill")
-                            }
-                        }
-                        NavigationLink {
-                            LCLazyNavigationDestination {
-                                LCOnDevicePairingView()
-                            }
-                        } label: {
-                            Label("iOS 27 本机无线自配对（免电脑）".loc, systemImage: "iphone.radiowaves.left.and.right")
-                        }
-                        NavigationLink {
-                            LCLazyNavigationDestination {
-                                LCPerformanceJITCenterView()
-                            }
-                        } label: {
-                            Text("管理配对文件、DDI、LocalDevVPN 与游戏脚本".loc)
-                        }
                     }
 
                 } header: {
@@ -457,17 +271,13 @@ struct LCSettingsView: View {
                 Section {
                     if sharedModel.multiLCStatus != 2 {
                         NavigationLink {
-                            LCLazyNavigationDestination {
-                                LCStorageManagementView()
-                            }
+                            LCStorageManagementView()
                         } label: {
                             Text("lc.settings.storageManagement".loc)
                         }
                     }
                     NavigationLink {
-                        LCLazyNavigationDestination {
-                            LCDataManagementView()
-                        }
+                        LCDataManagementView()
                     } label: {
                         Text("lc.settings.dataManagement".loc)
                     }
@@ -568,12 +378,6 @@ struct LCSettingsView: View {
                 }
             }
             .navigationBarTitle("lc.tabView.settings".loc)
-            .alert("lc.settings.restartForLanguage".loc, isPresented: $showLanguageRestart) {
-                Button("lc.settings.reopenNow".loc) {
-                    LCSharedUtils.launchToGuestApp(withClassicMode: 0)
-                }
-                Button("lc.settings.reopenLater".loc, role: .cancel) {}
-            }
             .alert("lc.common.error".loc, isPresented: $errorShow){
             } message: {
                 Text(errorInfo)
@@ -641,8 +445,6 @@ struct LCSettingsView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .onAppear() {
-            backgroundKeepAlive.ensureActiveIfEnabled()
-            refreshPairingStatusAsync()
             if !isViewAppeared {
                 guard sharedModel.selectedTab == .settings, let link = sharedModel.deepLink else { return }
                 sharedModel.deepLink = nil
@@ -650,49 +452,10 @@ struct LCSettingsView: View {
                 isViewAppeared = true
             }
         }
-        .onChange(of: sharedModel.selectedTab) { newTab in
-            if newTab == .settings {
-                refreshPairingStatusAsync()
-            }
-        }
-        .onChange(of: JITEnabler) { _ in
-            refreshPairingStatusAsync()
-        }
         .onChange(of: sharedModel.deepLink) { link in
             guard sharedModel.selectedTab == .settings, let link else { return }
             sharedModel.deepLink = nil
             handleURL(url: link)
-        }
-    }
-
-    private var languageSection: some View {
-        Section {
-            Picker(selection: $appLanguage) {
-                Text("lc.settings.followSystemLanguage".loc).tag("")
-                ForEach(LCSharedUtils.supportedAppLanguages(), id: \.self) { language in
-                    Text(Locale(identifier: language).localizedString(forIdentifier: language) ?? language)
-                        .tag(language)
-                }
-            } label: {
-                Label("lc.settings.appLanguage".loc, systemImage: "globe")
-            }
-        } footer: {
-            Text("lc.settings.appLanguageFooter".loc)
-        }
-        .onChange(of: appLanguage) { _ in
-            showLanguageRestart = true
-        }
-    }
-
-    private func refreshPairingStatusAsync() {
-        guard JITEnabler == .StikJITHeadless || JITEnabler == .StikDebugBuiltIn else {
-            return
-        }
-        DispatchQueue.global(qos: .userInitiated).async {
-            let status = LCPairingFileManager.inspectStatus()
-            DispatchQueue.main.async {
-                self.pairingStatus = status
-            }
         }
     }
     
@@ -950,83 +713,5 @@ struct LCSettingsView: View {
                 
             }
         }
-    }
-}
-
-// MARK: - Custom: 后台与显示 settings page (keep-alive suite)
-
-struct LCBackgroundDisplaySettingsView: View {
-    @ObservedObject private var keepAlive = LCBackgroundKeepAliveManager.shared
-    @AppStorage("LCBackgroundAutoRestartEnabled", store: LCUtils.appGroupUserDefault) var backgroundAutoRestart = true
-    @AppStorage("LCCrashAutoReconnectEnabled", store: LCUtils.appGroupUserDefault) var crashAutoReconnect = true
-
-    private var statusText: String {
-        if !keepAlive.isEnabled {
-            return "已停".loc
-        }
-        if keepAlive.isSuspendedByAutoOff {
-            return "已定时关闭 · 回前台自动恢复".loc
-        }
-        if keepAlive.isActive {
-            if let deadline = keepAlive.autoOffDeadline {
-                let remaining = max(0, Int(deadline.timeIntervalSinceNow / 60))
-                return String(format: "播放中 · 剩余约 %d 分钟".loc, remaining)
-            }
-            return "播放中".loc
-        }
-        return "正在激活".loc
-    }
-
-    var body: some View {
-        Form {
-            Section {
-                Toggle(isOn: Binding(
-                    get: { keepAlive.isEnabled },
-                    set: { keepAlive.setEnabled($0) }
-                )) {
-                    Label("后台保活防冻结".loc, systemImage: keepAlive.isActive ? "bolt.heart.fill" : "bolt.heart")
-                }
-                .tint(.green)
-
-                Picker(selection: Binding(
-                    get: { keepAlive.autoOffMinutes },
-                    set: { keepAlive.setAutoOffMinutes($0) }
-                )) {
-                    Text("15 分钟".loc).tag(15)
-                    Text("30 分钟".loc).tag(30)
-                    Text("60 分钟".loc).tag(60)
-                    Text("永久".loc).tag(0)
-                } label: {
-                    Label("保活定时关闭".loc, systemImage: "timer")
-                }
-                .disabled(!keepAlive.isEnabled)
-
-                HStack {
-                    Label("当前保活状态".loc, systemImage: "waveform")
-                    Spacer()
-                    TimelineView(.periodic(from: .now, by: 30)) { _ in
-                        Text(statusText)
-                            .foregroundColor(keepAlive.isActive ? .green : .secondary)
-                    }
-                }
-
-                Toggle(isOn: $backgroundAutoRestart) {
-                    Label("后台回收自动重启".loc, systemImage: "arrow.counterclockwise.circle")
-                }
-                .tint(.green)
-
-                Toggle(isOn: $crashAutoReconnect) {
-                    Label("意外闪退自动重连".loc, systemImage: "bolt.horizontal.circle")
-                }
-                .tint(.green)
-
-            } header: {
-                Text("后台与显示".loc)
-            } footer: {
-                Text("开启「保活定时关闭」可在短时切出时保持多任务存活，超时后自动释放省电；开启「后台回收自动重启」后，即便子进程在后台被系统回收，返回前台时也会自动无感重新拉起。".loc)
-            }
-        }
-        .navigationTitle("后台与显示".loc)
-        .navigationBarTitleDisplayMode(.inline)
     }
 }

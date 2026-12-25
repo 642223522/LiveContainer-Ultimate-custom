@@ -2,7 +2,6 @@
 #import "FoundationPrivate.h"
 #import "UIKitPrivate.h"
 #import "utils.h"
-#import "Localization.h"
 @import MachO;
 
 extern NSUserDefaults *lcUserDefaults;
@@ -13,71 +12,6 @@ NSString* FBSOpenApplicationOptionKeyActivateAsClassic = @"__ActivateAsClassic";
 NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
 
 @implementation LCSharedUtils
-
-+ (NSArray<NSString *> *)supportedAppLanguages {
-    return @[@"en", @"zh-Hans", @"zh-Hant", @"ja", @"ko", @"es", @"fr", @"de", @"it",
-             @"pt-BR", @"ru", @"ar", @"hi", @"id", @"th", @"tr", @"vi", @"pl", @"nl", @"uk", @"sv"];
-}
-
-+ (NSString *)appLanguage {
-    static NSString *resolvedLanguage;
-    static dispatch_once_t onceToken;
-    dispatch_once(&onceToken, ^{
-        NSArray<NSString *> *supported = self.supportedAppLanguages;
-        NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults ?: NSUserDefaults.lcUserDefaults;
-        NSString *languageOverride = [defaults stringForKey:@"LCAppLanguage"];
-        if (languageOverride && [supported containsObject:languageOverride]) {
-            resolvedLanguage = languageOverride;
-            return;
-        }
-
-        for (NSString *preference in NSLocale.preferredLanguages) {
-            NSDictionary<NSString *, NSString *> *components = [NSLocale componentsFromLocaleIdentifier:preference];
-            NSString *language = components[NSLocaleLanguageCode];
-            if ([language isEqualToString:@"zh"]) {
-                NSString *script = components[NSLocaleScriptCode];
-                NSString *region = components[NSLocaleCountryCode];
-                BOOL usesTraditionalChinese = [script isEqualToString:@"Hant"]
-                    || (!script && region && [@[@"TW", @"HK", @"MO"] containsObject:region]);
-                resolvedLanguage = usesTraditionalChinese ? @"zh-Hant" : @"zh-Hans";
-            } else if ([language isEqualToString:@"pt"]) {
-                resolvedLanguage = @"pt-BR";
-            } else if (language && [supported containsObject:language]) {
-                resolvedLanguage = language;
-            }
-            if (resolvedLanguage) {
-                return;
-            }
-        }
-        resolvedLanguage = @"en";
-    });
-    return resolvedLanguage;
-}
-
-+ (NSString *)localizedAppStringForKey:(NSString *)key {
-    return key.loc;
-}
-
-+ (void)addReturnToLiveContainerButtonToNavigationItem:(UINavigationItem *)navigationItem {
-    NSString *identifier = @"LCReturnToLiveContainer";
-    NSArray<UIBarButtonItem *> *items = navigationItem.leftBarButtonItems ?: @[];
-    for (UIBarButtonItem *item in items) {
-        if ([item.accessibilityIdentifier isEqualToString:identifier]) {
-            return;
-        }
-    }
-    UIBarButtonItem *button = [[UIBarButtonItem alloc] initWithImage:[UIImage systemImageNamed:@"escape"]
-                                                            style:UIBarButtonItemStylePlain
-                                                           target:self
-                                                           action:@selector(returnToLiveContainer:)];
-    button.accessibilityIdentifier = identifier;
-    button.accessibilityLabel = @"lc.common.returnToLiveContainer".loc;
-    navigationItem.leftBarButtonItems = [items arrayByAddingObject:button];
-}
-
-+ (void)returnToLiveContainer:(UIBarButtonItem *)sender {
-    [self launchToGuestAppWithClassicMode:0];
-}
 
 + (NSString*) teamIdentifier {
     static NSString* ans = nil;
@@ -496,93 +430,5 @@ NSString* FBSOpenApplicationOptionKeyPayloadURL = @"__PayloadURL";
     }
 
     return result;
-}
-
-+ (NSString *)liveProcessBundleIdentifier {
-    // 1. Prefer the original LiveContainer host bundle (NSBundle.mainBundle is overwritten to the
-    // guest app's bundle once a guest launches, so NSBundle.mainBundle.builtInPlugInsPath fails inside guests).
-    NSBundle *hostBundle = [NSUserDefaults respondsToSelector:@selector(lcMainBundle)] ? NSUserDefaults.lcMainBundle : nil;
-    if (hostBundle) {
-        if ([hostBundle.bundlePath hasSuffix:@".appex"]) {
-            NSString *siblingPath = [hostBundle.bundlePath.stringByDeletingLastPathComponent stringByAppendingPathComponent:@"LiveProcess.appex"];
-            NSBundle *siblingBundle = [NSBundle bundleWithPath:siblingPath];
-            if (siblingBundle.bundleIdentifier.length > 0) {
-                return siblingBundle.bundleIdentifier;
-            }
-            if ([hostBundle.bundlePath hasSuffix:@"/LiveProcess.appex"] && hostBundle.bundleIdentifier.length > 0) {
-                return hostBundle.bundleIdentifier;
-            }
-        } else if (hostBundle.builtInPlugInsPath.length > 0) {
-            NSBundle *hostLiveProcess = [NSBundle bundleWithPath:[hostBundle.builtInPlugInsPath stringByAppendingPathComponent:@"LiveProcess.appex"]];
-            if (hostLiveProcess.bundleIdentifier.length > 0) {
-                return hostLiveProcess.bundleIdentifier;
-            }
-        }
-    }
-
-    // 2. Fallback to current NSBundle.mainBundle (works before overwriteMainNSBundle or in standalone extensions)
-    NSBundle *liveProcessBundle = [NSBundle bundleWithPath:[NSBundle.mainBundle.builtInPlugInsPath stringByAppendingPathComponent:@"LiveProcess.appex"]];
-    if (liveProcessBundle.bundleIdentifier.length > 0) {
-        return liveProcessBundle.bundleIdentifier;
-    }
-
-    // 3. Fallback to <hostBundleIdentifier>.LiveProcess (supports paid dev certs & custom bundle IDs)
-    if (hostBundle.bundleIdentifier.length > 0 && ![hostBundle.bundlePath hasSuffix:@".appex"]) {
-        NSString *derivedID = [hostBundle.bundleIdentifier stringByAppendingString:@".LiveProcess"];
-        if ([NSExtension extensionWithIdentifier:derivedID error:nil]) {
-            return derivedID;
-        }
-    }
-
-    // 4. Legacy SideStore TeamID-suffixed fallback
-    NSString *teamID = LCSharedUtils.teamIdentifier;
-    if (teamID.length > 0) {
-        NSString *bundleID = [NSString stringWithFormat:@"com.kdt.livecontainer.%@.LiveProcess", teamID];
-        if ([NSExtension extensionWithIdentifier:bundleID error:nil]) {
-            return bundleID;
-        }
-    }
-    return nil;
-}
-
-+ (BOOL)isExternalAppAvailableForURL:(NSURL *)url {
-    if (!url) return NO;
-    Class wsCls = NSClassFromString(@"LSApplicationWorkspace");
-    if (!wsCls) return NO;
-    id ws = [wsCls defaultWorkspace];
-    if (!ws) return NO;
-    SEL appsSel = NSSelectorFromString(@"applicationsAvailableForOpeningURL:");
-    if (![ws respondsToSelector:appsSel]) return NO;
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-    NSArray *proxies = [ws performSelector:appsSel withObject:url];
-#pragma clang diagnostic pop
-    if (![proxies isKindOfClass:NSArray.class] || proxies.count == 0) {
-        return NO;
-    }
-    NSBundle *hostBundle = [NSUserDefaults respondsToSelector:@selector(lcMainBundle)] ? NSUserDefaults.lcMainBundle : nil;
-    NSString *hostBid = (hostBundle.bundleIdentifier ?: NSBundle.mainBundle.bundleIdentifier ?: @"").lowercaseString;
-    SEL bidSel = NSSelectorFromString(@"bundleIdentifier");
-    SEL appIdSel = NSSelectorFromString(@"applicationIdentifier");
-    for (id proxy in proxies) {
-        NSString *bid = nil;
-        if ([proxy respondsToSelector:bidSel]) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-            bid = [proxy performSelector:bidSel];
-#pragma clang diagnostic pop
-        } else if ([proxy respondsToSelector:appIdSel]) {
-#pragma clang diagnostic push
-#pragma clang diagnostic ignored "-Warc-performSelector-leaks"
-            bid = [proxy performSelector:appIdSel];
-#pragma clang diagnostic pop
-        }
-        if ([bid isKindOfClass:NSString.class] && bid.length > 0) {
-            if (hostBid.length == 0 || ![bid.lowercaseString isEqualToString:hostBid]) {
-                return YES;
-            }
-        }
-    }
-    return NO;
 }
 @end

@@ -1,0 +1,210 @@
+//
+//  LCStoreModels.swift
+//  LiveContainer V21 — 源 / 商店模块（第一批）
+//
+//  设计约束（与主号同步的规矩对齐）：
+//  - 只用免费额度：GitHub 走未认证 REST（60 次/小时/IP），不带 token、不产生费用。
+//  - 不 dispatch 构建：本模块只是源码补丁，合并后由主号决定何时构建。
+//  - 不带 Ultimate / Side / StikDebug 任何残留：类型统一 LCStore 前缀，
+//    与上游已有的 AltStoreSource* 类型不重名，避免合并时符号冲突。
+//  - p12 证书签名本批不进：只在 LCStoreDownloadAction 留一个占位 case，UI 禁用。
+//
+
+import Foundation
+
+// MARK: - 本地化小工具
+// 先用 NSLocalizedString + 中文默认值，合并后翻译同学往 Localizable.strings
+// 里补 lc.store.* 即可，不需要改代码。不要臆造上游已有的 key。
+func LCStoreL10n(_ key: String, _ fallback: String) -> String {
+    NSLocalizedString(key, value: fallback, comment: "V21 store module")
+}
+
+// MARK: - 源的种类
+
+enum LCStoreSourceKind: String, Codable, CaseIterable {
+    case altStore   // AltStore / SideStore 兼容的 JSON 源
+    case gitHub     // GitHub 仓库源：读 Releases 里的 .ipa asset
+
+    var displayName: String {
+        switch self {
+        case .altStore: return LCStoreL10n("lc.store.kind.altstore", "AltStore 源")
+        case .gitHub:   return LCStoreL10n("lc.store.kind.github", "GitHub 仓库")
+        }
+    }
+}
+
+// MARK: - 用户订阅的一条源记录（持久化）
+
+struct LCStoreSourceRecord: Identifiable, Codable, Equatable {
+    var id: UUID
+    var kind: LCStoreSourceKind
+    /// altStore: 源 JSON 的 URL 字符串（已规范化，https）
+    /// gitHub:   "owner/repo"（已规范化，不带域名/.git）
+    var locator: String
+    /// 备注：用户自己写的，GitHub 源尤其有用（仓库名看不出是干嘛的）。
+    /// 显示在管理页和商店分区标题下，不参与去重。
+    var remark: String
+    var isEnabled: Bool
+    /// 仅 GitHub 源有意义：是否包含 prerelease。默认 false。
+    var includePrereleases: Bool
+    var addedAt: Date
+
+    init(kind: LCStoreSourceKind,
+         locator: String,
+         remark: String = "",
+         isEnabled: Bool = true,
+         includePrereleases: Bool = false) {
+        self.id = UUID()
+        self.kind = kind
+        self.locator = locator
+        self.remark = remark
+        self.isEnabled = isEnabled
+        self.includePrereleases = includePrereleases
+        self.addedAt = Date()
+    }
+
+    /// 去重身份：同种类 + 规范化 locator（大小写不敏感）。
+    /// 备注/启停不同不算新源。
+    var identity: String {
+        "\(kind.rawValue)|\(locator.lowercased())"
+    }
+
+    /// 列表里先显示备注，没有备注才显示 locator。
+    var displayTitle: String {
+        remark.isEmpty ? locator : remark
+    }
+}
+
+// MARK: - 解析后的目录（运行时，不持久化；原始 JSON 走文件缓存）
+
+struct LCStoreCatalog: Identifiable, Equatable {
+    var record: LCStoreSourceRecord
+    var name: String                 // 源自报的名字；GitHub 源为 "owner/repo"
+    var iconURL: URL?
+    var apps: [LCStoreApp]
+    var fetchedAt: Date?
+    var errorMessage: String?
+
+    var id: UUID { record.id }
+}
+
+struct LCStoreApp: Identifiable, Equatable, Hashable {
+    /// sourceRecordID + bundleID(或名字)：同一 app 在不同源里是不同条目，
+    /// 不能只用 bundleID，否则两个源同 bundleID 会在 List 里撞 id。
+    var id: String
+    var sourceRecordID: UUID
+    var sourceName: String
+    var name: String
+    var bundleIdentifier: String?    // GitHub 源在下载 IPA 前拿不到，为 nil
+    var developerName: String?
+    var subtitle: String?
+    var localizedDescription: String?
+    var iconURL: URL?
+    var screenshotURLs: [URL]
+    var category: String?
+    var isBeta: Bool
+    /// 约定 versions[0] 是最新版（AltStore 规范如此；GitHub 按发布时间倒序排）。
+    var versions: [LCStoreVersion]
+
+    var latestVersion: LCStoreVersion? { versions.first }
+}
+
+struct LCStoreVersion: Identifiable, Equatable, Hashable {
+    var id: String { "\(version)|\(buildVersion ?? "")|\(downloadURL.absoluteString)" }
+    var version: String
+    var buildVersion: String?
+    var date: Date?
+    var localizedDescription: String?   // 更新说明
+    var downloadURL: URL
+    var size: Int64?
+    var minOSVersion: String?
+    /// 小写十六进制。AltStore 源的 sha256 字段 / GitHub asset 的 digest。
+    /// 有值时下载完必须校验，不匹配就报错、不安装。
+    var sha256: String?
+    /// 建议保存的文件名（GitHub asset 名 / downloadURL 最后一段）。
+    var fileName: String
+}
+
+// MARK: - 下载动作（详情页的选项）
+
+enum LCStoreDownloadAction: String, CaseIterable {
+    case installToContainer   // 本批：下载 -> 交给容器现有安装入口
+    case saveLocally          // 本批：下载 -> 存本地 + 分享面板存到「文件」
+    case signWithP12          // 占位：后续批次接 p12 签名，本批 UI 禁用、逻辑抛错
+
+    var displayName: String {
+        switch self {
+        case .installToContainer:
+            return LCStoreL10n("lc.store.action.install", "安装到容器")
+        case .saveLocally:
+            return LCStoreL10n("lc.store.action.save", "保存到本地")
+        case .signWithP12:
+            return LCStoreL10n("lc.store.action.p12", "p12 签名安装（后续批次）")
+        }
+    }
+
+    var isAvailableInThisBatch: Bool { self != .signWithP12 }
+}
+
+// MARK: - 热门推荐（静态清单，绝不预订阅）
+
+struct LCStoreRecommendedSource: Identifiable, Equatable {
+    var id: String { "\(kind.rawValue)|\(locator.lowercased())" }
+    var name: String
+    var detail: String
+    var kind: LCStoreSourceKind
+    var locator: String
+    var suggestedRemark: String
+}
+
+// MARK: - 错误
+
+enum LCStoreError: LocalizedError, Equatable {
+    case invalidLocator(String)
+    case duplicateSource
+    case httpStatus(Int, String)
+    case rateLimited(resetAt: Date?)
+    case malformedSource(String)
+    case responseTooLarge
+    case checksumMismatch(expected: String, actual: String)
+    case installerNotWired
+    case p12NotInThisBatch
+    case downloadFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .invalidLocator(let s):
+            return LCStoreL10n("lc.store.error.invalid", "地址无法识别：") + s
+        case .duplicateSource:
+            return LCStoreL10n("lc.store.error.duplicate", "这个源已经添加过了")
+        case .httpStatus(let code, let body):
+            return "HTTP \(code)" + (body.isEmpty ? "" : "：\(body)")
+        case .rateLimited(let resetAt):
+            if let resetAt {
+                let f = DateFormatter()
+                f.timeStyle = .short
+                f.dateStyle = .none
+                return LCStoreL10n("lc.store.error.rateLimitedUntil",
+                                   "GitHub 未认证额度已用完（60 次/小时），请在 ")
+                    + f.string(from: resetAt)
+                    + LCStoreL10n("lc.store.error.rateLimitedAfter", " 后再刷新")
+            }
+            return LCStoreL10n("lc.store.error.rateLimited",
+                               "GitHub 未认证额度已用完（60 次/小时），稍后再刷新")
+        case .malformedSource(let s):
+            return LCStoreL10n("lc.store.error.malformed", "源格式不正确：") + s
+        case .responseTooLarge:
+            return LCStoreL10n("lc.store.error.tooLarge", "源文件过大，已拒绝解析")
+        case .checksumMismatch:
+            return LCStoreL10n("lc.store.error.checksum",
+                               "下载文件校验失败（SHA-256 不匹配），已停止安装")
+        case .installerNotWired:
+            return LCStoreL10n("lc.store.error.installerNotWired",
+                               "安装入口未接线：合并时需把现有 IPA 安装函数传给 LCStoreRootView")
+        case .p12NotInThisBatch:
+            return LCStoreL10n("lc.store.error.p12Later", "p12 签名不在这一批")
+        case .downloadFailed(let s):
+            return LCStoreL10n("lc.store.error.download", "下载失败：") + s
+        }
+    }
+}

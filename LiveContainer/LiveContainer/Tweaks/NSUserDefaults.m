@@ -27,32 +27,7 @@ void swizzle2(Class class, SEL originalAction, Class class2, SEL swizzledAction)
 NSURL* appContainerURL = 0;
 NSString* appContainerPath = 0;
 
-static const char *coreFoundationPath = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
-
-void LCSetBundleLanguages(NSArray<NSString *> *languages) {
-#if !TARGET_OS_SIMULATOR
-    mach_header_u *header = LCGetLoadedImageHeader(2, coreFoundationPath);
-    if (!header) {
-        return;
-    }
-    CFMutableArrayRef *bundleUserLanguages = getCachedSymbol(@"__CFBundleUserLanguages", header);
-    if (!bundleUserLanguages) {
-        bundleUserLanguages = litehook_find_dsc_symbol(coreFoundationPath, "__CFBundleUserLanguages");
-        if (!bundleUserLanguages) {
-            return;
-        }
-        saveCachedSymbol(@"__CFBundleUserLanguages", header, (uintptr_t)bundleUserLanguages - (uintptr_t)header);
-    }
-    // Keep the replacement alive for the entire process.
-    static NSMutableArray<NSString *> *activeBundleLanguages;
-    activeBundleLanguages = [languages mutableCopy];
-    *bundleUserLanguages = (__bridge CFMutableArrayRef)activeBundleLanguages;
-#endif
-}
-
 void NUDGuestHooksInit(void) {
-    BOOL isBuiltInApp = NSUserDefaults.isSideStore || NSUserDefaults.isStikDebug;
-    NSString *builtInLanguage = isBuiltInApp ? LCSharedUtils.appLanguage : nil;
     appContainerPath = [NSString stringWithUTF8String:getenv("HOME")];
     appContainerURL = [NSURL URLWithString:appContainerPath];
     
@@ -76,8 +51,10 @@ void NUDGuestHooksInit(void) {
     [sources removeObjectForKey:@"C/C//*/L"];
     
     // replace _CFPrefsCurrentAppIdentifierCache so kCFPreferencesCurrentApplication refers to the guest app
-#if !TARGET_OS_SIMULATOR
+    const char* coreFoundationPath = "/System/Library/Frameworks/CoreFoundation.framework/CoreFoundation";
     mach_header_u* coreFoundationHeader = LCGetLoadedImageHeader(2, coreFoundationPath);
+    
+#if !TARGET_OS_SIMULATOR
     CFStringRef* _CFPrefsCurrentAppIdentifierCache = getCachedSymbol(@"__CFPrefsCurrentAppIdentifierCache", coreFoundationHeader);
     if(!_CFPrefsCurrentAppIdentifierCache) {
         _CFPrefsCurrentAppIdentifierCache = litehook_find_dsc_symbol(coreFoundationPath, "__CFPrefsCurrentAppIdentifierCache");
@@ -95,20 +72,18 @@ void NUDGuestHooksInit(void) {
     NSUserDefaults.standardUserDefaults = newStandardUserDefaults;
 
 #if !TARGET_OS_SIMULATOR
-    NSString* selectedLanguage = builtInLanguage ?: NSUserDefaults.guestAppInfo[@"LCSelectedLanguage"];
-    if (selectedLanguage.length) {
-        NSArray<NSString *> *languages =
-            isBuiltInApp && ![selectedLanguage isEqualToString:@"en"] ? @[selectedLanguage, @"en"] : @[selectedLanguage];
-        if (isBuiltInApp) {
-            // Keep the override in memory so returning to Follow System needs no preference cleanup.
-            NSMutableDictionary *argumentDomain = [[newStandardUserDefaults volatileDomainForName:NSArgumentDomain] mutableCopy]
-                ?: [NSMutableDictionary dictionary];
-            argumentDomain[@"AppleLanguages"] = languages;
-            [newStandardUserDefaults setVolatileDomain:argumentDomain forName:NSArgumentDomain];
-        } else {
-            [newStandardUserDefaults setObject:languages forKey:@"AppleLanguages"];
+    NSString* selectedLanguage = NSUserDefaults.guestAppInfo[@"LCSelectedLanguage"];
+    if(selectedLanguage) {
+        [newStandardUserDefaults setObject:@[selectedLanguage] forKey:@"AppleLanguages"];
+        CFMutableArrayRef* _CFBundleUserLanguages = getCachedSymbol(@"__CFBundleUserLanguages", coreFoundationHeader);
+        if(!_CFBundleUserLanguages) {
+            _CFBundleUserLanguages = litehook_find_dsc_symbol(coreFoundationPath, "__CFBundleUserLanguages");
+            uint64_t offset = (uint64_t)((void*)_CFBundleUserLanguages - (void*)coreFoundationHeader);
+            saveCachedSymbol(@"__CFBundleUserLanguages", coreFoundationHeader, offset);
         }
-        LCSetBundleLanguages(languages);
+        // set _CFBundleUserLanguages to selected languages
+        NSMutableArray* newUserLanguages = [NSMutableArray arrayWithObjects:selectedLanguage, nil];
+        *_CFBundleUserLanguages = (__bridge CFMutableArrayRef)newUserLanguages;
     } else {
         [newStandardUserDefaults removeObjectForKey:@"AppleLanguages"];
     }

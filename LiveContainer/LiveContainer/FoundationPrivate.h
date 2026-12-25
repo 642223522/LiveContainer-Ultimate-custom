@@ -19,35 +19,10 @@
 - (void)beginExtensionRequestWithInputItems:(NSArray *)items completion:(void(^)(NSUUID *))callback;
 - (int)pidForRequestIdentifier:(NSUUID *)identifier;
 - (void)_kill:(int)arg1;
-- (void)setRequestCompletionBlock:(void(^)(NSUUID *uuid, NSArray *extensionItems))callback;
 - (void)setRequestCancellationBlock:(void(^)(NSUUID *uuid, NSError *error))callback;
 - (void)setRequestInterruptionBlock:(void(^)(NSUUID *))callback;
 - (void)_hostDidEnterBackgroundNote:(NSNotification *)note;
 - (void)_hostWillResignActiveNote:(NSNotification *)note;
-@end
-
-@interface NSExtension(LiveProcessCustomPayloads)
-+ (BOOL)hasGetTaskAllowEntitlement;
-+ (BOOL)isCurrentProcessDebugged;
-+ (BOOL)isTXMDevice;
-+ (NSDictionary *)inspectHostEntitlementsAndMemory;
-+ (NSDictionary *)inspectHostEntitlementsAndMemoryFast;
-+ (NSDictionary *)detectLocalDevVPNInterface;
-+ (BOOL)hasActiveInteractiveJITForPID:(pid_t)pid;
-+ (NSString *)spawnStikJITWithHostURLScheme:(NSString *)lcAppUrlScheme docPath:(NSString *)docPath script:(NSString *)script;
-+ (NSString *)spawnStikJITWithHostURLScheme:(NSString *)lcAppUrlScheme
-                                    docPath:(NSString *)docPath
-                                     script:(NSString *)script
-                                forceScript:(BOOL)forceScript
-                                  targetPID:(pid_t)targetPID;
-+ (NSDictionary *)runStikJITUtilityOperation:(NSString *)operation
-                                     docPath:(NSString *)docPath
-                                     timeout:(NSTimeInterval)timeout;
-+ (NSDictionary *)seedBundledDDIIfNeededWithDocPath:(NSString *)docPath
-                                     forceOverwrite:(BOOL)forceOverwrite;
-+ (void)syncPairingAndDDIForBuiltInStikDebugWithDocPath:(NSString *)docPath
-                                              homePath:(NSString *)homePath;
-+ (NSString *)autoStikDebugScriptForAppName:(NSString *)appName;
 @end
 
 void* SecTaskCreateFromSelf(CFAllocatorRef allocator);

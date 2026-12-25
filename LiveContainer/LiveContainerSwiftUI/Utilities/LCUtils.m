@@ -40,7 +40,20 @@
 
 #pragma mark Multitasking
 + (NSString *)liveProcessBundleIdentifier {
-    return LCSharedUtils.liveProcessBundleIdentifier;
+    // first check if we have LiveProcess extension in our own bundle
+    NSBundle *liveProcessBundle = [NSBundle bundleWithPath:[NSBundle.mainBundle.builtInPlugInsPath stringByAppendingPathComponent:@"LiveProcess.appex"]];
+    if(liveProcessBundle) {
+        return liveProcessBundle.bundleIdentifier;
+    }
+    
+    // in LC2, attempt to guess LC1's LiveProcess extension
+    NSString *bundleID = [[@"com.kdt.livecontainer" stringByAppendingPathExtension:LCSharedUtils.teamIdentifier]
+                          stringByAppendingPathExtension:@"LiveProcess"];
+    if([NSExtension extensionWithIdentifier:bundleID error:nil]) {
+        return bundleID;
+    }
+    
+    return nil;
 }
 
 + (void)launchMultitaskGuestApp:(NSString *)displayName completionHandler:(void (^)(NSNumber *pid, NSError *error))completionHandler {
@@ -67,23 +80,7 @@
             }
         }
         
-        // Custom v18: NEVER pick an arbitrary connected scene — with a
-        // native guest window alive (return-to-virtual leaves one
-        // around until destruction lands) anyObject could be the
-        // MultitaskAppWindow scene, and parenting the decorated
-        // window (whose view lives in the main scene's hosting view)
-        // under it crashed. Parent onto the hosting view's own scene.
-        UIViewController *rootVC = MultitaskDockManager.shared.windowHostingView.window.rootViewController;
-        if (!rootVC) {
-            for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
-                if (![scene isKindOfClass:UIWindowScene.class]) continue;
-                UIWindowScene *windowScene = (UIWindowScene *)scene;
-                if (windowScene.activationState == UISceneActivationStateForegroundActive && windowScene.keyWindow.rootViewController) {
-                    rootVC = windowScene.keyWindow.rootViewController;
-                    break;
-                }
-            }
-        }
+        UIViewController *rootVC = ((UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject).keyWindow.rootViewController;
         DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC];
         // Wire PID callback
         launcherView.pidAvailableHandler = completionHandler;
@@ -93,6 +90,7 @@
 }
 
 #pragma mark Code signing
+
 
 + (NSURL *)storeBundlePath {
     if ([self store] == SideStore) {
@@ -122,7 +120,7 @@
     return [LCCertWrapper certificateWithPKCS12Data:keyData password:password error:nil].organizationalUnit;
 }
 
-+ (void)validateCertificateWithCompletionHandler:(void (^)(int status, NSDate *expirationDate, NSString *organizationalUnitName, NSString *error))completionHandler {
++ (void)validateCertificateWithCompletionHandler:(void (^)(int status, NSDate *expirationDate, NSString *organizationalUnitName, NSError *error))completionHandler {
     NSData *data = self.certificateData;
     NSString *password = LCSharedUtils.certificatePassword;
     dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
@@ -133,7 +131,7 @@
         NSDate *expirationDate = certificate.notValidAfter;
         NSString *teamId = certificate.organizationalUnit;
         dispatch_async(dispatch_get_main_queue(), ^{
-            completionHandler(status, expirationDate, teamId, status == 2 ? error.localizedDescription : nil);
+            completionHandler(status, expirationDate, teamId, status == 2 ? error : nil);
         });
     });
 }
@@ -343,7 +341,7 @@
     
     
     // We have to change executable's UUID so iOS won't consider 2 executables the same
-    NSString* errorChangeUUID = LCParseMachO([execFromPath.path UTF8String], false, ^(const char *path, struct mach_header_64 *header, int fd, void* filePtr) {
+    NSString* errorChangeUUID = LCParseMachO([execFromPath.path UTF8String], false, ^(const char *path, struct mach_header_64 *header, int fd, void* filePtr, uint64_t size) {
         LCChangeMachOUUID(header);
     });
     if (errorChangeUUID) {
@@ -373,14 +371,11 @@
     }
     
     // we don't care about errors when removing unnecessary files. errors occur probably because the file does not exist
-    // we remove the extension and all sidestore/stikjit helper stuff for secondary LCs
+    // we remove the extension and all sidestore stuff
     [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"PlugIns"] error:nil];
-    [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Frameworks/StikJIT.framework"] error:nil];
-    [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Frameworks/StikJITHeadless.framework"] error:nil];
     [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Frameworks/SideStoreSupport.framework"] error:nil];
     [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Frameworks/SideStore.framework"] error:nil];
     [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Frameworks/SideStoreApp.framework"] error:nil];
-    [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Frameworks/StikDebugApp.framework"] error:nil];
     [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Intents.intentdefinition"] error:nil];
     [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"ViewApp.intentdefinition"] error:nil];
     [manager removeItemAtURL:[appBundlePath URLByAppendingPathComponent:@"Metadata.appintents"] error:nil];
@@ -408,17 +403,9 @@
 }
 
 + (NSString *)getVersionInfo {
-#if LC_ULTIMATE_DEBUG
-    NSString *edition = @"Ultimate Debug";
-#elif LC_ENABLE_BUILTIN_STIKJIT
-    NSString *edition = @"Ultimate";
-#else
-    NSString *edition = @"Performance";
-#endif
-    return [NSString stringWithFormat:@"Version %@-%@ (%@)",
+    return [NSString stringWithFormat:@"Version %@-%@",
             NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"],
-            NSBundle.mainBundle.infoDictionary[@"LCVersionInfo"],
-            edition];
+            NSBundle.mainBundle.infoDictionary[@"LCVersionInfo"]];
 }
 
 + (NSData*)bookmarkForURL:(NSURL*) url {

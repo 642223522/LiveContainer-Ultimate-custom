@@ -111,7 +111,19 @@ void SideStoreMyAppsViewController_hook_viewDidload(UICollectionViewController* 
     if(!SideStoreMyAppsViewController_orig_viewDidload) return;
     SideStoreMyAppsViewController_orig_viewDidload(self, cmd);
     
-    [LCSharedUtils addReturnToLiveContainerButtonToNavigationItem:self.navigationItem];
+    UIImage *escapeImage = [UIImage systemImageNamed:@"escape"];
+    UIBarButtonItem *escapeItem = [[UIBarButtonItem alloc] initWithImage:escapeImage
+                                                                   style:UIBarButtonItemStylePlain
+                                                                  target:self
+                                                                  action:@selector(escapeButtonTapped:)];
+        
+    NSMutableArray* oldToolBarItems = [self.navigationItem.leftBarButtonItems mutableCopy];
+    [oldToolBarItems addObject:escapeItem];
+    self.navigationItem.leftBarButtonItems = oldToolBarItems;
+}
+
+void SideStoreMyAppsViewController_hook_escapeButtonTapped(UICollectionViewController* self, SEL cmd, id target) {
+    [LCSharedUtils launchToGuestAppWithClassicMode:0];
 }
 
 
@@ -201,6 +213,7 @@ void installSideStoreHooks(void) {
         Method viewDidLoadMethod = class_getInstanceMethod(PrivClass(MyAppsViewController), @selector(viewDidLoad));
         SideStoreMyAppsViewController_orig_viewDidload = (void (*)(UICollectionViewController *, SEL))method_getImplementation(viewDidLoadMethod);
         method_setImplementation(viewDidLoadMethod, (IMP)SideStoreMyAppsViewController_hook_viewDidload);
+        class_addMethod(PrivClass(MyAppsViewController), @selector(escapeButtonTapped:), (IMP)SideStoreMyAppsViewController_hook_escapeButtonTapped, "v@:@");
         
         // add version number
         SSVersionWindows = [NSMutableDictionary dictionary];

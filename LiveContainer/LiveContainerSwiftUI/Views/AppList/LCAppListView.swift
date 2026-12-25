@@ -7,9 +7,7 @@
 
 import Combine
 import SwiftUI
-import UIKit
 import UniformTypeIdentifiers
-import SideStoreSupport
 
 class SearchContext: ObservableObject {
     @Published var query: String = ""
@@ -38,393 +36,10 @@ struct AppReplaceOption : Hashable {
     var appToReplace: LCAppModel?
 }
 
-@objc(LCBuiltInThemeHostBridge)
-@MainActor
-final class LCBuiltInThemeHostBridge: NSObject {
-    private final class ExportDelegate: NSObject, UIDocumentPickerDelegate, UIAdaptivePresentationControllerDelegate {
-        private var tempDirectory: URL?
-
-        init(tempDirectory: URL) {
-            self.tempDirectory = tempDirectory
-            super.init()
-        }
-
-        private func cleanup() {
-            if let dir = tempDirectory {
-                try? FileManager.default.removeItem(at: dir)
-                tempDirectory = nil
-            }
-            LCBuiltInThemeHostBridge.activeExportDelegate = nil
-        }
-
-        func documentPicker(_ controller: UIDocumentPickerViewController, didPickDocumentsAt urls: [URL]) {
-            cleanup()
-        }
-
-        func documentPickerWasCancelled(_ controller: UIDocumentPickerViewController) {
-            cleanup()
-        }
-
-        func presentationControllerDidDismiss(_ presentationController: UIPresentationController) {
-            cleanup()
-        }
-    }
-
-    private static var hostView: LCAppListView?
-    private static var activeExportDelegate: ExportDelegate?
-
-    static func registerHost(_ view: LCAppListView) {
-        hostView = view
-    }
-
-    private static func normalizedPath(_ path: String?) -> String? {
-        guard let path, !path.isEmpty else { return nil }
-        return URL(fileURLWithPath: path).standardizedFileURL.resolvingSymlinksInPath().path
-    }
-
-    private static func findAppModel(bundlePath: String, folderName: String, isShared: Bool) -> LCAppModel? {
-        let model = DataManager.shared.model
-        let allApps = model.apps + model.hiddenApps
-        if let targetNorm = normalizedPath(bundlePath) {
-            if let exact = allApps.first(where: { normalizedPath($0.appInfo.bundlePath()) == targetNorm }) {
-                return exact
-            }
-        }
-        return allApps.first {
-            ($0.appInfo.relativeBundlePath ?? "") == folderName && $0.uiIsShared == isShared
-        }
-    }
-
-    @objc(isHiddenAppUnlocked)
-    static func isHiddenAppUnlocked() -> Bool {
-        return DataManager.shared.model.isHiddenAppUnlocked
-    }
-
-    @objc(setHiddenAppUnlocked:)
-    static func setHiddenAppUnlocked(_ unlocked: Bool) {
-        DataManager.shared.model.isHiddenAppUnlocked = unlocked
-    }
-
-    @objc(shouldLaunchInMultitaskForBundlePath:folderName:isShared:)
-    static func shouldLaunchInMultitask(bundlePath: String, folderName: String, isShared: Bool) -> Bool {
-        guard let appModel = findAppModel(bundlePath: bundlePath, folderName: folderName, isShared: isShared) else {
-            return false
-        }
-        return appModel.shouldLaunchInMultitaskMode
-    }
-
-    @objc(selectedContainerFolderForBundlePath:folderName:isShared:)
-    static func selectedContainerFolder(bundlePath: String, folderName: String, isShared: Bool) -> String? {
-        guard let appModel = findAppModel(bundlePath: bundlePath, folderName: folderName, isShared: isShared) else {
-            return nil
-        }
-        return appModel.uiSelectedContainer?.folderName ?? appModel.uiDefaultDataFolder
-    }
-
-    @objc(selectContainerFolder:forBundlePath:folderName:isShared:)
-    static func selectContainerFolder(_ containerFolder: String, bundlePath: String, folderName: String, isShared: Bool) -> Bool {
-        guard let appModel = findAppModel(bundlePath: bundlePath, folderName: folderName, isShared: isShared) else {
-            return false
-        }
-        guard let target = appModel.uiContainers.first(where: { $0.folderName == containerFolder }) else {
-            return false
-        }
-        appModel.uiSelectedContainer = target
-        return true
-    }
-
-    @objc(launchAppWithBundlePath:folderName:isShared:containerFolder:multitask:forceJIT:completion:)
-    static func launchApp(
-        bundlePath: String,
-        folderName: String,
-        isShared: Bool,
-        containerFolder: String?,
-        multitask: NSNumber?,
-        forceJIT: NSNumber?,
-        completion: @escaping (Bool, String?) -> Void
-    ) {
-        guard let appModel = findAppModel(bundlePath: bundlePath, folderName: folderName, isShared: isShared) else {
-            completion(false, "无法在主列表中定位该应用，请刷新后重试。")
-            return
-        }
-        if appModel.delegate == nil, let host = hostView {
-            appModel.delegate = host
-        }
-        Task { @MainActor in
-            if appModel.appInfo.isLocked && !DataManager.shared.model.isHiddenAppUnlocked {
-                do {
-                    if !(try await LCUtils.authenticateUser()) {
-                        completion(false, nil)
-                        return
-                    }
-                } catch {
-                    completion(false, error.localizedDescription)
-                    return
-                }
-            }
-            do {
-                let targetContainer = (containerFolder?.isEmpty == false) ? containerFolder : appModel.uiSelectedContainer?.folderName
-                try await appModel.runApp(
-                    multitask: multitask?.boolValue,
-                    containerFolderName: targetContainer,
-                    forceJIT: forceJIT?.boolValue
-                )
-                completion(true, nil)
-            } catch {
-                completion(false, error.localizedDescription)
-            }
-        }
-    }
-
-    @objc(setAppHidden:bundlePath:folderName:isShared:)
-    static func setAppHidden(_ hidden: Bool, bundlePath: String, folderName: String, isShared: Bool) -> Bool {
-        guard let appModel = findAppModel(bundlePath: bundlePath, folderName: folderName, isShared: isShared) else {
-            return false
-        }
-        appModel.appInfo.isHidden = hidden
-        appModel.uiIsHidden = hidden
-        if hidden {
-            appModel.appInfo.isLocked = true
-            appModel.uiIsLocked = true
-        }
-        let sharedModel = DataManager.shared.model
-        let schemes = (appModel.appInfo.urlSchemes() as? [Any]) ?? []
-        if hidden {
-            sharedModel.apps.removeAll { $0 == appModel }
-            if !sharedModel.hiddenApps.contains(appModel) {
-                sharedModel.hiddenApps.append(appModel)
-            }
-            if !schemes.isEmpty {
-                UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes").removeObjects(in: schemes)
-            }
-        } else {
-            sharedModel.hiddenApps.removeAll { $0 == appModel }
-            if !sharedModel.apps.contains(appModel) {
-                sharedModel.apps.append(appModel)
-            }
-            if !schemes.isEmpty {
-                UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes").addObjects(from: schemes)
-            }
-        }
-        return true
-    }
-
-    @objc(openAppSettingsForBundlePath:folderName:isShared:)
-    static func openAppSettings(bundlePath: String, folderName: String, isShared: Bool) -> Bool {
-        guard let host = hostView,
-              let appModel = findAppModel(bundlePath: bundlePath, folderName: folderName, isShared: isShared) else {
-            return false
-        }
-        if appModel.delegate == nil {
-            appModel.delegate = host
-        }
-        host.openNavigationView(view: AnyView(LCAppSettingsView(model: appModel)))
-        return true
-    }
-
-    @objc(saveAppIconForBundlePath:folderName:isShared:presenter:)
-    static func saveAppIcon(bundlePath: String, folderName: String, isShared: Bool, presenter: UIViewController) {
-        guard let host = hostView,
-              let appModel = findAppModel(bundlePath: bundlePath, folderName: folderName, isShared: isShared) else {
-            return
-        }
-        Task { @MainActor in
-            guard let style = await host.promptForGeneratedIconStyle() else {
-                return
-            }
-            var tempDir: URL? = nil
-            do {
-                guard let image = appModel.appInfo.generateLiveContainerWrappedIcon(with: style),
-                      let imageData = image.pngData() else {
-                    throw CocoaError(.fileWriteUnknown)
-                }
-                let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
-                try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
-                tempDir = dir
-
-                let rawName = appModel.appInfo.displayName() ?? appModel.displayName
-                let safeName = rawName.replacingOccurrences(of: "/", with: "_")
-                let fileURL = dir.appendingPathComponent("\(safeName) Icon.png")
-                try imageData.write(to: fileURL, options: .atomic)
-
-                guard presenter.viewIfLoaded?.window != nil, presenter.presentedViewController == nil else {
-                    try? FileManager.default.removeItem(at: dir)
-                    return
-                }
-
-                let del = ExportDelegate(tempDirectory: dir)
-                activeExportDelegate = del
-                let documentPicker = UIDocumentPickerViewController(forExporting: [fileURL], asCopy: true)
-                documentPicker.delegate = del
-                documentPicker.presentationController?.delegate = del
-                presenter.present(documentPicker, animated: true)
-            } catch {
-                if let dir = tempDir {
-                    try? FileManager.default.removeItem(at: dir)
-                }
-                presenter.showError(error.localizedDescription)
-            }
-        }
-    }
-
-    @objc(createAppClipForBundlePath:folderName:isShared:containerFolder:)
-    static func createAppClip(bundlePath: String, folderName: String, isShared: Bool, containerFolder: String?) {
-        guard let host = hostView,
-              let appModel = findAppModel(bundlePath: bundlePath, folderName: folderName, isShared: isShared) else {
-            return
-        }
-        Task { @MainActor in
-            guard let style = await host.promptForGeneratedIconStyle() else {
-                return
-            }
-            do {
-                let targetContainer = (containerFolder?.isEmpty == false) ? containerFolder : appModel.uiSelectedContainer?.folderName
-                guard let profile = appModel.appInfo.generateWebClipConfig(withContainerId: targetContainer, iconStyle: style) else {
-                    throw CocoaError(.propertyListWriteInvalid)
-                }
-                let data = try PropertyListSerialization.data(fromPropertyList: profile, format: .xml, options: 0)
-                host.installMdm(data: data)
-            } catch {
-                host.errorInfo = error.localizedDescription
-                host.errorShow = true
-            }
-        }
-    }
-
-    @objc(uninstallAppForBundlePath:folderName:isShared:presenter:completion:)
-    static func uninstallApp(
-        bundlePath: String,
-        folderName: String,
-        isShared: Bool,
-        presenter: UIViewController,
-        completion: @escaping (Bool, String?) -> Void
-    ) {
-        guard !isShared,
-              let appModel = findAppModel(bundlePath: bundlePath, folderName: folderName, isShared: isShared) else {
-            completion(false, "找不到可卸载的私有应用。")
-            return
-        }
-        Task { @MainActor in
-            let appInfo = appModel.appInfo
-            let displayName = appInfo.displayName() ?? appModel.displayName
-            let shouldUninstall = await presenter.presentConfirmation(
-                title: "lc.appBanner.confirmUninstallTitle".loc,
-                message: "lc.appBanner.confirmUninstallMsg %@".localizeWithFormat(displayName),
-                confirmTitle: "lc.appBanner.uninstall".loc,
-                cancelTitle: "lc.common.cancel".loc
-            )
-            guard shouldUninstall == true else {
-                completion(false, nil)
-                return
-            }
-
-            var shouldRemoveAppFolders = false
-            let containers = appInfo.containers
-            if !containers.isEmpty {
-                shouldRemoveAppFolders = await presenter.presentConfirmation(
-                    title: "lc.appBanner.deleteDataTitle".loc,
-                    message: "lc.appBanner.deleteDataMsg %@".localizeWithFormat(displayName),
-                    confirmTitle: "lc.common.delete".loc,
-                    cancelTitle: "lc.common.no".loc
-                ) == true
-            }
-
-            do {
-                guard let resolvedBundlePath = appInfo.bundlePath() else {
-                    throw CocoaError(.fileNoSuchFile)
-                }
-                let fm = FileManager.default
-                try fm.removeItem(atPath: resolvedBundlePath)
-
-                let sharedModel = DataManager.shared.model
-                sharedModel.apps.removeAll { $0 == appModel }
-                sharedModel.hiddenApps.removeAll { $0 == appModel }
-
-                if shouldRemoveAppFolders {
-                    for container in containers {
-                        let dataUUID = container.folderName
-                        let dataDir = LCPath.dataPath.appendingPathComponent(dataUUID)
-                        if fm.fileExists(atPath: dataDir.path) {
-                            try fm.removeItem(at: dataDir)
-                        }
-                        LCUtils.removeAppKeychain(dataUUID: dataUUID)
-                        sharedModel.appDataFolderNames.removeAll { $0 == dataUUID }
-                    }
-                }
-                completion(true, nil)
-            } catch {
-                completion(false, error.localizedDescription)
-            }
-        }
-    }
-}
-
-private struct LCBuiltInAnimeLauncherView: UIViewControllerRepresentable {
-    let hostView: LCAppListView
-    @Environment(\.isSearching) private var isSearching
-
-    final class Coordinator {
-        var lastIsSearching = false
-    }
-
-    func makeCoordinator() -> Coordinator {
-        Coordinator()
-    }
-
-    func makeUIViewController(context: Context) -> UIViewController {
-        context.coordinator.lastIsSearching = isSearching
-        LCBuiltInThemeHostBridge.registerHost(hostView)
-        if let cls = NSClassFromString("LCATLauncherViewController") as? UIViewController.Type {
-            return cls.init()
-        }
-        return UIViewController()
-    }
-
-    func updateUIViewController(_ uiViewController: UIViewController, context: Context) {
-        LCBuiltInThemeHostBridge.registerHost(hostView)
-        if context.coordinator.lastIsSearching != isSearching {
-            context.coordinator.lastIsSearching = isSearching
-            let settleSel = NSSelectorFromString("scheduleNavigationGeometrySettlePass")
-            if uiViewController.responds(to: settleSel) {
-                uiViewController.perform(settleSel)
-            } else {
-                let syncSel = NSSelectorFromString("syncWithHostNavigationGeometry")
-                if uiViewController.responds(to: syncSel) {
-                    uiViewController.perform(syncSel)
-                }
-            }
-        }
-    }
-
-    static func dismantleUIViewController(_ uiViewController: UIViewController, coordinator: Coordinator) {
-        let suspendSel = NSSelectorFromString("suspendForBackgroundOrMultitask:")
-        if uiViewController.responds(to: suspendSel) {
-            let imp = uiViewController.method(for: suspendSel)
-            typealias SuspendFunc = @convention(c) (AnyObject, Selector, Bool) -> Void
-            let fn = unsafeBitCast(imp, to: SuspendFunc.self)
-            fn(uiViewController, suspendSel, false)
-        }
-        let restoreSel = NSSelectorFromString("restoreHostBarsIfNeeded")
-        if uiViewController.responds(to: restoreSel) {
-            uiViewController.perform(restoreSel)
-        }
-    }
-}
-
 struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var didAppear = false
     // ipa choosing stuff
     @State var choosingIPA = false
-    // Custom v30: ID-sign install via embedded SideStore core.
-    @State var choosingIDIPA = false
-    @State var idInstallResult: String? = nil
-    // Custom v33: keep/remove-extensions prompt before ID install.
-    @State var idInstallPendingURL: URL? = nil
-    @State var idInstallExtensionCount: Int = 0
-    @State var showIDExtensionPrompt = false
-    // Custom v35: self-overwrite ID install prompt + auto-exit.
-    @State var idSelfInstallPending: (url: URL, extensionChoice: String)? = nil
-    @State var showIDSelfInstallPrompt = false
     @State var errorShow = false
     @State var errorInfo = ""
     
@@ -457,31 +72,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var isNavigationActive = false
     
     @State private var helpPresent = false
-
+    
     @State private var customSortViewPresent = false
-
-    // Custom v10 container home state.
-    @AppStorage("LCContainerViewMode", store: LCUtils.appGroupUserDefault) private var containerViewMode = "grid"
-    @State private var selectedCategory: String? = nil
-    // Custom v36: home-screen style horizontal paging grid.
-    @State private var gridPage = 0
-    @State private var storePresent = false
-    @State private var categoryManagePresent = false
-    @State private var pendingSourceURL: URL? = nil
-    @ObservedObject private var categoryManager = LCCategoryManager.shared
     
     @EnvironmentObject private var sharedModel : SharedModel
     @EnvironmentObject private var sharedAppSortManager : LCAppSortManager
     
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
-    @AppStorage(LCBuiltInModulesManager.animeThemeEnabledKey) private var builtInAnimeThemeEnabled = true
-    @State private var builtInThemeRevision = 0
-
-    private var shouldRenderBuiltInAnimeTheme: Bool {
-        _ = builtInThemeRevision
-        return LCBuiltInModulesManager.isAnimeThemeBundled && builtInAnimeThemeEnabled && LCBuiltInModulesManager.isAnimeThemeLoaded
-    }
+    @AppStorage("LCContainerGridMode") private var gridMode = false
+    @State private var containerFilter = 0 // 0 all, 1 shared, 2 local
     
     @State private var isViewAppeared = false
     
@@ -495,9 +95,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     var filteredApps: [LCAppModel] {
-        var apps = sortedApps
-        if let selectedCategory, categoryManager.allCategories.contains(selectedCategory) {
-            apps = apps.filter { categoryManager.category(for: $0) == selectedCategory }
+        let apps = sortedApps.filter { app in
+            containerFilter == 0 || (containerFilter == 1) == app.uiIsShared
         }
         if searchContext.debouncedQuery.isEmpty {
             return apps
@@ -527,187 +126,190 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     
     var body: some View {
         NavigationView {
-            Group {
-                if shouldRenderBuiltInAnimeTheme {
-                    ZStack {
-                        NavigationLink(
-                            destination: navigateTo,
-                            isActive: $isNavigationActive,
-                            label: {
-                                EmptyView()
-                        })
-                        .hidden()
-
-                        LCBuiltInAnimeLauncherView(hostView: self)
-                            .ignoresSafeArea()
+            ScrollView {
+                NavigationLink(
+                    destination: navigateTo,
+                    isActive: $isNavigationActive,
+                    label: {
+                        EmptyView()
+                })
+                .hidden()
+                
+                HStack(spacing: 8) {
+                    ForEach([(0, "全部"), (1, "共享"), (2, "本地")], id: \.0) { item in
+                        Button(item.1) { containerFilter = item.0 }
+                            .buttonStyle(.bordered)
+                            .tint(containerFilter == item.0 ? .accentColor : .gray)
                     }
+                    Spacer()
+                }
+                .padding(.horizontal)
+                if gridMode {
+                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 12)], spacing: 12) {
+                        ForEach(filteredApps, id: \.self) { app in
+                            LCAppBanner(appModel: app, delegate: self)
+                        }
+                    }
+                    .padding()
                 } else {
-                    // Custom v10: Gnoix-style container home.
-                    ZStack {
-                        // Custom V2: container wallpaper behind
-                        // grid and list alike.
-                        LCContainerWallpaperBackground()
-                        VStack(spacing: 10) {
-                            containerHeader
-                            categoryChipsRow
-                            NavigationLink(
-                                destination: navigateTo,
-                                isActive: $isNavigationActive,
-                                label: {
-                                    EmptyView()
-                            })
-                            .hidden()
-                            // Custom v36: grid mode pages horizontally
-                            // like the iOS home screen (swipe left/
-                            // right, dots below); list mode keeps
-                            // the vertical scroll.
-                            if containerViewMode == "grid" {
-                                pagingGridContent
-                            } else {
-                                ScrollView {
-                                    appsContent
-                                    hiddenAppsContent
-                                    appCounterText
-                                    if sharedModel.multiLCStatus == 2 {
-                                        Text("lc.appList.manageInPrimaryTip".loc).foregroundStyle(.gray).padding()
-                                    }
+                    LazyVStack {
+                        ForEach(filteredApps, id: \.self) { app in
+                            LCAppBanner(appModel: app, delegate: self)
+                        }
+                        .transition(.scale)
+                    }
+                    .padding()
+                }
+                .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
+
+                VStack {
+                    if LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
+                        if sharedModel.isHiddenAppUnlocked {
+                            LazyVStack {
+                                HStack {
+                                    Text("lc.appList.hiddenApps".loc)
+                                        .font(.system(.title2).bold())
+                                    Spacer()
                                 }
-                                .coordinateSpace(name: "scroll")
+                                
+                                ForEach(filteredHiddenApps, id: \.self) { app in
+                                    LCAppBanner(appModel: app, delegate: self)
+                                }
+                                .transition(.scale)
+                                
+                            }
+                            .padding()
+                            .transition(.opacity)
+                            .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenApps)
+                            
+                            if sharedModel.hiddenApps.count == 0 {
+                                Text("lc.appList.hideAppTip".loc)
+                                    .foregroundStyle(.gray)
                             }
                         }
-                    }
-                    .onAppear {
-                        onAppear()
-                        if sharedAppSortManager.sortedApps.isEmpty && !sharedModel.apps.isEmpty {
-                            sharedAppSortManager.sortedApps = sharedAppSortManager.getSortedApps(
-                                sharedModel.apps,
-                                sortType: sharedAppSortManager.appSortType,
-                                customSortOrder: sharedAppSortManager.customSortOrder
-                            )
+                    } else if sharedModel.hiddenApps.count > 0 {
+                        LazyVStack {
+                            HStack {
+                                Text("lc.appList.hiddenApps".loc)
+                                    .font(.system(.title2).bold())
+                                Spacer()
+                            }
+                            ForEach(filteredHiddenApps, id: \.self) { app in
+                                if sharedModel.isHiddenAppUnlocked {
+                                    LCAppBanner(appModel: app, delegate: self)
+                                } else {
+                                    LCAppSkeletonBanner()
+                                        .onTapGesture {
+                                            Task { await authenticateUser() }
+                                        }
+                                }
+                            }
+                            .animation(.easeInOut, value: sharedModel.isHiddenAppUnlocked)
                         }
+                        .padding()
+                        .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredHiddenApps)
                     }
+
+                    let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
+                    Text(appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(appCount) : (sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2".loc : "lc.appList.installTip".loc))
+                        .padding(.horizontal)
+                        .foregroundStyle(.gray)
+                        .animation(searchContext.isTyping ? nil : .easeInOut, value: appCount)
+                        .onTapGesture(count: 3) {
+                            Task { await authenticateUser() }
+                        }
+                }.animation(searchContext.isTyping ? nil : .easeInOut, value: LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding"))
+
+                if sharedModel.multiLCStatus == 2 {
+                    Text("lc.appList.manageInPrimaryTip".loc).foregroundStyle(.gray).padding()
                 }
+
             }
             .navigationBarProgressBar(show:$installprogressVisible, progress: $installProgressPercentage)
+            .coordinateSpace(name: "scroll")
             .onAppear {
                 if !didAppear {
                     onAppear()
                 }
             }
-            .onReceive(NotificationCenter.default.publisher(for: LCBuiltInModulesManager.themeModeDidChangeNotification)) { _ in
-                builtInAnimeThemeEnabled = LCBuiltInModulesManager.isAnimeThemeEnabled
-                builtInThemeRevision += 1
-            }
             
-            .navigationTitle("容器".loc)
+            .navigationTitle("lc.appList.myApps".loc)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if UserDefaults.sideStoreExist() || UserDefaults.stikDebugExist() {
-                        HStack(spacing: 12) {
-                            if UserDefaults.sideStoreExist() {
-                                Button {
-                                    if LCLoopbackPolicy.isSideStoreAutoCheckEnabled {
-                                        LCUtils.openSideStoreWithLoopbackCheck(delegate: self, autoRefreshAll: false)
-                                    } else {
-                                        LCUtils.openSideStore(delegate: self)
-                                    }
-                                } label: {
-                                    IconImageView(icon: BuiltInSideStoreAppInfo.shared.iconIsDarkIcon(darkModeIcon))
-                                        .frame(width: UIFont.preferredFont(forTextStyle: .body).lineHeight, height: UIFont.preferredFont(forTextStyle: .body).lineHeight)
-                                }
-                                .contextMenu {
-                                    Button {
-                                        LCUtils.openSideStoreWithLoopbackCheck(delegate: self, autoRefreshAll: true)
-                                    } label: {
-                                        Label("一键检测回环并刷新全部应用".loc, systemImage: "arrow.triangle.2.circlepath")
-                                    }
-                                    Button {
-                                        LCUtils.openSideStore(delegate: self)
-                                    } label: {
-                                        Label("直接打开内置 SideStore（跳过检测）".loc, systemImage: "arrow.up.forward.app")
-                                    }
-                                }
+                    if sharedModel.multiLCStatus != 2 {
+                        if !installprogressVisible {
+                            Menu {
+                                
+                                Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus", action: {
+                                    choosingIPA = true
+                                })
+                                Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus", action: {
+                                    Task{ await startInstallFromUrl() }
+                                })
+                            } label: {
+                                Label("add", systemImage: "plus")
                             }
-                            if UserDefaults.stikDebugExist() {
-                                Button {
-                                    // Custom v24: JIT (StikDebug) button tap
-                                    // defaults to multitask launch (user
-                                    // 2026-12-16); classic stays in menu.
-                                    LCUtils.openStikDebug(delegate: self, multitask: true)
-                                } label: {
-                                    IconImageView(icon: BuiltInStikDebugAppInfo.shared.iconIsDarkIcon(darkModeIcon))
-                                        .frame(width: UIFont.preferredFont(forTextStyle: .body).lineHeight, height: UIFont.preferredFont(forTextStyle: .body).lineHeight)
-                                }
-                                .contextMenu {
-                                    Button {
-                                        LCUtils.openStikDebug(delegate: self, multitask: false)
-                                    } label: {
-                                        Label("前台完整模式（支持 SideStore 安装的应用）".loc, systemImage: "arrow.up.forward.app")
-                                    }
-                                    Button {
-                                        LCUtils.openStikDebug(delegate: self, multitask: true)
-                                    } label: {
-                                        Label("多任务浮窗模式".loc, systemImage: "macwindow")
-                                    }
-                                }
-                            }
+                            
+                        } else {
+                            ProgressView().progressViewStyle(.circular).padding(.horizontal, 8)
+                        }
+                    }
+                }
+                ToolbarItem(placement: .topBarLeading) {
+                    if(UserDefaults.sideStoreExist()) {
+                        Button {
+                            LCUtils.openSideStore(delegate: self)
+                        } label: {
+                            IconImageView(icon: BuiltInSideStoreAppInfo.shared.iconIsDarkIcon(darkModeIcon))
+                                .frame(width: UIFont.preferredFont(forTextStyle: .body).lineHeight, height: UIFont.preferredFont(forTextStyle: .body).lineHeight)
+
                         }
                     } else {
                         Button("Help", systemImage: "questionmark") {
                             helpPresent = true
                         }
                     }
+                    
+
                 }
                 
-                // Custom V7 (user 2026-12-18 23:08): store /
-                // view-mode / add as separate topBarTrailing
-                // items like the 模块 page, so the system puts
-                // them in the top-right edge rail under the
-                // battery (V6 floating overlay covered apps).
-                if !shouldRenderBuiltInAnimeTheme {
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            storePresent = true
-                        } label: {
-                            Label("商店".loc, systemImage: "storefront")
-                                .labelStyle(.iconOnly)
-                        }
-                        .accessibilityLabel("商店".loc)
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button {
+                        gridMode.toggle()
+                    } label: {
+                        Label(gridMode ? "列表" : "网格", systemImage: gridMode ? "list.bullet" : "square.grid.2x2")
                     }
-                    ToolbarItem(placement: .topBarTrailing) {
-                        Button {
-                            containerViewMode = containerViewMode == "grid" ? "list" : "grid"
-                        } label: {
-                            Label("列表/网格切换".loc, systemImage: containerViewMode == "grid" ? "list.bullet" : "square.grid.2x2")
-                                .labelStyle(.iconOnly)
-                        }
-                        .accessibilityLabel("列表/网格切换".loc)
-                    }
-                    if sharedModel.multiLCStatus != 2 {
-                        ToolbarItem(placement: .topBarTrailing) {
-                            if installprogressVisible {
-                                ProgressView().progressViewStyle(.circular)
-                            } else {
-                                Menu {
-                                    Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus") {
-                                        choosingIPA = true
-                                    }
-                                    Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus") {
-                                        Task { await startInstallFromUrl() }
-                                    }
-                                    Button("lc.appList.openLink".loc, systemImage: "link") {
-                                        Task { await onOpenWebViewTapped() }
-                                    }
-                                    Button("ID 签名安装", systemImage: "person.badge.key") {
-                                        choosingIDIPA = true
-                                    }
-                                } label: {
-                                    Label("add", systemImage: "plus")
-                                        .labelStyle(.iconOnly)
-                                }
-                                .accessibilityLabel("添加".loc)
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("lc.appList.openLink".loc, systemImage: "link", action: {
+                        Task { await onOpenWebViewTapped() }
+                    })
+                }
+                
+                ToolbarItem(placement: .topBarTrailing) {
+                    Menu {
+                        Picker("Sort by", selection: $sharedAppSortManager.appSortType) {
+                            ForEach(AppSortType.allCases, id: \.self) { sortType in
+                                Label(sortType.displayName, systemImage: sortType.systemImage)
+                                    .tag(sortType)
                             }
                         }
+                        .onChange(of: sharedAppSortManager.appSortType) { newValue in
+                            if sharedAppSortManager.appSortType == .custom {
+                                customSortViewPresent = true
+                            }
+                        }
+                        if sharedAppSortManager.appSortType == .custom {
+                            Divider()
+                            
+                            Button {
+                                customSortViewPresent = true
+                            } label: {
+                                Label("lc.appList.sort.customManage".loc, systemImage: "slider.horizontal.3")
+                            }
+                        }
+                    } label: {
+                        Label("Sort by", systemImage: "line.3.horizontal.decrease.circle")
                     }
                 }
             }
@@ -727,73 +329,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }, onDismiss: {
             choosingIPA = false
         })
-        .betterFileImporter(isPresented: $choosingIDIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
-            // Custom v33: ask keep/remove extensions like
-            // SideStore does (headless install silently removed
-            // excess extensions before).
-            let url = fileUrls[0]
-            let scoped = url.startAccessingSecurityScopedResource()
-            let extensionCount = LCCertSignIPAPeek.peek(url)?.extensionCount ?? 0
-            if scoped { url.stopAccessingSecurityScopedResource() }
-            if extensionCount > 0 {
-                idInstallPendingURL = url
-                idInstallExtensionCount = extensionCount
-                showIDExtensionPrompt = true
-            } else {
-                Task { await startIDSignInstall(url, extensionChoice: "") }
-            }
-        }, onDismiss: {
-            choosingIDIPA = false
-        })
-        .confirmationDialog("保留扩展？", isPresented: $showIDExtensionPrompt, titleVisibility: .visible) {
-            Button("保留扩展（用主描述文件）") {
-                if let url = idInstallPendingURL {
-                    Task { await startIDSignInstall(url, extensionChoice: "use-main-profile") }
-                }
-                idInstallPendingURL = nil
-            }
-            Button("保留扩展（逐个注册）") {
-                if let url = idInstallPendingURL {
-                    Task { await startIDSignInstall(url, extensionChoice: "keep-all") }
-                }
-                idInstallPendingURL = nil
-            }
-            Button("移除扩展", role: .destructive) {
-                if let url = idInstallPendingURL {
-                    Task { await startIDSignInstall(url, extensionChoice: "remove-all") }
-                }
-                idInstallPendingURL = nil
-            }
-            Button("取消", role: .cancel) {
-                idInstallPendingURL = nil
-            }
-        } message: {
-            Text("这个 IPA 带 \(idInstallExtensionCount) 个扩展。保留扩展会占用更多 App ID 名额；用主描述文件不额外占名额。")
-        }
-        // Custom v35: big persistent modal, only a button
-        // dismisses it; only for installing LC itself.
-        .alert("覆盖安装本容器？", isPresented: $showIDSelfInstallPrompt) {
-            Button("继续安装，提交后自动退出") {
-                if let pending = idSelfInstallPending {
-                    idSelfInstallPending = nil
-                    Task { await runIDSignInstall(pending.url, extensionChoice: pending.extensionChoice, autoExitWhenSubmitted: true) }
-                }
-            }
-            Button("取消", role: .cancel) { idSelfInstallPending = nil }
-        } message: {
-            Text("装的是 LiveContainer 本身。系统要等本应用退出才完成替换；继续后安装提交到系统会自动退出本应用，稍等一下再重新打开就是新版。")
-        }
-        .alert("ID 签名安装", isPresented: Binding(
-            get: { idInstallResult != nil },
-            set: { if !$0 { idInstallResult = nil } }
-        )) {
-            Button("lc.common.ok".loc) { idInstallResult = nil }
-            if idInstallResult?.contains("退出 LiveContainer") == true {
-                Button("现在退出 LiveContainer") { exit(0) }
-            }
-        } message: {
-            Text(idInstallResult ?? "")
-        }
         .alert("lc.appList.installation".loc, isPresented: $installReplaceAlert.show) {
             ForEach(installOptions, id: \.self) { installOption in
                 Button(role: installOption.isReplace ? .destructive : nil, action: {
@@ -889,14 +424,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $customSortViewPresent) {
             LCCustomSortView()
         }
-        .sheet(isPresented: $storePresent, onDismiss: {
-            pendingSourceURL = nil
-        }) {
-            LCSourcesView(showsCloseButton: true, initialDeepLink: pendingSourceURL)
-        }
-        .sheet(isPresented: $categoryManagePresent) {
-            LCCategoryManageView()
-        }
         .onAppear() {
             if !isViewAppeared {
                 if let webpageUrlStr = UserDefaults.standard.string(forKey: "webPageToOpen") {
@@ -933,16 +460,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 Task { await installFromUrl(urlStr: installUrl.absoluteString) }
             }
         }
-        // Custom v35: cert-sign 安装到容器 parks the IPA in the
-        // shared model; consume it here once this page is mounted
-        // and selected, through the same installFromUrl path the
-        // container + file install uses.
-        .onChange(of: sharedModel.pendingContainerInstallURL) { _ in
-            consumePendingContainerInstall()
-        }
-        .onChange(of: sharedModel.selectedTab) { tab in
-            if tab == .apps { consumePendingContainerInstall() }
-        }
+        .searchable(text: $searchContext.query)
 
     }
     
@@ -1082,86 +600,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
 
     
-    // Custom v30: copy picked IPA into guest Documents/
-    // LCInstallInbox and run embedded SideStore ID-sign install
-    // headlessly. Same account/cert pool; quota and pipeline
-    // errors surface honestly. Temp copy always cleaned up.
-    func startIDSignInstall(_ fileURL: URL, extensionChoice: String) async {
-        // Custom v35: warn BEFORE installing over ourselves and
-        // offer auto-exit once submitted; previously the only
-        // hint came after the 90s watchdog, so it looked hung.
-        let scopedPeek = fileURL.startAccessingSecurityScopedResource()
-        let targetBundleID = LCCertSignIPAPeek.peek(fileURL)?.bundleID ?? ""
-        if scopedPeek { fileURL.stopAccessingSecurityScopedResource() }
-        if !targetBundleID.isEmpty && targetBundleID == Bundle.main.bundleIdentifier {
-            idSelfInstallPending = (url: fileURL, extensionChoice: extensionChoice)
-            showIDSelfInstallPrompt = true
-            return
-        }
-        await runIDSignInstall(fileURL, extensionChoice: extensionChoice, autoExitWhenSubmitted: false)
-    }
-
-    func consumePendingContainerInstall() {
-        guard sharedModel.selectedTab == .apps,
-              let url = sharedModel.pendingContainerInstallURL else { return }
-        sharedModel.pendingContainerInstallURL = nil
-        let completion = sharedModel.pendingContainerInstallCompletion
-        sharedModel.pendingContainerInstallCompletion = nil
-        Task {
-            await installFromUrl(urlStr: url.absoluteString)
-            completion?()
-        }
-    }
-
-    func runIDSignInstall(_ fileURL: URL, extensionChoice: String, autoExitWhenSubmitted: Bool) async {
-        installprogressVisible = true
-        installProgressPercentage = 0
-        defer {
-            installprogressVisible = false
-            installProgressPercentage = 0
-        }
-        let inbox = LCPath.docPath
-            .appendingPathComponent("SideStore", isDirectory: true)
-            .appendingPathComponent("Documents", isDirectory: true)
-            .appendingPathComponent("LCInstallInbox", isDirectory: true)
-        let fileName = fileURL.lastPathComponent
-        let destination = inbox.appendingPathComponent(fileName)
-        do {
-            try FileManager.default.createDirectory(at: inbox, withIntermediateDirectories: true)
-            try? FileManager.default.removeItem(at: destination)
-            let scoped = fileURL.startAccessingSecurityScopedResource()
-            defer { if scoped { fileURL.stopAccessingSecurityScopedResource() } }
-            try FileManager.default.copyItem(at: fileURL, to: destination)
-        } catch {
-            idInstallResult = "复制安装文件失败：\(error.localizedDescription)"
-            return
-        }
-        defer { try? FileManager.default.removeItem(at: destination) }
-        let isSelfOverwrite = autoExitWhenSubmitted
-        var autoExitScheduled = false
-        do {
-            let submittedToSystem = try await HostSigningClient.installIPA(
-                fileName: fileName, extensionChoice: extensionChoice) { value in
-                Task { @MainActor in
-                    installProgressPercentage = Float(value)
-                    // Custom v35: submitted to installd — exit so
-                    // iOS can finish replacing us.
-                    if autoExitWhenSubmitted && value >= 0.98 && !autoExitScheduled {
-                        autoExitScheduled = true
-                        DispatchQueue.main.asyncAfter(deadline: .now() + 2) { exit(0) }
-                    }
-                }
-            }
-            if submittedToSystem || isSelfOverwrite {
-                idInstallResult = "已提交系统安装。装的是覆盖本容器，退出 LiveContainer（划掉或退到桌面等一下）后系统会完成替换，临时文件已删除。"
-            } else {
-                idInstallResult = "ID 签名安装完成，临时文件已删除"
-            }
-        } catch {
-            idInstallResult = "ID 签名安装失败：\(error.localizedDescription)（临时文件已删除）"
-        }
-    }
-
     func startInstallApp(_ fileUrl:URL) async {
         do {
             self.installprogressVisible = true
@@ -1316,11 +754,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } else {
             // enable SDK version spoof by defalut
             finalNewApp.spoofSDKVersion = true
-            // Custom v10: new guest installs default the three 修复 toggles on
-            // （修复文件导入 / 修复本地通知 / 修复后台处理任务）.
-            finalNewApp.fixFilePickerNew = true
-            finalNewApp.fixLocalNotification = true
-            finalNewApp.fixBackgroundTaskIdentifiers = true
         }
         finalNewApp.installationDate = Date.now
         
@@ -1604,10 +1037,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
         
         if appFound == nil && bundleId == "builtinSideStore" {
-            appFound = LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared, delegate: self)
-        }
-        if appFound == nil && bundleId == "builtinStikDebug" {
-            appFound = LCAppModel(appInfo: BuiltInStikDebugAppInfo.shared, delegate: self)
+            appFound = LCAppModel(appInfo: BuiltInSideStoreAppInfo.shared)
         }
         
         if isFoundAppLocked && !sharedModel.isHiddenAppUnlocked {
@@ -1655,28 +1085,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
 
     func jitLaunch(withScript script: String, appName: String, classicMode: UInt) async {
-        let defaults = LCUtils.appGroupUserDefault
-        let rawEnabler = defaults.object(forKey: "LCJITEnablerType") != nil
-            ? defaults.integer(forKey: "LCJITEnablerType")
-            : LCEditionInfo.defaultJITEnabler.rawValue
-        let externalInstalled = await MainActor.run { LCUtils.isExternalStikDebugInstalled() }
-        if let enabler = JITEnablerType(rawValue: rawEnabler),
-           LCUtils.shouldUseBuiltInStikJIT(for: enabler, externalStikDebugInstalled: externalInstalled) {
-            var failureMessage = ""
-            let ok = await LCUtils.askForJIT(withScript: script, appName: appName, classicMode: classicMode) { msg in
-                failureMessage = msg
-            }
-            if !ok {
-                UserDefaults.standard.removeObject(forKey: "selected")
-                UserDefaults.standard.removeObject(forKey: "selectedContainer")
-                await MainActor.run {
-                    self.errorInfo = failureMessage.isEmpty ? "内置 StikJIT / StikDebug 启动前检查失败。" : failureMessage
-                    self.errorShow = true
-                }
-            }
-            return
-        }
-
         await MainActor.run {
             jitLog = ""
         }
@@ -1701,73 +1109,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     func jitLaunch(withPID pid: Int, withScript script: String? = nil, appName: String) async {
-        let defaults = LCUtils.appGroupUserDefault
-        let rawEnabler = defaults.object(forKey: "LCJITEnablerType") != nil
-            ? defaults.integer(forKey: "LCJITEnablerType")
-            : LCEditionInfo.defaultJITEnabler.rawValue
-        let externalInstalled = await MainActor.run { LCUtils.isExternalStikDebugInstalled() }
-        if let enabler = JITEnablerType(rawValue: rawEnabler),
-           LCUtils.shouldUseBuiltInStikJIT(for: enabler, externalStikDebugInstalled: externalInstalled) {
-            let hostScheme = LCUtils.appUrlScheme() ?? "livecontainer"
-            let docPath = LCPath.docPath.path
-            let matchedModel = (sharedModel.apps + sharedModel.hiddenApps).first {
-                $0.appInfo.displayName() == appName || $0.appInfo.bundleIdentifier() == appName
-            }
-            let appForceScript = (matchedModel?.appInfo.info()?["lcForceJITScript"] as? Bool) ?? false
-            let forceScript = appForceScript || defaults.bool(forKey: "LCStikJITForceScript")
-            var resolvedScript = script ?? ""
-            if resolvedScript == "auto" || resolvedScript.isEmpty {
-                let bundleDirName = matchedModel?.appInfo.bundlePath().map {
-                    URL(fileURLWithPath: $0).deletingPathExtension().lastPathComponent
-                } ?? ""
-                let candidates = [
-                    appName,
-                    bundleDirName,
-                    matchedModel?.appInfo.bundleIdentifier() ?? "",
-                    (matchedModel?.appInfo.info()?["CFBundleName"] as? String) ?? "",
-                    (matchedModel?.appInfo.info()?["CFBundleExecutable"] as? String) ?? "",
-                ]
-                var autoMatched = ""
-                for cand in candidates where !cand.isEmpty {
-                    let s = NSExtension.autoStikDebugScript(forAppName: cand) ?? ""
-                    if !s.isEmpty {
-                        autoMatched = s
-                        break
-                    }
-                }
-                if autoMatched.isEmpty && enabler != .StikJITHeadless && NSExtension.isTXMDevice() {
-                    autoMatched = "/Frameworks/StikJIT.framework/universal.js"
-                }
-                resolvedScript = autoMatched
-            }
-            let finalScript = resolvedScript
-            let errText: String? = await withCheckedContinuation { continuation in
-                DispatchQueue.global(qos: .userInitiated).async {
-                    let err = NSExtension.spawnStikJIT(
-                        withHostURLScheme: hostScheme,
-                        docPath: docPath,
-                        script: finalScript,
-                        forceScript: forceScript,
-                        targetPID: pid_t(pid)
-                    )
-                    continuation.resume(returning: err)
-                }
-            }
-            if let errText, !errText.isEmpty {
-                await MainActor.run {
-                    self.errorInfo = errText
-                    self.errorShow = true
-                }
-            }
-            return
-        }
-
         await MainActor.run {
-            let normalizedExternalScript = LCPerformanceOptimizer.externalJITScriptData(from: script)
-            let encodedData = normalizedExternalScript?.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
+            let encodedData = script?.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed)
                 
             
-            if let jitEnabler = JITEnablerType(rawValue: rawEnabler) {
+            if let jitEnabler = JITEnablerType(rawValue: LCUtils.appGroupUserDefault.integer(forKey: "LCJITEnablerType")) {
                 if jitEnabler == .StosDebug || jitEnabler == .StosDebugLC {
                     let encoded = encodedData.map { "&script=\($0)" } ?? ""
                     if jitEnabler == .StosDebugLC {
@@ -1849,22 +1195,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             Task { await installFromUrl(urlStr: url.absoluteString) }
             return
         }
-
-        if url.host == "source" {
-            pendingSourceURL = url
-            storePresent = true
-            return
-        }
         
         if url.scheme == "sidestore" && UserDefaults.sideStoreExist() {
             UserDefaults.standard.setValue(url.absoluteString, forKey: "launchAppUrlScheme")
             LCUtils.openSideStore(delegate: self)
-            return
-        }
-
-        let incomingScheme = url.scheme?.lowercased() ?? ""
-        if (incomingScheme == "stikdebug" || incomingScheme == "stikjit") && UserDefaults.stikDebugExist() {
-            LCUtils.openStikDebug(delegate: self, multitask: false, urlStr: url.absoluteString)
             return
         }
         
@@ -1926,423 +1260,4 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
 extension View {
     func apply<V: View>(@ViewBuilder _ block: (Self) -> V) -> V { block(self) }
-}
-
-// MARK: - Custom v10 container home helpers
-
-extension LCAppListView {
-
-    var containerHeader: some View {
-        HStack(spacing: 10) {
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .foregroundStyle(.secondary)
-                TextField("搜索应用…".loc, text: $searchContext.query)
-                    .autocapitalization(.none)
-                    .disableAutocorrection(true)
-                if !searchContext.query.isEmpty {
-                    Button {
-                        searchContext.query = ""
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundStyle(.secondary)
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 12)
-            .padding(.vertical, 9)
-            .background(
-                RoundedRectangle(cornerRadius: 12)
-                    .fill(Color(uiColor: UIColor.secondarySystemBackground))
-            )
-
-            // Custom v13: signing days remaining beside the search bar.
-            LCSigningDaysPill()
-
-            NavigationLink {
-                LCLazyNavigationDestination {
-                    LCSandboxSettingsView()
-                }
-            } label: {
-                Label("容器设置".loc, systemImage: "shield.lefthalf.filled")
-                    .font(.system(size: 14, weight: .semibold))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 12)
-                            .fill(Color(uiColor: UIColor.secondarySystemBackground))
-                    )
-            }
-            .buttonStyle(.plain)
-        }
-        .padding(.horizontal)
-        .padding(.top, 8)
-    }
-
-    var categoryChipsRow: some View {
-        ScrollView(.horizontal, showsIndicators: false) {
-            HStack(spacing: 8) {
-                Menu {
-                    Picker("排序".loc, selection: $sharedAppSortManager.appSortType) {
-                        ForEach(AppSortType.allCases, id: \.self) { sortType in
-                            Label(sortType.displayName, systemImage: sortType.systemImage)
-                                .tag(sortType)
-                        }
-                    }
-                    if sharedAppSortManager.appSortType == .custom {
-                        Divider()
-                        Button {
-                            customSortViewPresent = true
-                        } label: {
-                            Label("lc.appList.sort.customManage".loc, systemImage: "slider.horizontal.3")
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Image(systemName: "arrow.up.arrow.down")
-                        Text(sharedAppSortManager.appSortType.displayName)
-                        Image(systemName: "chevron.down")
-                            .font(.system(size: 10))
-                    }
-                    .font(.system(size: 14))
-                    .padding(.horizontal, 12)
-                    .padding(.vertical, 7)
-                    .background(
-                        Capsule().fill(Color(uiColor: UIColor.secondarySystemBackground))
-                    )
-                    .foregroundColor(Color(uiColor: UIColor.label))
-                }
-                .onChange(of: sharedAppSortManager.appSortType) { newValue in
-                    if newValue == .custom {
-                        customSortViewPresent = true
-                    }
-                }
-
-                LCCategoryChip(title: "全部".loc, selected: selectedCategory == nil) {
-                    selectedCategory = nil
-                }
-                ForEach(categoryManager.allCategories, id: \.self) { category in
-                    LCCategoryChip(title: category, selected: selectedCategory == category) {
-                        selectedCategory = selectedCategory == category ? nil : category
-                    }
-                }
-                Button {
-                    categoryManagePresent = true
-                } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 14, weight: .semibold))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(
-                            Capsule().fill(Color(uiColor: UIColor.secondarySystemBackground))
-                        )
-                        .foregroundColor(Color(uiColor: UIColor.label))
-                }
-                .buttonStyle(.plain)
-                Button {
-                    categoryManagePresent = true
-                } label: {
-                    Label("管理".loc, systemImage: "slider.horizontal.3")
-                        .font(.system(size: 14))
-                        .padding(.horizontal, 12)
-                        .padding(.vertical, 7)
-                        .background(
-                            Capsule().fill(Color(uiColor: UIColor.secondarySystemBackground))
-                        )
-                        .foregroundColor(Color(uiColor: UIColor.label))
-                }
-                .buttonStyle(.plain)
-            }
-            .padding(.horizontal)
-        }
-    }
-
-    private var appCounterText: some View {
-        let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
-        return Text(appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(appCount) : (sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2".loc : "lc.appList.installTip".loc))
-            .padding(.horizontal)
-            .foregroundStyle(.gray)
-            .onTapGesture(count: 3) {
-                Task { await authenticateUser() }
-            }
-    }
-
-    /// Custom v36: home-screen paging grid. Page size follows
-    /// the actual area (foldable inner/outer, split view):
-    /// columns from width, rows from height, cell ~76x98.
-    /// Unlocked hidden apps join the pages; locked hidden apps
-    /// collapse to a tap-to-unlock banner under the dots.
-    @ViewBuilder
-    var pagingGridContent: some View {
-        GeometryReader { geo in
-            let columns = max(1, Int((geo.size.width - 32 + 12) / 88))
-            let rows = max(1, Int((geo.size.height - 70 + 16) / 114))
-            let perPage = max(1, columns * rows)
-            let apps = filteredApps + (sharedModel.isHiddenAppUnlocked ? filteredHiddenApps : [])
-            let pages: [[LCAppModel]] = stride(from: 0, to: max(apps.count, 1), by: perPage).map {
-                Array(apps[$0..<min($0 + perPage, apps.count)])
-            }
-            VStack(spacing: 6) {
-                TabView(selection: $gridPage) {
-                    ForEach(Array(pages.enumerated()), id: \.offset) { index, pageApps in
-                        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns),
-                                  alignment: .leading, spacing: 16) {
-                            ForEach(pageApps, id: \.self) { app in
-                                LCAppGridCell(model: app)
-                                    .onTapGesture { launchGuest(app) }
-                                    .contextMenu { appContextMenu(app) }
-                            }
-                        }
-                        .padding(.horizontal, 16)
-                        .padding(.top, 4)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
-                        .tag(index)
-                    }
-                }
-                .tabViewStyle(.page(indexDisplayMode: .never))
-                if pages.count > 1 {
-                    HStack(spacing: 7) {
-                        ForEach(pages.indices, id: \.self) { index in
-                            Circle()
-                                .fill(index == gridPage ? Color.primary : Color.secondary.opacity(0.35))
-                                .frame(width: 7, height: 7)
-                        }
-                    }
-                    .padding(.vertical, 2)
-                }
-                if !sharedModel.isHiddenAppUnlocked && sharedModel.hiddenApps.count > 0 {
-                    Text("lc.appList.hiddenApps".loc)
-                        .font(.footnote)
-                        .foregroundStyle(.secondary)
-                        .onTapGesture {
-                            Task { await authenticateUser() }
-                        }
-                }
-                appCounterText
-                    .font(.footnote)
-                if sharedModel.multiLCStatus == 2 {
-                    Text("lc.appList.manageInPrimaryTip".loc)
-                        .font(.footnote)
-                        .foregroundStyle(.gray)
-                }
-            }
-            .onChange(of: pages.count) { count in
-                if gridPage >= count { gridPage = max(0, count - 1) }
-            }
-            .onChange(of: searchContext.debouncedQuery) { _ in gridPage = 0 }
-            .onChange(of: selectedCategory) { _ in gridPage = 0 }
-        }
-    }
-
-    @ViewBuilder
-    var appsContent: some View {
-        if containerViewMode == "list" {
-            LazyVStack(spacing: 12) {
-                ForEach(filteredApps, id: \.self) { app in
-                    LCAppListCard(model: app) {
-                        launchGuest(app)
-                    }
-                    .onTapGesture {
-                        launchGuest(app)
-                    }
-                    .contextMenu { appContextMenu(app) }
-                }
-            }
-            .padding()
-        } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 12)], spacing: 16) {
-                ForEach(filteredApps, id: \.self) { app in
-                    LCAppGridCell(model: app)
-                        .onTapGesture {
-                            launchGuest(app)
-                        }
-                        .contextMenu { appContextMenu(app) }
-                }
-            }
-            .padding()
-        }
-    }
-
-    @ViewBuilder
-    var hiddenAppsContent: some View {
-        if LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
-            if sharedModel.isHiddenAppUnlocked {
-                VStack(alignment: .leading) {
-                    HStack {
-                        Text("lc.appList.hiddenApps".loc)
-                            .font(.system(.title2).bold())
-                        Spacer()
-                    }
-                    .padding(.horizontal)
-                    hiddenAppsGridOrList
-                    if sharedModel.hiddenApps.count == 0 {
-                        Text("lc.appList.hideAppTip".loc)
-                            .foregroundStyle(.gray)
-                            .padding(.horizontal)
-                    }
-                }
-            }
-        } else if sharedModel.hiddenApps.count > 0 {
-            VStack(alignment: .leading) {
-                HStack {
-                    Text("lc.appList.hiddenApps".loc)
-                        .font(.system(.title2).bold())
-                    Spacer()
-                }
-                .padding(.horizontal)
-                if sharedModel.isHiddenAppUnlocked {
-                    hiddenAppsGridOrList
-                } else {
-                    LazyVStack {
-                        ForEach(filteredHiddenApps, id: \.self) { _ in
-                            LCAppSkeletonBanner()
-                        }
-                    }
-                    .padding()
-                    .onTapGesture {
-                        Task { await authenticateUser() }
-                    }
-                }
-            }
-        }
-    }
-
-    @ViewBuilder
-    var hiddenAppsGridOrList: some View {
-        if containerViewMode == "list" {
-            LazyVStack(spacing: 12) {
-                ForEach(filteredHiddenApps, id: \.self) { app in
-                    LCAppListCard(model: app) {
-                        launchGuest(app)
-                    }
-                    .onTapGesture {
-                        launchGuest(app)
-                    }
-                    .contextMenu { appContextMenu(app) }
-                }
-            }
-            .padding()
-        } else {
-            LazyVGrid(columns: [GridItem(.adaptive(minimum: 76), spacing: 12)], spacing: 16) {
-                ForEach(filteredHiddenApps, id: \.self) { app in
-                    LCAppGridCell(model: app)
-                        .onTapGesture {
-                            launchGuest(app)
-                        }
-                        .contextMenu { appContextMenu(app) }
-                }
-            }
-            .padding()
-        }
-    }
-
-    @ViewBuilder
-    func appContextMenu(_ app: LCAppModel) -> some View {
-        // Custom v11: label the two launch entries by mode (both read
-        // 「启动」 before); add 游戏设置 next to 应用设置， scoped to app.
-        Button {
-            launchGuest(app)
-        } label: {
-            Label(app.shouldLaunchInMultitaskMode ? "多任务启动".loc : "经典启动".loc,
-                  systemImage: app.shouldLaunchInMultitaskMode ? "macwindow.badge.plus" : "play.fill")
-        }
-        if #available(iOS 16.0, *) {
-            Button {
-                launchGuest(app, multitask: !app.shouldLaunchInMultitaskMode)
-            } label: {
-                Label(app.shouldLaunchInMultitaskMode ? "经典启动".loc : "多任务启动".loc,
-                      systemImage: app.shouldLaunchInMultitaskMode ? "play.fill" : "macwindow.badge.plus")
-            }
-        }
-        Button {
-            if app.delegate == nil {
-                app.delegate = self
-            }
-            openNavigationView(view: AnyView(LCAppSettingsView(model: app)))
-        } label: {
-            Label("应用设置".loc, systemImage: "gearshape")
-        }
-        Button {
-            if let id = LCCategoryManager.uniqueId(for: app) {
-                UserDefaults.standard.set(id, forKey: "LCGameSettingsAppId")
-                UserDefaults.standard.set("", forKey: "LCGameSettingsContainer")
-                UserDefaults.standard.set("", forKey: "LCGameSettingsTid")
-            }
-            openNavigationView(view: AnyView(LCGameSettingsView()))
-        } label: {
-            Label("游戏设置".loc, systemImage: "gamecontroller")
-        }
-        if !app.uiIsShared, let folderName = app.uiSelectedContainer?.folderName,
-           let url = URL(string: "shareddocuments://\(LCPath.dataPath.path)/\(folderName)") {
-            Button {
-                UIApplication.shared.open(url)
-            } label: {
-                Label("lc.appBanner.openDataFolder".loc, systemImage: "folder")
-            }
-        }
-        // Custom v20: 分类 entry replaced by red 删除卸载 (user
-        // 2026-12-15: no way to delete guests; category management
-        // stays via 管理）. Uses the existing uninstall flow with its
-        // confirm + delete-data dialogs; running guest stopped first.
-        if !app.uiIsShared {
-            Button(role: .destructive) {
-                deleteGuest(app)
-            } label: {
-                Label("删除卸载".loc, systemImage: "trash")
-            }
-        }
-    }
-
-    func deleteGuest(_ app: LCAppModel) {
-        let containerIds = app.appInfo.containers.map { $0.folderName }
-        LCRunningGuestRegistry.shared.killGuests(dataUUIDs: containerIds)
-        guard let bundlePath = app.appInfo.bundlePath(),
-              let presenter = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene })
-                .first(where: { $0.activationState == .foregroundActive })?
-                .keyWindow?.rootViewController else {
-            return
-        }
-        // Give the killed guest a beat to die before files go away.
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) {
-            LCBuiltInThemeHostBridge.uninstallApp(
-                bundlePath: bundlePath,
-                folderName: app.appInfo.relativeBundlePath ?? "",
-                isShared: app.uiIsShared,
-                presenter: presenter
-            ) { success, error in
-                if !success, let error {
-                    let alert = UIAlertController(title: "删除失败".loc, message: error, preferredStyle: .alert)
-                    alert.addAction(UIAlertAction(title: "lc.common.ok".loc, style: .default))
-                    presenter.present(alert, animated: true)
-                }
-            }
-        }
-    }
-
-    func launchGuest(_ app: LCAppModel, multitask: Bool? = nil) {
-        if app.delegate == nil {
-            app.delegate = self
-        }
-        Task {
-            if app.appInfo.isLocked && !sharedModel.isHiddenAppUnlocked {
-                do {
-                    if !(try await LCUtils.authenticateUser()) {
-                        return
-                    }
-                } catch {
-                    errorInfo = error.localizedDescription
-                    errorShow = true
-                    return
-                }
-            }
-            do {
-                try await app.runApp(multitask: multitask)
-            } catch {
-                errorInfo = error.localizedDescription
-                errorShow = true
-            }
-        }
-    }
 }

@@ -279,39 +279,24 @@ CGImageRef loadCGImageFromURL(NSURL *url) {
 }
 
 @implementation UIImage(LiveContainer)
-
 + (instancetype)generateIconForBundleURL:(NSURL*)url style:(GeneratedIconStyle)style hasBorder:(BOOL)hasBorder {
-    if (!url) return nil;
     static dispatch_once_t onceToken;
-    static BOOL iconServicesReady = NO;
     dispatch_once(&onceToken, ^{
         iconsNeedToGenerateOriginalIcon = [NSMutableSet new];
-
+        
         void* handle = dlopen("/System/Library/PrivateFrameworks/IconServices.framework/IconServices", RTLD_LAZY|RTLD_GLOBAL);
-        if (!handle) return;
+        assert(handle);
 
         Class isBundleClass = PrivClass(ISBundleIcon);
-        Method originalGetProviderMethod = isBundleClass ? class_getInstanceMethod(isBundleClass, @selector(makeResourceProvider)) : NULL;
-        Method fakeGetProviderMethod = class_getInstanceMethod(ISBundleIconFake.class, @selector(makeResourceProvider));
-        if (!originalGetProviderMethod || !fakeGetProviderMethod) return;
+        Method originalGetProviderMethod = class_getInstanceMethod(isBundleClass, @selector(makeResourceProvider));
         class_addMethod(isBundleClass, @selector(makeResourceProviderOrignal), method_getImplementation(originalGetProviderMethod), method_getTypeEncoding(originalGetProviderMethod));
-        method_exchangeImplementations(originalGetProviderMethod, fakeGetProviderMethod);
+        method_exchangeImplementations(originalGetProviderMethod, class_getInstanceMethod(ISBundleIconFake.class, @selector(makeResourceProvider)));
 
         // stop IFBundle from trying to connect to lsd database
-        Method platformMethod = PrivClass(IFBundle) ? class_getInstanceMethod(PrivClass(IFBundle), @selector(platform)) : NULL;
-        Method fakePlatformMethod = class_getInstanceMethod(IFBundleFake.class, @selector(platform));
-        if (platformMethod && fakePlatformMethod) {
-            method_exchangeImplementations(platformMethod, fakePlatformMethod);
-        }
+        method_exchangeImplementations(class_getInstanceMethod(PrivClass(IFBundle), @selector(platform)), class_getInstanceMethod(IFBundleFake.class, @selector(platform)));
         // stop LSBundleIcon from trying to connect to lsd database
-        Method recordInitMethod = PrivClass(LSApplicationRecord) ? class_getInstanceMethod(PrivClass(LSApplicationRecord), @selector(initWithURL:allowPlaceholder:error:)) : NULL;
-        Method fakeRecordInitMethod = class_getInstanceMethod(LSApplicationRecordFake.class, @selector(initWithURL:allowPlaceholder:error:));
-        if (recordInitMethod && fakeRecordInitMethod) {
-            method_exchangeImplementations(recordInitMethod, fakeRecordInitMethod);
-        }
-        iconServicesReady = YES;
+        method_exchangeImplementations(class_getInstanceMethod(PrivClass(LSApplicationRecord), @selector(initWithURL:allowPlaceholder:error:)), class_getInstanceMethod(LSApplicationRecordFake.class, @selector(initWithURL:allowPlaceholder:error:)));
     });
-    if (!iconServicesReady) return nil;
     
     if(@available(iOS 18.0, *)) {
         
@@ -321,10 +306,8 @@ CGImageRef loadCGImageFromURL(NSURL *url) {
     
     ISBundleIcon* icon = [[PrivClass(ISBundleIcon) alloc] initWithBundleURL:url];
     ISImageDescriptor *descriptor = [PrivClass(ISImageDescriptor) imageDescriptorNamed:@"com.apple.IconServices.ImageDescriptor.HomeScreen"];
-    if (!icon || !descriptor) return nil;
-
+    
     ISGenerationRequest* request = [[PrivClass(ISGenerationRequest) alloc] init];
-    if (!request) return nil;
     [request setIcon:(ISConcreteIcon*)icon];
     [request setImageDescriptor:descriptor];
     
@@ -357,13 +340,12 @@ CGImageRef loadCGImageFromURL(NSURL *url) {
     }
     
     IFImage* ifImage = [request generateImageReturningRecordIdentifiers:nil];
-    CGImageRef imageRef = ifImage ? [ifImage CGImage] : NULL;
-
+    CGImageRef imageRef = [ifImage CGImage];
+    
     if(style == Original) {
         [iconsNeedToGenerateOriginalIcon removeObject:icon];
     }
 
-    if (!imageRef) return nil;
     return [UIImage imageWithCGImage:imageRef];
 }
 

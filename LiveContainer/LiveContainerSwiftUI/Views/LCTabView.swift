@@ -22,32 +22,32 @@ struct LCTabView: View {
     let pub = NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
     
     var body: some View {
-        // Custom v10: three bottom tabs like Gnoix — 容器 / 插件 / LC设置.
-        // The store （商店） moved to a right-side entry on the container
-        // page and opens as a sheet.
         TabView(selection: $sharedModel.selectedTab) {
+            if DataManager.shared.model.multiLCStatus != 2 {
+                LCStoreRootView(installer: { fileURL, _, _ in
+                    NotificationCenter.default.post(name: NSNotification.InstallAppNotification, object: ["url": fileURL])
+                })
+                    .tabItem {
+                        Label("lc.tabView.sources".loc, systemImage: "books.vertical")
+                    }
+                    .tag(LCTabIdentifier.sources)
+            }
             LCAppListView()
                 .tabItem {
-                    Label("容器".loc, systemImage: "square.stack.3d.up.fill")
+                    Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill")
                 }
                 .tag(LCTabIdentifier.apps)
-            // Custom v32: 证书签名 tab between 容器 and 插件.
-            LCCertSignView()
-                .tabItem {
-                    Label("证书签名", systemImage: "checkmark.seal")
-                }
-                .tag(LCTabIdentifier.certSign)
             if DataManager.shared.model.multiLCStatus != 2 {
                 LCTweaksView()
                     .tabItem{
-                        Label("插件".loc, systemImage: "wrench.and.screwdriver")
+                        Label("lc.tabView.tweaks".loc, systemImage: "wrench.and.screwdriver")
                     }
                     .tag(LCTabIdentifier.tweaks)
             }
-
+            
             LCSettingsView()
                 .tabItem {
-                    Label("LC设置".loc, systemImage: "gearshape.fill")
+                    Label("lc.tabView.settings".loc, systemImage: "gearshape.fill")
                 }
                 .tag(LCTabIdentifier.settings)
         }
@@ -103,8 +103,6 @@ struct LCTabView: View {
             checkAndSaveBundleId()
             checkGetTaskAllow()
             checkPrivateContainerBookmark()
-            LCHostBuiltInModules.registerCertSignModule { AnyView(LCCertSignView()) }
-            LCHostPluginLoader.shared.loadEnabledPlugins()
         }
         .onReceive(pub) { out in
             if let scene1 = sceneDelegate.window?.windowScene, let scene2 = out.object as? UIWindowScene, scene1 == scene2 {
@@ -114,23 +112,7 @@ struct LCTabView: View {
             }
         }
         .onOpenURL { url in
-            let host = url.host?.lowercased() ?? ""
-            if LCCellularRefreshCoordinator.shared.handleIncomingURL(url) { return }
-            if host == "airplane-jit-ready" || host == "vpn-callback" {
-                LCLocalDevVPNCoordinator.shared.resumePendingLaunchIfReady(requireActiveTunnel: true, waitForSettle: true)
-                return
-            }
-            if host == "enable-jit-pid" {
-                handleForwardedMultitaskJITURL(url: url)
-                return
-            }
-            LCLocalDevVPNCoordinator.shared.resumePendingLaunchIfReady(requireActiveTunnel: false, waitForSettle: true)
             dispatchURL(url: url)
-        }
-        .onChange(of: scenePhase) { newPhase in
-            if newPhase == .active {
-                LCLocalDevVPNCoordinator.shared.resumePendingLaunchIfReady(requireActiveTunnel: true, waitForSettle: true)
-            }
         }
     }
     
@@ -140,8 +122,7 @@ struct LCTabView: View {
                 sharedModel.selectedTab = .apps
                 break
             }
-            let incomingScheme = url.scheme?.lowercased() ?? ""
-            if incomingScheme == "sidestore" || incomingScheme == "stikdebug" || incomingScheme == "stikjit" {
+            if url.scheme?.lowercased() == "sidestore" {
                 sharedModel.selectedTab = .apps
                 break
             }
@@ -155,12 +136,8 @@ struct LCTabView: View {
                 sharedModel.selectedTab = .apps
             case "certificate":
                 sharedModel.selectedTab = .settings
-            case "cert-sign":
-                // Custom V2: share-extension 导入证书签名 lands here.
-                sharedModel.selectedTab = .certSign
             case "source":
-                // Store is a sheet on the container page now.
-                sharedModel.selectedTab = .apps
+                sharedModel.selectedTab = .sources
             default:
                 return
             }
@@ -168,71 +145,6 @@ struct LCTabView: View {
         } while(false)
 
         sharedModel.deepLink = url
-    }
-
-    func handleForwardedMultitaskJITURL(url: URL) {
-        guard let comp = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
-            return
-        }
-        var targetPID: Int32 = 0
-        var script = ""
-        var appName = ""
-        var bundleId = ""
-        var explicitForce = false
-        for item in comp.queryItems ?? [] {
-            let k = item.name.lowercased()
-            let v = item.value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
-            guard !v.isEmpty else { continue }
-            switch k {
-            case "pid":
-                if let p = Int32(v), p > 0 { targetPID = p }
-            case "script":
-                script = v
-            case "app-name", "appname":
-                appName = v
-            case "bundle-id", "bundleid":
-                bundleId = v
-            case "force":
-                explicitForce = (v == "1" || v.lowercased() == "true")
-            default:
-                break
-            }
-        }
-        guard targetPID > 0 else { return }
-        if NSExtension.hasActiveInteractiveJIT(forPID: targetPID) {
-            return
-        }
-        let defaults = LCUtils.appGroupUserDefault
-        if script.isEmpty || script == "auto" {
-            var matched = ""
-            for candidate in [appName, bundleId] where !candidate.isEmpty {
-                let res = NSExtension.autoStikDebugScript(forAppName: candidate) ?? ""
-                if !res.isEmpty {
-                    matched = res
-                    break
-                }
-            }
-            script = matched
-        }
-        let hostScheme = LCUtils.appUrlScheme() ?? "livecontainer"
-        let docPath = LCPath.docPath.path
-        let forceScript = explicitForce || !script.isEmpty || defaults.bool(forKey: "LCStikJITForceScript")
-        let finalScript = script
-        DispatchQueue.global(qos: .userInitiated).async {
-            let err = NSExtension.spawnStikJIT(
-                withHostURLScheme: hostScheme,
-                docPath: docPath,
-                script: finalScript,
-                forceScript: forceScript,
-                targetPID: targetPID
-            )
-            if let err, !err.isEmpty {
-                DispatchQueue.main.async {
-                    self.errorInfo = "内置 StikDebug 启用多任务 JIT 失败：\(err)"
-                    self.errorShow = true
-                }
-            }
-        }
     }
     
     func closeDuplicatedWindow() {

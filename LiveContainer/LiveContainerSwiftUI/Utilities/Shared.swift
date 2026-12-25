@@ -20,9 +20,6 @@ struct LCPath {
     public static let dataPath = docPath.appendingPathComponent("Data/Application")
     public static let appGroupPath = docPath.appendingPathComponent("Data/AppGroup")
     public static let tweakPath = docPath.appendingPathComponent("Tweaks")
-    public static let stikJITDir = docPath.appendingPathComponent("StikJIT")
-    public static let pairingFilePath = stikJITDir.appendingPathComponent("pairingFile.plist")
-    public static let sideStorePairingFilePath = docPath.appendingPathComponent("SideStore/Documents/ALTPairingFile.mobiledevicepairing")
     
     public static let lcGroupDocPath = {
         let fm = FileManager()
@@ -58,15 +55,6 @@ struct LCPath {
 class SharedModel: ObservableObject {
     @Published var selectedTab: LCTabIdentifier = .apps
     @Published var deepLink: URL?
-    // Custom v35: cert-sign 安装到容器 hand-off. The cert tab
-    // parks the IPA here and switches tabs; the container page
-    // consumes it once mounted (notification timing raced the
-    // tab switch / result alert and the install never started).
-    @Published var pendingContainerInstallURL: URL?
-    // Custom v37: run after the pending container install
-    // finishes (cert-sign 安装后自动删除 waits for completion
-    // instead of a timer that could delete the source mid-unzip).
-    var pendingContainerInstallCompletion: (() -> Void)?
     
     @Published var isHiddenAppUnlocked = false
     @Published var developerMode = false
@@ -167,12 +155,28 @@ extension String: @retroactive Error {}
 extension String: @retroactive LocalizedError {
     public var errorDescription: String? { return self }
         
+    private static var enBundle : Bundle? = {
+        let language = "en"
+        let path = Bundle.main.path(forResource:language, ofType: "lproj")
+        let bundle = Bundle(path: path!)
+        return bundle
+    }()
+    
     var loc: String {
-        LCSharedUtils.localizedAppString(forKey: self)
+        let message = NSLocalizedString(self, comment: "")
+        if message != self {
+            return message
+        }
+
+        if let forcedString = String.enBundle?.localizedString(forKey: self, value: nil, table: nil){
+            return forcedString
+        }else {
+            return self
+        }
     }
     
     func localizeWithFormat(_ arguments: CVarArg...) -> String{
-        String(format: loc, locale: Locale(identifier: LCSharedUtils.appLanguage()), arguments: arguments)
+        String.localizedStringWithFormat(self.loc, arguments)
     }
     
     func sanitizeNonACSII() -> String  {
@@ -303,8 +307,6 @@ extension NSNotification {
 public enum LCTabIdentifier: Hashable {
     case sources
     case apps
-    // Custom v32: p12 certificate signing tab.
-    case certSign
     case tweaks
     case settings
 }

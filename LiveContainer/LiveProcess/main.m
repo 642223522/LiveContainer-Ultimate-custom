@@ -49,12 +49,11 @@ int LiveProcessMain(int argc, char *argv[]) {
     NSString *customPayloadDylib = appInfo[@"customPayloadDylib"];
     if(customPayloadDylib) {
         void *handle = dlopen(customPayloadDylib.fileSystemRepresentation, RTLD_LAZY);
-        NSCAssert(handle, @"Failed to load custom payload dylib %@: %s", customPayloadDylib, dlerror());
+        NSCAssert(appInfo, @"Failed to load custom payload dylib at path: %@", customPayloadDylib);
         
         NSString *customPayloadEntry = appInfo[@"customPayloadEntry"];
         NSCAssert(customPayloadEntry, @"Missing customPayloadEntry");
         int (*payloadEntry)(int, char **, char **, char **) = dlsym(handle, customPayloadEntry.UTF8String);
-        NSCAssert(payloadEntry, @"Could not find customPayloadEntry %@", customPayloadEntry);
         return payloadEntry(argc, argv, _envp, _apple);
     }
     
@@ -98,10 +97,6 @@ int LiveProcessMain(int argc, char *argv[]) {
         LiveProcessSideStoreHandler.shared.server = proxy;
         LiveProcessSideStoreHandler.shared.connection = connection;
         
-    } else if ([appInfo[@"selected"] isEqualToString:@"builtinStikDebug"]) {
-        if (access && bookmarkedUrls.count > 0) {
-            [lcUserDefaults setObject:bookmarkedUrls.firstObject.path forKey:@"specifiedStikDebugContainerPath"];
-        }
     }
 
     
@@ -111,7 +106,7 @@ int LiveProcessMain(int argc, char *argv[]) {
 // this is our fake UIApplicationMain called from _xpc_objc_uimain (xpc_main)
 __attribute__((visibility("default")))
 int UIApplicationMain(int argc, char * argv[], NSString * principalClassName, NSString * delegateClassName) {
-    exit(LiveProcessMain(argc, argv));
+    return LiveProcessMain(argc, argv);
 }
 
 // NSExtensionMain will load UIKit and call UIApplicationMain, so we need to redirect it to our fake one
@@ -136,28 +131,12 @@ int NSExtensionMain(int argc, char *argv[], char *envp[], char *apple[]) {
 
     NSString *appGroup = LCSharedUtils.appGroupID;
 
-    BOOL isBuiltInStikJITSpawn = NO;
-    if (appGroup.length > 0 && ![appGroup isEqualToString:@"Unknown"]) {
-        NSUserDefaults *shared = [[NSUserDefaults alloc] initWithSuiteName:appGroup];
-        NSNumber *spawnHost = [shared objectForKey:@"LCBuiltInStikJITSpawnHostPID"];
-        NSNumber *spawnTS = [shared objectForKey:@"LCBuiltInStikJITSpawnTimestamp"];
-        double nowTS = CFAbsoluteTimeGetCurrent();
-        if (spawnHost && spawnHost.intValue == (int)expectedHostPID &&
-            spawnTS && fabs(nowTS - spawnTS.doubleValue) < 15.0) {
-            isBuiltInStikJITSpawn = YES;
-            [shared removeObjectForKey:@"LCBuiltInStikJITSpawnHostPID"];
-            [shared removeObjectForKey:@"LCBuiltInStikJITSpawnTimestamp"];
-        }
-    }
-
-    if (!isBuiltInStikJITSpawn) {
-        NSString *service = LCLivePlugInServiceName(appGroup, expectedHostPID);
-        mach_port_t port = MACH_PORT_NULL;
-        kern_return_t status = bootstrap_look_up(bootstrap_port, service.UTF8String, &port);
-        if (status == KERN_SUCCESS && MACH_PORT_VALID(port)) {
-            mach_port_deallocate(mach_task_self(), port);
-            return LivePlugInMain(argc, argv, envp, apple);
-        }
+    NSString *service = LCLivePlugInServiceName(appGroup, expectedHostPID);
+    mach_port_t port = MACH_PORT_NULL;
+    kern_return_t status = bootstrap_look_up(bootstrap_port, service.UTF8String, &port);
+    if (status == KERN_SUCCESS && MACH_PORT_VALID(port)) {
+        mach_port_deallocate(mach_task_self(), port);
+        return LivePlugInMain(argc, argv, envp, apple);
     }
     
 #pragma clang diagnostic push

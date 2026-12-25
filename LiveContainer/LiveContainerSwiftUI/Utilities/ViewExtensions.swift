@@ -12,16 +12,6 @@ import SafariServices
 import Security
 import Combine
 
-struct LCLazyNavigationDestination<Content: View>: View {
-    private let build: () -> Content
-    init(@ViewBuilder _ build: @escaping () -> Content) {
-        self.build = build
-    }
-    var body: some View {
-        build()
-    }
-}
-
 struct SafariView: UIViewControllerRepresentable {
     let url: Binding<URL>
     func makeUIViewController(context: UIViewControllerRepresentableContext<Self>) -> SFSafariViewController {
