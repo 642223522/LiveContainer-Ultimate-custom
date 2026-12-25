@@ -403,9 +403,8 @@
 }
 
 + (NSString *)getVersionInfo {
-    return [NSString stringWithFormat:@"Version %@-%@",
-            NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"],
-            NSBundle.mainBundle.infoDictionary[@"LCVersionInfo"]];
+    return [NSString stringWithFormat:@"缝合怪 V22 (LC %@)",
+            NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"]];
 }
 
 + (NSData*)bookmarkForURL:(NSURL*) url {

@@ -18,6 +18,7 @@ enum JITEnablerType : Int, CaseIterable, Identifiable {
     case SideStore = 4
     case StosDebug = 5
     case StosDebugLC = 6
+    case BuiltInScript = 7
     
     var displayName: String {
         switch self {
@@ -28,6 +29,7 @@ enum JITEnablerType : Int, CaseIterable, Identifiable {
         case .SideStore: "SideStore"
         case .JITStreamerEBLegacy: "JitStreamer-EB (Relaunch)"
         case .SideJITServer: "SideJITServer/JITStreamer 2.0"
+        case .BuiltInScript: "内置 JIT（脚本）"
         }
     }
 }
@@ -160,37 +162,6 @@ struct LCSettingsView: View {
                 }
                 
                 Section {
-                    if JITEnabler == .SideJITServer || JITEnabler == .JITStreamerEBLegacy {
-                        HStack {
-                            Text("lc.settings.JitAddress".loc)
-                            Spacer()
-                            TextField(JITEnabler == .SideJITServer ? "http://x.x.x.x:8080" : "http://[fd00::]:9172", text: $sideJITServerAddress)
-                                .multilineTextAlignment(.trailing)
-                        }
-                    }
-                    if JITEnabler == .SideJITServer {
-                        HStack {
-                            Text("lc.settings.JitUDID".loc)
-                            Spacer()
-                            TextField("", text: $deviceUDID)
-                                .multilineTextAlignment(.trailing)
-                        }
-                    }
-                    Picker(selection: $JITEnabler) {
-                        ForEach(JITEnablerType.allCases) { enablerType in
-                            Text(enablerType.displayName).tag(enablerType)
-                        }
-                    } label: {
-                        Text("lc.settings.jitEnabler".loc)
-                    }
-
-                } header: {
-                    Text("JIT")
-                } footer: {
-                    Text("lc.settings.JitDesc".loc)
-                }
-                
-                Section {
                     Picker(selection: $selected32BitEmulator) {
                         ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
                             Text("lc.common.none".loc).tag("")
@@ -284,28 +255,14 @@ struct LCSettingsView: View {
                 }
                 
                 Section {
-                    HStack {
-                        Image("GitHub")
-                        Button("LiveContainer/LiveContainer") {
-                            openGitHub()
-                        }
-                    }
-                    HStack {
-                        Image("Twitter")
-                        Button("khanhduytran0") {
-                            openTwitter()
-                        }
-                    }
-                    HStack {
-                        Image("GitHub")
-                        Button("Huge_Black") {
-                            openGitHub2()
-                        }
-                    }
+                    NavigationLink { LCV22LanguageView() } label: { Text("语言设置") }
+                    NavigationLink { LCV22WallpaperSettingsView() } label: { Text("容器壁纸") }
+                    NavigationLink { LCV22GitHubSettingsView() } label: { Text("GitHub 令牌与额度") }
+                    NavigationLink { LCV22JITScriptsView() } label: { Text("内置 JIT 脚本") }
+                    NavigationLink { LCV22MCPView() } label: { Text("AI 插件调试 (MCP)") }
+                    NavigationLink { LCV22LogView() } label: { Text("系统运行日志") }
                 } header: {
-                    Text("lc.settings.about".loc)
-                } footer: {
-                    Text("lc.settings.warning".loc)
+                    Text("缝合怪")
                 }
                 
                 VStack{
@@ -325,29 +282,29 @@ struct LCSettingsView: View {
                             Text("lc.settings.injectLCItself".loc)
                         }
                         Toggle(isOn: $ignoreJITOnLaunch) {
-                            Text("Ignore JIT on Launching App")
+                            Text("启动时忽略 JIT")
                         }
                         Toggle(isOn: $keepSelectedWhenQuit) {
-                            Text("Keep Selected App when Quit")
+                            Text("退出时保留所选应用")
                         }
                         Toggle(isOn: $waitForDebugger) {
-                            Text("Wait For Debugger")
+                            Text("等待调试器")
                         }
                         Toggle(isOn: $sharePrivateDataWithLiveProcess) {
-                            Text("Allow Private Data access from LiveProcess")
+                            Text("允许 LiveProcess 访问私有数据")
                         }
                         Toggle(isOn: $disableLiveProcessWatchdog) {
-                            Text("Disable LiveProcess watchdog termination")
+                            Text("禁用 LiveProcess 看门狗")
                         }
                         Button {
                             export()
                         } label: {
-                            Text("Export Cert")
+                            Text("导出证书")
                         }
                         Button {
                             exportDyld()
                         } label: {
-                            Text("Export Dyld")
+                            Text("导出 Dyld")
                         }
                         Button {
                             Task { await nukeSideStore() }
@@ -371,7 +328,7 @@ struct LCSettingsView: View {
                         }
                         .disabled(NSClassFromString("FLEXManager") == nil)
                     } header: {
-                        Text("Developer Settings")
+                        Text("开发者设置")
                     } footer: {
                         Text("lc.settings.injectLCItselfDesc".loc)
                     }
@@ -459,17 +416,6 @@ struct LCSettingsView: View {
         }
     }
     
-    func openGitHub() {
-        UIApplication.shared.open(URL(string: "https://github.com/LiveContainer/LiveContainer")!)
-    }
-    
-    func openGitHub2() {
-        UIApplication.shared.open(URL(string: "https://github.com/hugeBlack")!)
-    }
-    
-    func openTwitter() {
-        UIApplication.shared.open(URL(string: "https://twitter.com/khanhduytran0")!)
-    }
 
     func clearNotifications() {
         let notificationCenter = UNUserNotificationCenter.current()

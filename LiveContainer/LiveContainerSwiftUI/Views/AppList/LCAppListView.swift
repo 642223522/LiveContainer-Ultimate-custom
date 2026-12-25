@@ -82,6 +82,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
     @AppStorage("LCContainerGridMode") private var gridMode = false
     @State private var containerFilter = 0 // 0 all, 1 shared, 2 local
+    @State private var showSources = false
+    @State private var showPatches = false
+    @State private var showJIT = false
+    @State private var jitReachable = false
     
     @State private var isViewAppeared = false
     
@@ -278,6 +282,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 }
                 
                 ToolbarItem(placement: .topBarTrailing) {
+                    Button { showSources = true } label: { Label("源", systemImage: "books.vertical") }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showJIT = true } label: { LCV22BoltIcon(isReachable: jitReachable).frame(width: 22, height: 22) }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button { showPatches = true } label: { Label("补丁", systemImage: "wrench.and.screwdriver") }
+                }
+                ToolbarItem(placement: .topBarTrailing) {
                     Button {
                         gridMode.toggle()
                     } label: {
@@ -465,6 +478,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .searchable(text: $searchContext.query)
+        .background(LCV22WallpaperBackground())
+        .sheet(isPresented: $showSources) {
+            LCStoreRootView(installer: { fileURL, _, _ in
+                NotificationCenter.default.post(name: NSNotification.InstallAppNotification, object: ["url": fileURL])
+            })
+        }
+        .sheet(isPresented: $showPatches) { LCTweaksView() }
+        .sheet(isPresented: $showJIT) { NavigationView { LCV22JITPageView() } }
 
     }
     
@@ -518,6 +539,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         
     }
     func onAppear() {
+        jitReachable = ["stikjit://", "stosdebug://", "sidestore://"].contains { scheme in
+            URL(string: scheme).map { UIApplication.shared.canOpenURL($0) } ?? false
+        }
         for app in sharedModel.apps {
             app.delegate = self
         }

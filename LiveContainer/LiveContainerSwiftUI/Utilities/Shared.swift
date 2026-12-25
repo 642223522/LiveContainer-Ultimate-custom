@@ -163,6 +163,10 @@ extension String: @retroactive LocalizedError {
     }()
     
     var loc: String {
+        if let bundle = LCV22Language.currentBundle() {
+            let forced = bundle.localizedString(forKey: self, value: nil, table: nil)
+            if forced != self { return forced }
+        }
         let message = NSLocalizedString(self, comment: "")
         if message != self {
             return message

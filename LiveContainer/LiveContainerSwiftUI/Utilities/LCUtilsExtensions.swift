@@ -354,11 +354,12 @@ extension LCUtils {
                 await UIApplication.shared.open(URL(string: launchURLStr)!)
             }
             
-        } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC {
+        } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC || jitEnabler == .BuiltInScript {
             var launchURLStr = "stikjit://enable-jit?bundle-id=\(Bundle.main.bundleIdentifier!)"
 
-            if let script = script, !script.isEmpty {
-                launchURLStr += "&script-data=\(script)"
+            let effectiveScript = (script?.isEmpty == false) ? script! : (UserDefaults.standard.string(forKey: "LCV22JITSelectedScript") ?? "")
+            if !effectiveScript.isEmpty {
+                launchURLStr += "&script-data=\(effectiveScript)"
             }
             let launchURL : URL
             if jitEnabler == .StikJITLC {

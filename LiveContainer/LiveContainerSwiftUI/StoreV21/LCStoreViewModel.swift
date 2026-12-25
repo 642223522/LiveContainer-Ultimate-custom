@@ -216,11 +216,7 @@ final class LCStoreViewModel: ObservableObject {
                 "https://api.github.com/repos/\(record.locator)/releases?per_page=10") else {
                 throw LCStoreError.invalidLocator(record.locator)
             }
-            var req = URLRequest(url: url)
-            req.setValue("application/vnd.github+json", forHTTPHeaderField: "Accept")
-            req.setValue("2022-11-28", forHTTPHeaderField: "X-GitHub-Api-Version")
-            req.setValue("LiveContainer-V21Store", forHTTPHeaderField: "User-Agent")
-            request = req
+            request = LCV22GitHubQuotaClient.authorizedRequest(url: url)
         }
 
         let (data, response) = try await session.data(for: request)
@@ -247,8 +243,20 @@ final class LCStoreViewModel: ObservableObject {
 
     private func parse(data: Data, record: LCStoreSourceRecord) throws -> LCStoreCatalog {
         switch record.kind {
-        case .altStore: return try LCStoreAltStoreParser.parse(data: data, record: record)
-        case .gitHub:   return try LCStoreGitHubParser.parse(data: data, record: record)
+        case .gitHub:
+            return try LCStoreGitHubParser.parse(data: data, record: record)
+        case .altStore:
+            // AltStore 栏整合各种源：先 AltStore，失败再万能解析
+            // （Sileo/Zebra 越狱源、Feather/ESign、TrollStore）。
+            if let catalog = try? LCStoreAltStoreParser.parse(data: data, record: record),
+               !catalog.apps.isEmpty {
+                return catalog
+            }
+            let apps = try LCV22SourceParser.parseStoreApps(
+                data: data, sourceURL: URL(string: record.locator), record: record)
+            return LCStoreCatalog(record: record, name: record.displayTitle,
+                                  iconURL: nil, apps: apps, fetchedAt: Date(),
+                                  errorMessage: nil)
         }
     }
 
