@@ -782,6 +782,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } else {
             // enable SDK version spoof by defalut
             finalNewApp.spoofSDKVersion = true
+            // 缝合怪: new installs default ON 修复档案汇入/本地通知/后台处理任务
+            finalNewApp.fixFilePickerNew = true
+            finalNewApp.fixLocalNotification = true
+            finalNewApp.fixBackgroundTaskIdentifiers = true
         }
         finalNewApp.installationDate = Date.now
         
