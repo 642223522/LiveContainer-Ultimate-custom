@@ -241,7 +241,6 @@ struct LCSettingsView: View {
                     if #available(iOS 16.1, *) {
                         NavigationLink { LCMultitaskSettingView() } label: { Text("多任务与小窗") }
                     }
-                    NavigationLink { LCV22MCPView() } label: { Text("AI 插件调试 (MCP)") }
                     NavigationLink { LCV22LogView() } label: { Text("系统运行日志") }
                 } header: {
                     Text("缝合怪")
