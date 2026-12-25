@@ -124,6 +124,34 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         _installOptions = State(initialValue: [])
     }
     
+    @ViewBuilder var containerAppsSection: some View {
+            HStack(spacing: 8) {
+                ForEach([0, 1, 2], id: \.self) { idx in
+                    Button(idx == 0 ? "全部" : (idx == 1 ? "共享" : "本地")) { containerFilter = idx }
+                        .buttonStyle(.bordered)
+                        .tint(containerFilter == idx ? .accentColor : .gray)
+                }
+                Spacer()
+            }
+            .padding(.horizontal)
+            if gridMode {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 12)], spacing: 12) {
+                    ForEach(filteredApps, id: \.self) { app in
+                        LCAppBanner(appModel: app, delegate: self)
+                    }
+                }
+                .padding()
+            } else {
+                LazyVStack {
+                    ForEach(filteredApps, id: \.self) { app in
+                        LCAppBanner(appModel: app, delegate: self)
+                    }
+                    .transition(.scale)
+                }
+                .padding()
+            }
+    }
+    
     var body: some View {
         NavigationView {
             ScrollView {
@@ -135,31 +163,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 })
                 .hidden()
                 
-                HStack(spacing: 8) {
-                    ForEach([0, 1, 2], id: \.self) { idx in
-                        Button(idx == 0 ? "全部" : (idx == 1 ? "共享" : "本地")) { containerFilter = idx }
-                            .buttonStyle(.bordered)
-                            .tint(containerFilter == idx ? .accentColor : .gray)
-                    }
-                    Spacer()
-                }
-                .padding(.horizontal)
-                if gridMode {
-                    LazyVGrid(columns: [GridItem(.adaptive(minimum: 340), spacing: 12)], spacing: 12) {
-                        ForEach(filteredApps, id: \.self) { app in
-                            LCAppBanner(appModel: app, delegate: self)
-                        }
-                    }
-                    .padding()
-                } else {
-                    LazyVStack {
-                        ForEach(filteredApps, id: \.self) { app in
-                            LCAppBanner(appModel: app, delegate: self)
-                        }
-                        .transition(.scale)
-                    }
-                    .padding()
-                }
+                containerAppsSection
                 .animation(searchContext.isTyping ? nil : .easeInOut, value: filteredApps)
 
                 VStack {
