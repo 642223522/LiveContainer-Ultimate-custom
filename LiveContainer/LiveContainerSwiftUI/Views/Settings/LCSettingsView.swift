@@ -235,15 +235,15 @@ struct LCSettingsView: View {
                 }
                 
                 Section {
-                    NavigationLink { LCV22LanguageView() } label: { Text("语言设置") }
-                    NavigationLink { LCV22WallpaperSettingsView() } label: { Text("容器壁纸") }
-                    NavigationLink { LCV22GitHubSettingsView() } label: { Text("GitHub 令牌与额度") }
+                    NavigationLink { LCV22LanguageView() } label: { Text(LCV23T("语言设置","語言設定","Language")) }
+                    NavigationLink { LCV22WallpaperSettingsView() } label: { Text(LCV23T("容器壁纸","容器桌布","Container Wallpaper")) }
+                    NavigationLink { LCV22GitHubSettingsView() } label: { Text(LCV23T("GitHub 令牌与额度","GitHub 權杖與額度","GitHub Token & Quota")) }
                     if #available(iOS 16.1, *) {
-                        NavigationLink { LCMultitaskSettingView() } label: { Text("多任务与小窗") }
+                        NavigationLink { LCMultitaskSettingView() } label: { Text(LCV23T("多任务与小窗","多工與小窗","Multitask & Windows")) }
                     }
-                    NavigationLink { LCV22LogView() } label: { Text("系统运行日志") }
+                    NavigationLink { LCV22LogView() } label: { Text(LCV23T("系统运行日志","系統運行日誌","Runtime Log")) }
                 } header: {
-                    Text("缝合怪")
+                    Text(LCV23T("缝合怪","縫合怪","Fengheguai"))
                 }
                 
                 VStack{

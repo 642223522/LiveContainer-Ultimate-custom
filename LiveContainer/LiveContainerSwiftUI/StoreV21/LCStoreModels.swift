@@ -16,8 +16,73 @@ import Foundation
 // 先用 NSLocalizedString + 中文默认值，合并后翻译同学往 Localizable.strings
 // 里补 lc.store.* 即可，不需要改代码。不要臆造上游已有的 key。
 func LCStoreL10n(_ key: String, _ fallback: String) -> String {
-    NSLocalizedString(key, value: fallback, comment: "V21 store module")
+    // V23: forced-language bundle first (global language picker),
+    // then system localization, then the Chinese fallback.
+    if let bundle = LCV22Language.currentBundle() {
+        let forced = bundle.localizedString(forKey: key, value: nil, table: nil)
+        if forced != key { return forced }
+        // Our store keys are not in Localizable.xcstrings; when a
+        // non-Chinese language is forced, the fallback would mix
+        // languages, so return it only for Chinese.
+        if LCV22Language.current.effective == .en,
+           let english = lcStoreEnglish[key] { return english }
+        return fallback
+    }
+    return NSLocalizedString(key, value: fallback, comment: "V21 store module")
 }
+
+
+/// English for store keys not in Localizable.xcstrings (V23 global language).
+private let lcStoreEnglish: [String: String] = [
+    "lc.store.action.install": "Install to Container",
+    "lc.store.action.p12": "p12 Sign & Install (later)",
+    "lc.store.action.save": "Save Locally",
+    "lc.store.cancel": "Cancel",
+    "lc.store.delete": "Delete",
+    "lc.store.deleteSource": "Delete This Source",
+    "lc.store.detail.about": "About",
+    "lc.store.detail.category": "Category",
+    "lc.store.detail.downloadTitle": "Download Options",
+    "lc.store.detail.downloading": "Downloading…",
+    "lc.store.detail.file": "File",
+    "lc.store.detail.get": "Get",
+    "lc.store.detail.info": "Info",
+    "lc.store.detail.minOS": "Minimum OS",
+    "lc.store.detail.notes": "Release Notes",
+    "lc.store.detail.source": "Source",
+    "lc.store.detail.versions": "Versions",
+    "lc.store.detail.working": "Working…",
+    "lc.store.done": "Done",
+    "lc.store.edit.locator": "Address",
+    "lc.store.edit.title": "Edit Source",
+    "lc.store.empty.add": "Add Source Manually",
+    "lc.store.empty.title": "No Sources Yet",
+    "lc.store.error.title": "Error",
+    "lc.store.kind.github": "GitHub Repo",
+    "lc.store.kind.parse": "Parse Source URL",
+    "lc.store.manage": "Manage Sources",
+    "lc.store.manage.add": "Add Source",
+    "lc.store.manage.addButton": "Add",
+    "lc.store.manage.kind": "Type",
+    "lc.store.manage.prerelease": "Include Prereleases",
+    "lc.store.manage.remark": "Remark (optional)",
+    "lc.store.manage.sources": "Added Sources",
+    "lc.store.ok": "OK",
+    "lc.store.refresh": "Refresh",
+    "lc.store.retry": "Retry",
+    "lc.store.search": "Search Apps",
+    "lc.store.title": "Store",
+    "lc.v22.format.apt": "Jailbreak Source (Sileo/Zebra)",
+    "lc.v22.format.feather": "Feather/ESign Source",
+    "lc.v22.format.troll": "TrollStore Source",
+    "lc.v22.format.unknown": "Unknown Format",
+    "lc.v22.github.quotaHeader": "API Quota",
+    "lc.v22.github.refresh": "Refresh Quota",
+    "lc.v22.github.remaining": "Remaining",
+    "lc.v22.github.resetAt": "Resets At",
+    "lc.v22.github.save": "Save Token",
+    "lc.v22.github.tokenHeader": "Access Token"
+]
 
 // MARK: - 源的种类
 

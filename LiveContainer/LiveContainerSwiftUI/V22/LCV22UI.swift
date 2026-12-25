@@ -475,9 +475,9 @@ enum LCV22ContainerScope: String, CaseIterable, Identifiable {
 
     var title: String {
         switch self {
-        case .all: return "全部"
-        case .shared: return "共享"
-        case .local: return "本地"
+        case .all: return LCV23T("全部", "全部", "All")
+        case .shared: return LCV23T("共享", "共享", "Shared")
+        case .local: return LCV23T("本地", "本地", "Local")
         }
     }
 }
@@ -498,11 +498,11 @@ struct LCV22ContainerHeaderView: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
-                Text("容器")
+                Text(LCV23T("容器", "容器", "Container"))
                     .font(.largeTitle.bold())
                     .foregroundColor(onWallpaper ? .white : .primary)
                     .lineLimit(1)
-                Text("共 \(totalCount) 个应用")
+                Text(LCV23T("共 \(totalCount) 个应用", "共 \(totalCount) 個應用程式", "\(totalCount) apps"))
                     .font(.subheadline)
                     .foregroundColor(onWallpaper ? Color.white.opacity(0.85) : .secondary)
                     .lineLimit(1)
@@ -530,7 +530,7 @@ struct LCV22ContainerHeaderView: View {
             Image(systemName: "magnifyingglass")
                 .foregroundColor(onWallpaper ? Color.white.opacity(0.85) : .secondary)
                 .accessibilityHidden(true)
-            TextField("搜索应用", text: $query)
+            TextField(LCV23T("搜索应用", "搜尋應用程式", "Search apps"), text: $query)
                 .textInputAutocapitalization(.never)
                 .disableAutocorrection(true)
                 .submitLabel(.search)
@@ -616,7 +616,42 @@ enum LCV22Language: String, CaseIterable, Identifiable {
         }
         set {
             UserDefaults.standard.set(newValue.rawValue, forKey: defaultsKey)
+            // V23 truly global: AppleLanguages drives system/SwiftUI
+            // localized strings on next launch; .loc/LCV23T apply now.
+            switch newValue {
+            case .system:
+                UserDefaults.standard.removeObject(forKey: "AppleLanguages")
+            case .zhCN:
+                UserDefaults.standard.set(["zh-Hans", "zh_CN", "en"], forKey: "AppleLanguages")
+            case .zhTW:
+                UserDefaults.standard.set(["zh-Hant", "zh_TW", "en"], forKey: "AppleLanguages")
+            case .en:
+                UserDefaults.standard.set(["en"], forKey: "AppleLanguages")
+            }
         }
+    }
+
+    /// Compiled Localizable.strings live in zh-Hans/zh-Hant.lproj,
+    /// not zh_CN/zh_TW (those only carry InfoPlist.strings) — the
+    /// V22 picker therefore silently fell back to the system.
+    var lprojCandidates: [String] {
+        switch self {
+        case .system: return []
+        case .zhCN: return ["zh-Hans", "zh_CN"]
+        case .zhTW: return ["zh-Hant", "zh_TW", "zh_HK"]
+        case .en: return ["en"]
+        }
+    }
+
+    /// Effective UI language incl. follow-system resolution.
+    var effective: LCV22Language {
+        guard self == .system else { return self }
+        let preferred = Locale.preferredLanguages.first?.lowercased() ?? "en"
+        if preferred.hasPrefix("zh") {
+            return (preferred.contains("hant") || preferred.contains("-tw")
+                    || preferred.contains("-hk") || preferred.contains("-mo")) ? .zhTW : .zhCN
+        }
+        return .en
     }
 
     /// Bundle for the forced language's `.lproj`, or nil when following
@@ -628,8 +663,9 @@ enum LCV22Language: String, CaseIterable, Identifiable {
         cacheLock.lock()
         defer { cacheLock.unlock() }
         if let cached = bundleCache[language.rawValue] { return cached }
-        guard let path = Bundle.main.path(forResource: language.rawValue,
-                                          ofType: "lproj"),
+        guard let path = language.lprojCandidates.lazy.compactMap({
+                  Bundle.main.path(forResource: $0, ofType: "lproj")
+              }).first,
               let bundle = Bundle(path: path) else { return nil }
         bundleCache[language.rawValue] = bundle
         return bundle
@@ -637,6 +673,17 @@ enum LCV22Language: String, CaseIterable, Identifiable {
 
     private static var bundleCache: [String: Bundle] = [:]
     private static let cacheLock = NSLock()
+}
+
+/// V23 hardcoded-string localization for our own UI (strings that
+/// are not in Localizable.xcstrings): 简 / 繁 / EN, follow-system
+/// resolved. Stock LC strings go through String.loc + AppleLanguages.
+func LCV23T(_ zhHans: String, _ zhHant: String, _ en: String) -> String {
+    switch LCV22Language.current.effective {
+    case .zhCN: return zhHans
+    case .zhTW: return zhHant
+    case .en, .system: return en
+    }
 }
 
 /// Language picker; push from LC设置. Selection persists immediately
@@ -649,7 +696,7 @@ struct LCV22LanguageView: View {
 
     var body: some View {
         List {
-            Section(footer: Text("部分界面需重启应用后完全生效。")) {
+            Section(footer: Text(LCV23T("已选语言立即应用到容器/设置/源/JIT；系统控件文案重启应用后完全生效。", "已選語言立即套用到容器/設定/來源/JIT；系統控制項文案重新啟動應用程式後完全生效。", "Applies immediately to container/settings/sources/JIT; system-control text fully applies after relaunch."))) {
                 ForEach(LCV22Language.allCases) { language in
                     Button {
                         selection = language

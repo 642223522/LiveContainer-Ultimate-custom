@@ -20,8 +20,31 @@
     return enBundle;
 }
 
+// V23: forced-language bundle (global language picker). Compiled
+// strings live in zh-Hans/zh-Hant.lproj, not zh_CN/zh_TW.
++ (NSBundle *)forcedBundle {
+    NSString *language = [NSUserDefaults.standardUserDefaults stringForKey:@"LCV22Language"];
+    NSArray<NSString *> *candidates = nil;
+    if ([language isEqualToString:@"zh_CN"]) candidates = @[@"zh-Hans", @"zh_CN"];
+    else if ([language isEqualToString:@"zh_TW"]) candidates = @[@"zh-Hant", @"zh_TW", @"zh_HK"];
+    else if ([language isEqualToString:@"en"]) candidates = @[@"en"];
+    if (!candidates) return nil;
+    for (NSString *name in candidates) {
+        NSString *path = [[NSUserDefaults lcMainBundle] pathForResource:name ofType:@"lproj"];
+        if (path) return [NSBundle bundleWithPath:path];
+    }
+    return nil;
+}
+
 // Instance method to return a localized string
 - (NSString *)localized {
+    NSBundle *forced = [NSString forcedBundle];
+    if (forced) {
+        NSString *forcedMessage = [forced localizedStringForKey:self value:nil table:nil];
+        if (forcedMessage && ![forcedMessage isEqualToString:self]) {
+            return forcedMessage;
+        }
+    }
     NSString *message = [[NSUserDefaults lcMainBundle] localizedStringForKey:self value:@"" table:nil];
     
     if (![message isEqualToString:self]) {
