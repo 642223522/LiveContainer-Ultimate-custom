@@ -234,8 +234,8 @@ final class LCPairingManager: ObservableObject {
         final class Box {
             private let lock = NSLock()
             private var resumed = false
-            var continuation: CheckedContinuation<(Bool, String?), Never>?
-            func finish(_ value: (Bool, String?)) {
+            var continuation: CheckedContinuation<(reachable: Bool, detail: String?), Never>?
+            func finish(_ value: (reachable: Bool, detail: String?)) {
                 lock.lock()
                 let shouldResume = !resumed
                 resumed = true
@@ -464,7 +464,7 @@ struct LCPairingSection: View {
             ) { result in
                 switch result {
                 case .success(let urls):
-                    if let url = urls.first { pairing.importFile(at: url) }
+                    pairing.importFile(at: urls)
                 case .failure(let error):
                     pairing.lastError = "导入取消/失败：\(error.localizedDescription)"
                 }
