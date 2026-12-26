@@ -194,14 +194,7 @@ struct LCSettingsView: View {
                     if #available(iOS 16.1, *) {
                         NavigationLink { LCMultitaskSettingView() } label: { Label(LCV23T("多任务与小窗","多工與小窗","Multitask & Windows"), systemImage: "rectangle.split.2x1") }
                     }
-                    NavigationLink { LCGameSettingsView() } label: {
-                        VStack(alignment: .leading, spacing: 2) {
-                            Label(LCV23T("游戏设置","遊戲設定","Game Settings"), systemImage: "gamecontroller")
-                            Text(LCV23T("数据包 / 存档 / Mod / 金手指","資料包 / 存檔 / Mod / 金手指","Data pack / Saves / Mods / Cheats"))
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
-                    }
+                    NavigationLink { LCGameSettingsView() } label: { Label(LCV23T("游戏设置","遊戲設定","Game Settings"), systemImage: "gamecontroller") }
                     NavigationLink { LCPairingView() } label: { Label(LCV23T("设备配对（经典 + 远程）","設備配對（經典 + 遠端）","Device Pairing"), systemImage: "link") }
                     NavigationLink { LCV25MiscSettingsView() } label: { Label(LCV23T("杂项设置","雜項設定","Miscellaneous"), systemImage: "slider.horizontal.3") }
                     NavigationLink { LCV22LogView() } label: { Label(LCV23T("系统运行日志","系統運行日誌","Runtime Log"), systemImage: "doc.text") }
