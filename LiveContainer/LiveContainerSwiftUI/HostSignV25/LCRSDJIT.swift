@@ -8,6 +8,7 @@
 import Foundation
 import JavaScriptCore
 import SwiftUI
+import StikPairFFI
 
 enum LCRSDState: Equatable {
     case idle
