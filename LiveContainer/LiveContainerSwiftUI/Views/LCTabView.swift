@@ -12,6 +12,9 @@ struct LCTabView: View {
     @State var errorShow = false
     @State var crashReportShow = false
     @State var errorInfo = ""
+    // V36: 文件 App 分享/打开方式选缝合怪打开的扩展包
+    @State var extensionImportMessage: String?
+    @State var pendingExtensionReplace: (url: URL, name: String)?
     
     @EnvironmentObject var sharedModel : SharedModel
     @EnvironmentObject var sceneDelegate: SceneDelegate
@@ -97,9 +100,56 @@ struct LCTabView: View {
         .onOpenURL { url in
             dispatchURL(url: url)
         }
+        .alert("扩展导入", isPresented: Binding(
+            get: { extensionImportMessage != nil },
+            set: { if !$0 { extensionImportMessage = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(extensionImportMessage ?? "")
+        }
+        .confirmationDialog(
+            pendingExtensionReplace.map { "扩展「\($0.name)」已安装，覆盖更新？" } ?? "",
+            isPresented: Binding(
+                get: { pendingExtensionReplace != nil },
+                set: { if !$0 { pendingExtensionReplace = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("覆盖更新", role: .destructive) {
+                if let pending = pendingExtensionReplace {
+                    pendingExtensionReplace = nil
+                    importExtensionFile(pending.url, replace: true)
+                }
+            }
+            Button("取消", role: .cancel) { pendingExtensionReplace = nil }
+        }
+    }
+
+    // V36: .gnoixplugin/.fhgplugin 从文件 App 打开 → 走扩展导入，
+    // 不进 deep-link/App 列表处理；其它文件/链接行为不变。
+    func importExtensionFile(_ url: URL, replace: Bool) {
+        do {
+            let record = try LCExtensionStore.shared.importPlugin(from: url, replace: replace)
+            if case .failed(let reason) = record.loadState {
+                extensionImportMessage = "扩展「\(record.manifest.name)」已导入但加载失败：\(reason)"
+            } else if case .skipped(let reason) = record.loadState {
+                extensionImportMessage = "扩展「\(record.manifest.name)」已导入，未加载：\(reason)"
+            } else {
+                extensionImportMessage = "扩展「\(record.manifest.name)」已导入，在容器页右上扩展入口里打开。"
+            }
+        } catch LCExtensionError.alreadyExists(_, let name) {
+            pendingExtensionReplace = (url, name)
+        } catch {
+            extensionImportMessage = error.localizedDescription
+        }
     }
     
     func dispatchURL(url: URL) {
+        if url.isFileURL,
+           ["gnoixplugin", "fhgplugin"].contains(url.pathExtension.lowercased()) {
+            sharedModel.selectedTab = .apps
+            importExtensionFile(url, replace: false)
+            return
+        }
         repeat {
             if url.isFileURL {
                 sharedModel.selectedTab = .apps

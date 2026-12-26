@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# 缝合怪 V35: standalone LC archive + vendored IDevice.framework (dlopen, MIT idevice).
+# 缝合怪 V36: standalone LC archive + vendored IDevice.framework (dlopen, MIT idevice).
 # No embedded SideStore/StikDebug/DDI/theme/skin/ModHub.
 # Args kept for workflow compatibility: edition archive sidestore_ipa output dylibify lc_repo [stikdebug]
 EDITION="$1"; ARCHIVE_PATH="$2"; OUTPUT_IPA="$4"
@@ -15,7 +15,7 @@ cp -R "$(cd "$(dirname "$0")/.." && pwd)/Vendor/IDevice.framework" "$APP_DIR/Fra
 test -f "$APP_DIR/Frameworks/IDevice.framework/IDevice"
 rm -rf "$APP_DIR/Frameworks/SideStoreApp.framework" "$APP_DIR/Frameworks/StikDebugApp.framework" "$APP_DIR/BundledDDI" "$APP_DIR/Frameworks/LCAnimeTheme.dylib" "$APP_DIR/Frameworks/LCModHub.dylib"
 GIT_SHORT="$(git rev-parse --short HEAD 2>/dev/null || echo local)"
-VERSION_TAG="Release (3.8.16-v35/8db9124+${GIT_SHORT})"
+VERSION_TAG="Release (3.8.16-v36/8db9124+${GIT_SHORT})"
 /usr/libexec/PlistBuddy -c "Set :LCVersionInfo $VERSION_TAG" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :LCVersionInfo string $VERSION_TAG" "$PLIST"
 mkdir -p "$(dirname "$OUTPUT_IPA")"
 ABS_OUT="$(cd "$(dirname "$OUTPUT_IPA")" && pwd)/$(basename "$OUTPUT_IPA")"

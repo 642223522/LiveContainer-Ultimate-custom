@@ -1,6 +1,8 @@
 //
 //  LCExtensions.swift
 //  缝合怪 V35 — 宿主扩展系统（本地导入，无源/商店）
+//  V36: 导入识别全格式（.gnoixplugin/.fhgplugin 本身是 zip 包，
+//  必须解压；zip 多层目录/嵌套插件包、.framework、清单文件夹）。
 //
 //  双格式共用加载器：
 //  - .gnoixplugin：manifest.json + 动态库，入口 @objc 类实现
@@ -143,31 +145,89 @@ final class LCExtensionStore: ObservableObject {
 
     // MARK: 导入
 
-    /// 本地导入：.gnoixplugin/.fhgplugin/.framework 目录或内含扩展的 zip。
-    /// 重复 id 且 replace=false 时抛 alreadyExists，由 UI 确认后 replace=true 重调。
+    /// 本地导入全格式（V36）：
+    /// - .gnoixplugin/.fhgplugin：本身是 zip 包（根 manifest.json +
+    ///   <Name>.framework），必须先解压（V35 只解 .zip 后缀导致
+    ///   真实插件报「没找到扩展」）。
+    /// - .zip 内含扩展（可多一层目录、清单/框架在子目录、甚至
+    ///   嵌套一层插件包）；改了后缀的 zip 包按文件头识别。
+    /// - .framework 目录（Info.plist 带 GnoixPlugin* 键或内含
+    ///   manifest.json）；含 manifest.json 的文件夹。
+    /// 客人 tweak（.dylib/.deb、无清单键的 .framework）不吞，
+    /// 报错说清去补丁模块。重复 id 且 replace=false 时抛
+    /// alreadyExists，由 UI 确认后 replace=true 重调。
     @discardableResult
     func importPlugin(from url: URL, replace: Bool = false) throws -> LCExtensionRecord {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
 
         let fm = FileManager.default
-        var cleanupTemp: URL?
-        defer { if let cleanupTemp { try? fm.removeItem(at: cleanupTemp) } }
+        var cleanupTemps: [URL] = []
+        defer { for temp in cleanupTemps { try? fm.removeItem(at: temp) } }
 
-        var sourceDirectory = url
-        if url.pathExtension.lowercased() == "zip" {
+        func extractArchive(_ file: URL) throws -> URL {
             let temp = fm.temporaryDirectory
                 .appendingPathComponent("LCExtensionImport-\(UUID().uuidString)", isDirectory: true)
             try fm.createDirectory(at: temp, withIntermediateDirectories: true)
-            cleanupTemp = temp
-            let rc = extract(url.path, temp.path, Progress())
+            cleanupTemps.append(temp)
+            let rc = extract(file.path, temp.path, Progress())
             guard rc == 0 else {
-                throw LCExtensionError.copyFailed("zip 解压失败（\(rc)）")
+                throw LCExtensionError.copyFailed(
+                    "\(file.lastPathComponent) 解压失败（\(rc)），可能不是有效的插件压缩包")
             }
-            guard let found = Self.findPluginDirectory(in: temp) else {
-                throw LCExtensionError.noPluginFound(url.lastPathComponent)
+            return temp
+        }
+
+        // 目录里找插件；找不到再解嵌套的插件包（zip 里套 .gnoixplugin 等）
+        func resolvePluginDirectory(in root: URL, depth: Int) throws -> URL? {
+            if let found = Self.findPluginDirectory(in: root) { return found }
+            guard depth < 2,
+                  let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: nil)
+            else { return nil }
+            for case let item as URL in enumerator {
+                var itemIsDir: ObjCBool = false
+                guard fm.fileExists(atPath: item.path, isDirectory: &itemIsDir),
+                      !itemIsDir.boolValue,
+                      ["zip", "gnoixplugin", "fhgplugin"].contains(item.pathExtension.lowercased())
+                        || Self.isZipArchive(item)
+                else { continue }
+                let temp = try extractArchive(item)
+                if let found = try resolvePluginDirectory(in: temp, depth: depth + 1) {
+                    return found
+                }
+            }
+            return nil
+        }
+
+        let ext = url.pathExtension.lowercased()
+        var isDirectory: ObjCBool = false
+        let exists = fm.fileExists(atPath: url.path, isDirectory: &isDirectory)
+        guard exists else {
+            throw LCExtensionError.copyFailed("文件不存在：\(url.lastPathComponent)")
+        }
+
+        let sourceDirectory: URL
+        if !isDirectory.boolValue,
+           ["zip", "gnoixplugin", "fhgplugin"].contains(ext) || Self.isZipArchive(url) {
+            let temp = try extractArchive(url)
+            guard let found = try resolvePluginDirectory(in: temp, depth: 0) else {
+                throw LCExtensionError.noPluginFound(
+                    "\(url.lastPathComponent) 解压后没找到 manifest.json 或带 GnoixPlugin 清单键的 .framework")
             }
             sourceDirectory = found
+        } else if isDirectory.boolValue {
+            guard let found = try resolvePluginDirectory(in: url, depth: 0) else {
+                if ext == "framework" {
+                    throw LCExtensionError.noPluginFound(
+                        "\(url.lastPathComponent) 没有 GnoixPlugin 清单键也没有 manifest.json，不是宿主扩展；客人 tweak 请去补丁模块导入")
+                }
+                throw LCExtensionError.noPluginFound(
+                    "\(url.lastPathComponent) 里没找到 manifest.json 或带 GnoixPlugin 清单键的 .framework")
+            }
+            sourceDirectory = found
+        } else {
+            throw LCExtensionError.noPluginFound(
+                "\(url.lastPathComponent) 不是宿主扩展格式（.gnoixplugin/.fhgplugin/.framework/内含扩展的 zip）；客人 tweak（.dylib/.deb）请去补丁模块导入")
         }
 
         guard let manifest = Self.readManifest(in: sourceDirectory) else {
@@ -186,7 +246,15 @@ final class LCExtensionStore: ObservableObject {
             if fm.fileExists(atPath: destination.path) {
                 try fm.removeItem(at: destination)
             }
-            try fm.copyItem(at: sourceDirectory, to: destination)
+            if sourceDirectory.pathExtension.lowercased() == "framework" {
+                // 纯 .framework 导入：保留框架目录层，否则存入后
+                // readManifest 找不到清单（只有 Info.plist 键时）。
+                try fm.createDirectory(at: destination, withIntermediateDirectories: true)
+                try fm.copyItem(at: sourceDirectory,
+                                to: destination.appendingPathComponent(sourceDirectory.lastPathComponent))
+            } else {
+                try fm.copyItem(at: sourceDirectory, to: destination)
+            }
         } catch {
             throw LCExtensionError.copyFailed(error.localizedDescription)
         }
@@ -332,6 +400,19 @@ final class LCExtensionStore: ObservableObject {
     }
 
     // MARK: 清单与定位（纯函数）
+
+    /// zip 文件头（PK\x03\x04 / 空包 PK\x05\x06 / 跨卷 PK\x07\x08）：
+    /// 改了后缀的插件包也能识别。
+    nonisolated static func isZipArchive(_ url: URL) -> Bool {
+        guard let handle = try? FileHandle(forReadingFrom: url) else { return false }
+        defer { try? handle.close() }
+        guard let head = try? handle.read(upToCount: 4), head.count == 4 else { return false }
+        let bytes = [UInt8](head)
+        return bytes[0] == 0x50 && bytes[1] == 0x4B
+            && ((bytes[2] == 0x03 && bytes[3] == 0x04)
+                || (bytes[2] == 0x05 && bytes[3] == 0x06)
+                || (bytes[2] == 0x07 && bytes[3] == 0x08))
+    }
 
     nonisolated static func safeDirectoryName(_ id: String) -> String {
         id.components(separatedBy: CharacterSet(charactersIn: "/\\:"))
