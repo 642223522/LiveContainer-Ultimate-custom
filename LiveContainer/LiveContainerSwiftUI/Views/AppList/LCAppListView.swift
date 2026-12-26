@@ -330,6 +330,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } label: {
             Label("应用设置", systemImage: "gearshape")
         }
+        Button {
+            if app.delegate == nil {
+                app.delegate = self
+            }
+            UserDefaults.standard.set("\(app.uiIsShared ? "shared" : "local")|\(app.appInfo.relativeBundlePath ?? app.displayName)", forKey: "LCGameSettingsAppId")
+            openNavigationView(view: AnyView(LCGameSettingsView()))
+        } label: {
+            Label("游戏设置", systemImage: "gamecontroller")
+        }
         if !app.uiIsShared, let folderName = app.uiSelectedContainer?.folderName,
            let url = URL(string: "shareddocuments://\(LCPath.dataPath.path)/\(folderName)") {
             Button {
