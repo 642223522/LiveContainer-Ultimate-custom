@@ -171,16 +171,8 @@ struct LCTweakFolderView : View {
                 }
 
             }
-            ToolbarItem(placement: .topBarTrailing) {
-                if !isTweakSigning {
-                    Button {
-                        alertText = ""
-                        activeAlert = .newFolder
-                    } label: {
-                        Label("lc.tweakView.newFolder".loc, systemImage: "folder.badge.plus")
-                    }
-                }
-            }
+            // V32: no standalone new-folder toolbar button; the plus
+            // menu below already has import + new folder.
             ToolbarItem(placement: .topBarTrailing) {
                 if !isTweakSigning {
                     Menu {

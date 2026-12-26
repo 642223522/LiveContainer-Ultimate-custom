@@ -13,7 +13,6 @@ struct LCMultitaskSettingView: View {
     @AppStorage("LCLaunchInMultitaskMode") var launchInMultitaskMode = true
     @AppStorage("LCLaunchMultitaskMaximized") var launchMultitaskMaximized = false
     @AppStorage("LCMultitaskBottomWindowBar", store: LCUtils.appGroupUserDefault) var bottomWindowBar = false
-    @AppStorage("LCAutoEndPiP", store: LCUtils.appGroupUserDefault) var autoEndPiP = false
     @AppStorage("LCSkipTerminatedScreen", store: LCUtils.appGroupUserDefault) var skipTerminatedScreen = false
     @AppStorage("LCRestartTerminatedApp", store: LCUtils.appGroupUserDefault) var restartTerminatedApp = false
     @AppStorage("LCMaxOneAppOnStage", store: LCUtils.appGroupUserDefault) var onlyOneAppOnStage = false
@@ -96,7 +95,7 @@ struct LCMultitaskSettingView: View {
             } header: {
                 Text("后台与显示")
             } footer: {
-                Text("宿主静音音频保活，切后台/锁屏客人更不易被杀；小窗菜单里也能单独开。")
+                Text("宿主静音音频保活，切后台/锁屏客人更不易被杀。")
             }
 
             Section {

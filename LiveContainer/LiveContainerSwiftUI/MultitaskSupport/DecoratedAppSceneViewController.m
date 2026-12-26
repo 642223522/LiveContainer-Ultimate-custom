@@ -369,9 +369,12 @@
     UIDeferredMenuElement *deferred = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
         completion([weakSelf windowMenuItems]);
     }];
+    // V32: menu title is the app name (running adds PID); terminated
+    // state must not show the generic terminated sentence.
+    NSString *appName = weakSelf.title.length ? weakSelf.title : weakSelf.bundleId;
     NSString *pidText = weakSelf.appSceneVC.isAppRunning
-        ? [NSString stringWithFormat:@"PID: %d", weakSelf.appSceneVC.pid]
-        : NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil);
+        ? [NSString stringWithFormat:@"%@ · PID: %d", appName, weakSelf.appSceneVC.pid]
+        : appName;
     return [UIMenu menuWithTitle:pidText children:@[deferred]];
 }
 
@@ -386,12 +389,6 @@
     }];
     copyPid.attributes = running ? 0 : UIMenuElementAttributesDisabled;
     [items addObject:copyPid];
-
-    UIAction *jit = [UIAction actionWithTitle:@"StikDebug JIT" image:[UIImage systemImageNamed:@"bolt.fill"] identifier:nil handler:^(UIAction *action) {
-        [LCWindowMenuFacade openJITWithPid:weakSelf.appSceneVC.pid];
-    }];
-    jit.attributes = running ? 0 : UIMenuElementAttributesDisabled;
-    [items addObject:jit];
 
     // Custom v14: switch this guest into a native system window.
     // Live rehost, no restart (v15, Gnoix-style same-VC adoption);
@@ -409,15 +406,6 @@
     pip.state = pipActive ? UIMenuElementStateOn : UIMenuElementStateOff;
     pip.attributes = running ? 0 : UIMenuElementAttributesDisabled;
     [items addObject:pip];
-
-    // Per-window keep-alive: reference-counted in the manager, never
-    // fights the global toggle or auto-restart.
-    BOOL keepAliveOn = [LCWindowMenuFacade isWindowKeepAlive:self.dataUUID];
-    UIAction *keepAlive = [UIAction actionWithTitle:@"后台保活运行" image:[UIImage systemImageNamed:@"heart.fill"] identifier:nil handler:^(UIAction *action) {
-        [LCWindowMenuFacade setWindowKeepAlive:!keepAliveOn windowId:weakSelf.dataUUID];
-    }];
-    keepAlive.state = keepAliveOn ? UIMenuElementStateOn : UIMenuElementStateOff;
-    [items addObject:keepAlive];
 
     // Discrete scale steps plus the existing fine slider.
     NSMutableArray<UIMenuElement *> *scaleItems = [NSMutableArray array];
@@ -689,19 +677,17 @@
     if(!_isAppTerminationRequested && vc.isAppRunning) {
         return;
     }
-    // Custom: auto-restart toggles (unset means on) also skip the terminated
-    // screen so MultitaskRelaunchManager can relaunch the guest.
+    // V32: stock LC toggles only — skip-terminated-screen here, and
+    // MultitaskRelaunchManager additionally requires the stock
+    // restart-after-termination toggle. No hidden auto-restart.
     NSUserDefaults *sharedDefaults = NSUserDefaults.lcSharedDefaults;
-    BOOL autoRestartOn = ([sharedDefaults objectForKey:@"LCBackgroundAutoRestartEnabled"] == nil
-                            || [sharedDefaults boolForKey:@"LCBackgroundAutoRestartEnabled"])
-        || ([sharedDefaults objectForKey:@"LCCrashAutoReconnectEnabled"] == nil
-            || [sharedDefaults boolForKey:@"LCCrashAutoReconnectEnabled"]);
-    BOOL skipTerminationScreen = [sharedDefaults boolForKey:@"LCSkipTerminatedScreen"] || autoRestartOn;
+    BOOL skipTerminationScreen = [sharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
+    [LCV22LogBridge write:[NSString stringWithFormat:@"客人退出：%@（%@）", self.title ?: self.bundleId, _isAppTerminationRequested ? @"手动关闭" : @"被终止"]
+                 category:@"guest"
+                    level:_isAppTerminationRequested ? @"info" : @"warning"];
     BOOL isManual = _isAppTerminationRequested;
-    // Custom v12: guest really exited — drop running dot and any
-    // per-window keep-alive request held by this window.
+    // Custom v12: guest really exited — drop running dot.
     [LCRunningGuestRegistry.shared unregisterGuestWithDataUUID:self.dataUUID];
-    [LCWindowMenuFacade setWindowKeepAlive:NO windowId:self.dataUUID];
     self.statusDotView.backgroundColor = UIColor.systemGrayColor;
     if(isManual || skipTerminationScreen) {
         

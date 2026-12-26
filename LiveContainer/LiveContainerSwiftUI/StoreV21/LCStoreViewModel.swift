@@ -78,6 +78,7 @@ final class LCStoreViewModel: ObservableObject {
         }
         records.append(record)
         saveRecords()
+        LCV22LogWrite("源已添加（\(kind == .gitHub ? "GitHub" : "AltStore")）", category: .source)
         // 先落盘再拉取：拉取失败源也保留，用户能看到错误并重试/改备注/删除，
         // 而不是添加了个寂寞。
         await refresh(record)
@@ -89,6 +90,7 @@ final class LCStoreViewModel: ObservableObject {
     }
 
     func removeSource(_ record: LCStoreSourceRecord) {
+        LCV22LogWrite("源已删除：\(record.displayTitle)", category: .source, level: .warning)
         records.removeAll { $0.id == record.id }
         catalogs.removeValue(forKey: record.id)
         saveRecords()
@@ -168,6 +170,7 @@ final class LCStoreViewModel: ObservableObject {
             let data = try await fetchData(for: record)
             let catalog = try parse(data: data, record: record)
             catalogs[record.id] = catalog
+            LCV22LogWrite("源刷新完成：\(catalog.name)，\(catalog.apps.count) 个应用", category: .source)
             try? data.write(to: cacheURL(for: record), options: [.atomic])
         } catch {
             // 刷新失败保留旧目录（如果有），只更新错误信息，不让商店突然变空。
@@ -177,6 +180,7 @@ final class LCStoreViewModel: ObservableObject {
                                   errorMessage: nil)
             catalog.errorMessage = error.localizedDescription
             catalogs[record.id] = catalog
+            LCV22LogWrite("源刷新失败：\(record.displayTitle) \(error.localizedDescription)", category: .source, level: .error)
         }
     }
 

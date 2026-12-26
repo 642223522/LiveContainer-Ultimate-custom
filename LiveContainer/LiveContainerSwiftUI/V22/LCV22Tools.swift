@@ -66,6 +66,13 @@ enum LCV22LogCategory: String, CaseIterable, Codable {
     case sandbox   // 沙盒
     case core      // Core
     case general   // 通用
+    // V32: fuller runtime log coverage. Old raw values kept so
+    // persisted entries still decode.
+    case guest     // 客人启停/被杀/自动重启
+    case jit       // JIT 隧道/DDI/attach
+    case keepAlive // 后台保活
+    case source    // 源/安装
+    case pairing   // 配对/远程服务器
 
     var displayName: String {
         switch self {
@@ -73,6 +80,11 @@ enum LCV22LogCategory: String, CaseIterable, Codable {
         case .sandbox: return "沙盒"
         case .core: return "Core"
         case .general: return "通用"
+        case .guest: return "客人"
+        case .jit: return "JIT"
+        case .keepAlive: return "保活"
+        case .source: return "源/安装"
+        case .pairing: return "配对"
         }
     }
 }
@@ -80,6 +92,11 @@ enum LCV22LogCategory: String, CaseIterable, Codable {
 /// 日志页筛选 chips：全部 / 自签 / 沙盒 / 警告与错误 / Core。
 enum LCV22LogFilter: String, CaseIterable, Identifiable {
     case all
+    case guest
+    case jit
+    case keepAlive
+    case source
+    case pairing
     case signing
     case sandbox
     case warningsAndErrors
@@ -90,6 +107,11 @@ enum LCV22LogFilter: String, CaseIterable, Identifiable {
     var displayName: String {
         switch self {
         case .all: return "全部"
+        case .guest: return "客人"
+        case .jit: return "JIT"
+        case .keepAlive: return "保活"
+        case .source: return "源/安装"
+        case .pairing: return "配对"
         case .signing: return "自签"
         case .sandbox: return "沙盒"
         case .warningsAndErrors: return "警告与错误"
@@ -100,6 +122,11 @@ enum LCV22LogFilter: String, CaseIterable, Identifiable {
     func matches(_ entry: LCV22LogEntry) -> Bool {
         switch self {
         case .all: return true
+        case .guest: return entry.category == .guest
+        case .jit: return entry.category == .jit || entry.category == .core
+        case .keepAlive: return entry.category == .keepAlive
+        case .source: return entry.category == .source
+        case .pairing: return entry.category == .pairing
         case .signing: return entry.category == .signing
         case .sandbox: return entry.category == .sandbox
         case .warningsAndErrors: return entry.level.isWarningOrError
@@ -185,7 +212,7 @@ final class LCV22Log: ObservableObject {
     func write(_ message: String,
                category: LCV22LogCategory = .general,
                level: LCV22LogLevel = .info) {
-        let entry = LCV22LogEntry(level: level, category: category, message: message)
+        let entry = LCV22LogEntry(level: level, category: category, message: Self.sanitized(message))
         lock.lock()
         storage.append(entry)
         if storage.count > Self.capacity {
@@ -277,6 +304,26 @@ final class LCV22Log: ObservableObject {
         }
     }
 
+    /// V32: never persist addresses or token-like blobs in the
+    /// shareable runtime log (IPs, long hex/base64 runs).
+    static func sanitized(_ message: String) -> String {
+        var result = message
+        let patterns = [
+            (#"\b\d{1,3}(?:\.\d{1,3}){3}(?::\d+)?\b"#, "<ip>"),
+            (#"\b[0-9a-fA-F]{32,}\b"#, "<hex>"),
+            (#"\b[A-Za-z0-9+/=_-]{40,}\b"#, "<token>"),
+        ]
+        for (pattern, replacement) in patterns {
+            if let regex = try? NSRegularExpression(pattern: pattern) {
+                result = regex.stringByReplacingMatches(
+                    in: result,
+                    range: NSRange(result.startIndex..., in: result),
+                    withTemplate: replacement)
+            }
+        }
+        return result
+    }
+
     // MARK: 内部
 
     private func publishEntries() {
@@ -328,6 +375,16 @@ func LCV22LogWrite(_ message: String,
                    category: LCV22LogCategory = .general,
                    level: LCV22LogLevel = .info) {
     LCV22Log.shared.write(message, category: category, level: level)
+}
+
+/// V32: ObjC bridge so window/PiP code can write the same log.
+@objc final class LCV22LogBridge: NSObject {
+    @objc static func write(_ message: String, category: String, level: String) {
+        LCV22Log.shared.write(
+            message,
+            category: LCV22LogCategory(rawValue: category) ?? .general,
+            level: LCV22LogLevel(rawValue: level) ?? .info)
+    }
 }
 
 // MARK: - 1) 运行日志：SwiftUI 页面

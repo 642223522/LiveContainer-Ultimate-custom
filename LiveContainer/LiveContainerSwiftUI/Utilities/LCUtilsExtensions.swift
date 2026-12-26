@@ -383,7 +383,7 @@ extension LCUtils {
             }
             components.queryItems = queryItems
             let launchURLStr = components.string ?? "stikjit://enable-jit"
-            LCV22LogWrite("JIT 启动：script-data \(effectiveScript.count) 字符，经 StikDebug attach 客人进程（启动器 \(jitEnabler.displayName)）", category: .core)
+            LCV22LogWrite("JIT 启动：script-data \(effectiveScript.count) 字符，经内置 JIT attach 客人进程（启动器 \(jitEnabler.displayName)）", category: .jit)
             let launchURL : URL
             if jitEnabler == .StikJITLC {
                 let encodedStr = Data(launchURLStr.utf8).base64EncodedString()

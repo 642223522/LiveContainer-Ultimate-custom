@@ -5,15 +5,15 @@ import Intents
 @objc class AppDelegate: UIResponder, UIApplicationDelegate {
         
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? ) -> Bool {
+        LCV22LogWrite("缝合怪启动 \(LCUtils.getVersionInfo())，可用内存 \(String(format: "%.2f", Double(LCUtils.availableMemoryBytes()) / 1_000_000_000.0)) GB", category: .general)
         application.shortcutItems = nil
         LCKeychain.purgeRemovedIDLoginResidueOnce()
         // V31: 三合一保活恢复 — sync silent-audio keep-alive with the
-        // saved preference (per-window requests start empty).
+        // saved preference.
         UserDefaults.standard.register(defaults: ["LCLaunchInMultitaskMode": true])
         Task { @MainActor in
             LCBackgroundKeepAliveManager.shared.syncWithPreference()
         }
-        UserDefaults.standard.removeObject(forKey: "LCNeedToAcquireJIT")
         
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in
             // Fix launching app if user opens JIT waiting dialog and kills the app. Won't trigger normally.

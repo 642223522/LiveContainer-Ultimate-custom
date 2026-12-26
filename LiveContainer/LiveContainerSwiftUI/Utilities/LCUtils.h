@@ -44,6 +44,7 @@ uint32_t dyld_get_sdk_version(const struct mach_header* mh);
 + (NSString *)appUrlScheme;
 + (NSString *)storeInstallURLScheme;
 + (NSString *)getVersionInfo;
++ (uint64_t)availableMemoryBytes;
 + (NSString *)liveProcessBundleIdentifier;
 + (NSData*)bookmarkForURL:(NSURL*) url;
 @end

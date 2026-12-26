@@ -4,6 +4,7 @@
 @import UniformTypeIdentifiers;
 @import Security;
 #import <IOKit/IOKitLib.h>
+#import <os/proc.h>
 
 #import "LCUtils.h"
 #import "../../LiveContainer/LCSharedUtils.h"
@@ -417,8 +418,14 @@
 }
 
 + (NSString *)getVersionInfo {
-    return [NSString stringWithFormat:@"缝合怪 V31 (LC %@)",
+    return [NSString stringWithFormat:@"缝合怪 V32 (LC %@)",
             NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"]];
+}
+
+// V32: memory this process may still use under its (increased-)
+// memory-limit entitlement. 0 when the system cannot report it.
++ (uint64_t)availableMemoryBytes {
+    return (uint64_t)os_proc_available_memory();
 }
 
 + (NSData*)bookmarkForURL:(NSURL*) url {

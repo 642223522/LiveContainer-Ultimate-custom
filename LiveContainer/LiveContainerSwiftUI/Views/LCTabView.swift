@@ -152,6 +152,7 @@ struct LCTabView: View {
         guard let errorStr else {
             return
         }
+        LCV22LogWrite("上次客人启动错误：\(errorStr)", category: .guest, level: .error)
         UserDefaults.standard.removeObject(forKey: "error")
         errorInfo = errorStr
         crashReportShow = true

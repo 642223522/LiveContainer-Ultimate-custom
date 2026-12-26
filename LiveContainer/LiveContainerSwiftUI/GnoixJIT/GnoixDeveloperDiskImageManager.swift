@@ -264,7 +264,7 @@ public final class GnoixDeveloperDiskImageManager: ObservableObject {
     ) async throws {
         state = .checking
         progress = 0.02
-        LCV22LogWrite("[DDI] 开始检查开发者磁盘镜像 (\(variant.displayName))", category: .core) // 缝合怪 V30 修改
+        LCV22LogWrite("[DDI] 开始检查开发者磁盘镜像 (\(variant.displayName))", category: .jit) // 缝合怪 V30 修改
 
         let mounted: Bool
         do {
@@ -276,7 +276,7 @@ public final class GnoixDeveloperDiskImageManager: ObservableObject {
             mountedKey = nil
             state = .failed(msg)
             progress = 0
-            LCV22LogWrite("[DDI] 查询挂载状态失败：\(msg)", category: .core) // 缝合怪 V30 修改
+            LCV22LogWrite("[DDI] 查询挂载状态失败：\(msg)", category: .jit) // 缝合怪 V30 修改
             throw Self.makeError(msg)
         }
 
@@ -284,7 +284,7 @@ public final class GnoixDeveloperDiskImageManager: ObservableObject {
             mountedKey = key
             state = .mounted(variant)
             progress = 1
-            LCV22LogWrite("[DDI] ✅ 开发者磁盘镜像已挂载 (\(variant.displayName))", category: .core) // 缝合怪 V30 修改
+            LCV22LogWrite("[DDI] ✅ 开发者磁盘镜像已挂载 (\(variant.displayName))", category: .jit) // 缝合怪 V30 修改
             return
         }
 
@@ -299,7 +299,7 @@ public final class GnoixDeveloperDiskImageManager: ObservableObject {
             let msg = Self.readableError(error)
             state = .failed(msg)
             progress = 0
-            LCV22LogWrite("[DDI] 下载/准备资源失败：\(msg)", category: .core) // 缝合怪 V30 修改
+            LCV22LogWrite("[DDI] 下载/准备资源失败：\(msg)", category: .jit) // 缝合怪 V30 修改
             throw Self.makeError(msg)
         }
 
@@ -322,7 +322,7 @@ public final class GnoixDeveloperDiskImageManager: ObservableObject {
                 let msg = Self.readableError(error)
                 state = .failed(msg)
                 progress = 0
-                LCV22LogWrite("[DDI] ❌ 挂载失败：\(msg)", category: .core) // 缝合怪 V30 修改
+                LCV22LogWrite("[DDI] ❌ 挂载失败：\(msg)", category: .jit) // 缝合怪 V30 修改
                 throw Self.makeError(msg)
             }
         }
@@ -330,7 +330,7 @@ public final class GnoixDeveloperDiskImageManager: ObservableObject {
         mountedKey = key
         state = .mounted(variant)
         progress = 1
-        LCV22LogWrite("[DDI] ✅ 开发者磁盘镜像挂载成功 (\(variant.displayName))", category: .core) // 缝合怪 V30 修改
+        LCV22LogWrite("[DDI] ✅ 开发者磁盘镜像挂载成功 (\(variant.displayName))", category: .jit) // 缝合怪 V30 修改
     }
 
     // MARK: - 资源下载与缓存
@@ -355,7 +355,7 @@ public final class GnoixDeveloperDiskImageManager: ObservableObject {
             try? fm.removeItem(at: destination)
             state = .downloading(variant: variant, file: filename, index: index + 1, total: files.count)
             progress = 0.05 + 0.8 * Double(index) / Double(files.count)
-            LCV22LogWrite("[DDI] 下载 \(variant.displayName) 资源 \(index + 1)/\(files.count): \(filename)", category: .core) // 缝合怪 V30 修改
+            LCV22LogWrite("[DDI] 下载 \(variant.displayName) 资源 \(index + 1)/\(files.count): \(filename)", category: .jit) // 缝合怪 V30 修改
             try await downloadAsset(filename: filename, variant: variant, destination: destination)
             progress = 0.05 + 0.8 * Double(index + 1) / Double(files.count)
         }

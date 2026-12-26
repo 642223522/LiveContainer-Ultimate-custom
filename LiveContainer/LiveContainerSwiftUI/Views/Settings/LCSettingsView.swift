@@ -72,26 +72,11 @@ struct LCSettingsView: View {
     @StateObject private var certificateImportFileAlert = AlertHelper<URL>()
     @StateObject private var certificateImportPasswordAlert = InputHelper()
     
-    @AppStorage("LCSwitchAppWithoutAsking") var silentSwitchApp = false
-    @AppStorage("LCOpenWebPageWithoutAsking") var silentOpenWebPage = false
-    @AppStorage("LCDontSignApp", store: LCUtils.appGroupUserDefault) var dontSignApp = false
+    // V32: dead duplicate declarations removed (real UI lives in
+    // misc/bolt pages; stock keys and their consumers untouched).
     @AppStorage("LCStrictHiding", store: LCUtils.appGroupUserDefault) var strictHiding = false
-    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) var dynamicColors = true
-    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) var darkModeIcon = false
-    
-    @AppStorage("LCSideJITServerAddress", store: LCUtils.appGroupUserDefault) var sideJITServerAddress : String = ""
-    @AppStorage("LCDeviceUDID", store: LCUtils.appGroupUserDefault) var deviceUDID: String = ""
-    @AppStorage("LCJITEnablerType", store: LCUtils.appGroupUserDefault) var JITEnabler: JITEnablerType = .BuiltInScript
-    
+
     @State var store : Store = .Unknown
-    
-    @AppStorage("LCLoadTweaksToSelf") var injectToLCItelf = true
-    @AppStorage("LCIgnoreJITOnLaunch") var ignoreJITOnLaunch = false
-    @AppStorage("LCSelected32BitEmulator", store: LCUtils.appGroupUserDefault) var selected32BitEmulator : String = ""
-    @AppStorage("LCKeepSelectedWhenQuit") var keepSelectedWhenQuit = false
-    @AppStorage("LCWaitForDebugger") var waitForDebugger = false
-    @AppStorage("LCSharePrivateDataWithLiveProcess") var sharePrivateDataWithLiveProcess = false
-    @AppStorage("BKNoWatchdogs") var disableLiveProcessWatchdog = false
     
     @EnvironmentObject private var sharedModel : SharedModel
     
@@ -118,13 +103,13 @@ struct LCSettingsView: View {
                             Button {
                                 Task{ await importCertificate() }
                             } label: {
-                                Text("lc.settings.importCertificate".loc)
+                                Label("lc.settings.importCertificate".loc, systemImage: "checkmark.seal")
                             }
                         } else {
                             Button {
                                 Task{ await removeCertificate() }
                             } label: {
-                                Text("lc.settings.removeCertificate".loc)
+                                Label("lc.settings.removeCertificate".loc, systemImage: "checkmark.seal")
                             }
                         }
                         if store == .AltStore || store == .SideStore {
@@ -132,9 +117,9 @@ struct LCSettingsView: View {
                                 Task{ await importCertificateFromSideStore() }
                             } label: {
                                 if certificateDataFound {
-                                    Text("lc.settings.refreshCertificateFromStore %@".localizeWithFormat(storeName))
+                                    Label("lc.settings.refreshCertificateFromStore %@".localizeWithFormat(storeName), systemImage: "checkmark.seal")
                                 } else {
-                                    Text("lc.settings.importCertificateFromStore %@".localizeWithFormat(storeName))
+                                    Label("lc.settings.importCertificateFromStore %@".localizeWithFormat(storeName), systemImage: "checkmark.seal")
                                 }
                             }
                         }
@@ -142,7 +127,7 @@ struct LCSettingsView: View {
                         NavigationLink {
                             LCJITLessDiagnoseView()
                         } label: {
-                            Text("lc.settings.jitlessDiagnose".loc)
+                            Label("lc.settings.jitlessDiagnose".loc, systemImage: "stethoscope")
                         }
 
                     } header: {
@@ -157,9 +142,9 @@ struct LCSettingsView: View {
                             LCMultiLCManagementView()
                         } label: {
                             if sharedModel.multiLCStatus == 0 {
-                                Text("lc.settings.multiLC".loc)
+                                Label("lc.settings.multiLC".loc, systemImage: "square.stack.3d.up")
                             } else if sharedModel.multiLCStatus == 2 {
-                                Text("lc.settings.multiLCIsSecond".loc)
+                                Label("lc.settings.multiLCIsSecond".loc, systemImage: "square.stack.3d.up")
                             }
                             
                         }
@@ -169,7 +154,7 @@ struct LCSettingsView: View {
                             NavigationLink {
                                 LCJITLessDiagnoseView()
                             } label: {
-                                Text("lc.settings.jitlessDiagnose".loc)
+                                Label("lc.settings.jitlessDiagnose".loc, systemImage: "stethoscope")
                             }
                         }
                     } footer: {
@@ -192,22 +177,22 @@ struct LCSettingsView: View {
                         NavigationLink {
                             LCStorageManagementView()
                         } label: {
-                            Text("lc.settings.storageManagement".loc)
+                            Label("lc.settings.storageManagement".loc, systemImage: "internaldrive")
                         }
                     }
                     NavigationLink {
                         LCDataManagementView()
                     } label: {
-                        Text("lc.settings.dataManagement".loc)
+                        Label("lc.settings.dataManagement".loc, systemImage: "folder")
                     }
                 }
                 
                 Section {
-                    NavigationLink { LCV22LanguageView() } label: { Text(LCV23T("语言设置","語言設定","Language")) }
-                    NavigationLink { LCV22WallpaperSettingsView() } label: { Text(LCV23T("容器壁纸","容器桌布","Container Wallpaper")) }
-                    NavigationLink { LCV22GitHubSettingsView() } label: { Text(LCV23T("GitHub 令牌与额度","GitHub 權杖與額度","GitHub Token & Quota")) }
+                    NavigationLink { LCV22LanguageView() } label: { Label(LCV23T("语言设置","語言設定","Language"), systemImage: "globe") }
+                    NavigationLink { LCV22WallpaperSettingsView() } label: { Label(LCV23T("容器壁纸","容器桌布","Container Wallpaper"), systemImage: "photo") }
+                    NavigationLink { LCV22GitHubSettingsView() } label: { Label(LCV23T("GitHub 令牌与额度","GitHub 權杖與額度","GitHub Token & Quota"), systemImage: "key.fill") }
                     if #available(iOS 16.1, *) {
-                        NavigationLink { LCMultitaskSettingView() } label: { Text(LCV23T("多任务与小窗","多工與小窗","Multitask & Windows")) }
+                        NavigationLink { LCMultitaskSettingView() } label: { Label(LCV23T("多任务与小窗","多工與小窗","Multitask & Windows"), systemImage: "rectangle.split.2x1") }
                     }
                     NavigationLink { LCGameSettingsView() } label: {
                         VStack(alignment: .leading, spacing: 2) {
@@ -217,9 +202,9 @@ struct LCSettingsView: View {
                                 .foregroundColor(.secondary)
                         }
                     }
-                    NavigationLink { LCPairingView() } label: { Text(LCV23T("设备配对（经典 + 远程）","設備配對（經典 + 遠端）","Device Pairing")) }
-                    NavigationLink { LCV25MiscSettingsView() } label: { Text(LCV23T("杂项设置","雜項設定","Miscellaneous")) }
-                    NavigationLink { LCV22LogView() } label: { Text(LCV23T("系统运行日志","系統運行日誌","Runtime Log")) }
+                    NavigationLink { LCPairingView() } label: { Label(LCV23T("设备配对（经典 + 远程）","設備配對（經典 + 遠端）","Device Pairing"), systemImage: "link") }
+                    NavigationLink { LCV25MiscSettingsView() } label: { Label(LCV23T("杂项设置","雜項設定","Miscellaneous"), systemImage: "slider.horizontal.3") }
+                    NavigationLink { LCV22LogView() } label: { Label(LCV23T("系统运行日志","系統運行日誌","Runtime Log"), systemImage: "doc.text") }
                 } header: {
                     Text(LCV23T("缝合怪","縫合怪","Fengheguai"))
                 }
@@ -579,11 +564,11 @@ struct LCV25MiscSettingsView: View {
     }
 
     var body: some View {
+        // V32: one control per Form row. The old single-row VStacks
+        // (appearance held two toggles) overlapped on device because
+        // Form underestimated the nested row height.
         Form {
             Section {
-                // V24 regrouped together, between multitask
-                // settings and 系统运行日志: 32-bit emulator,
-                // appearance, silent switch/open, dont-sign.
                 Picker(selection: $selected32BitEmulator) {
                     ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
                         Text("lc.common.none".loc).tag("")
@@ -592,44 +577,41 @@ struct LCV25MiscSettingsView: View {
                 } label: {
                     Text("lc.settings.selected32BitEmulator".loc)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("lc.settings.interface".loc)
-                    Toggle(isOn: $dynamicColors) {
-                        Text("lc.settings.dynamicColors".loc)
-                    }
-                    if #available(iOS 18.0, *) {
-                        Toggle(isOn: $darkModeIcon) {
-                            Text("lc.settings.darkModeIcon".loc)
-                        }
-                    }
-                    Text(descText("lc.settings.dynamicColors.desc".loc))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+            }
+            Section {
+                Toggle(isOn: $dynamicColors) {
+                    Text("lc.settings.dynamicColors".loc)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle(isOn: $silentSwitchApp) {
-                        Text("lc.settings.silentSwitchApp".loc)
+                if #available(iOS 18.0, *) {
+                    Toggle(isOn: $darkModeIcon) {
+                        Text("lc.settings.darkModeIcon".loc)
                     }
-                    Text(descText("lc.settings.silentSwitchAppDesc".loc))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle(isOn: $silentOpenWebPage) {
-                        Text("lc.settings.silentOpenWebPage".loc)
-                    }
-                    Text(descText("lc.settings.silentOpenWebPageDesc".loc))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+            } header: {
+                Text("lc.settings.interface".loc)
+            } footer: {
+                Text(descText("lc.settings.dynamicColors.desc".loc))
+            }
+            Section {
+                Toggle(isOn: $silentSwitchApp) {
+                    Text("lc.settings.silentSwitchApp".loc)
                 }
-                VStack(alignment: .leading, spacing: 4) {
-                    Toggle(isOn: $dontSignApp) {
-                        Text("lc.settings.dontSign".loc)
-                    }
-                    Text(descText("lc.settings.dontSignDesc".loc))
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+            } footer: {
+                Text(descText("lc.settings.silentSwitchAppDesc".loc))
+            }
+            Section {
+                Toggle(isOn: $silentOpenWebPage) {
+                    Text("lc.settings.silentOpenWebPage".loc)
                 }
+            } footer: {
+                Text(descText("lc.settings.silentOpenWebPageDesc".loc))
+            }
+            Section {
+                Toggle(isOn: $dontSignApp) {
+                    Text("lc.settings.dontSign".loc)
+                }
+            } footer: {
+                Text(descText("lc.settings.dontSignDesc".loc))
             }
         }
         .navigationTitle(LCV23T("杂项设置","雜項設定","Miscellaneous"))

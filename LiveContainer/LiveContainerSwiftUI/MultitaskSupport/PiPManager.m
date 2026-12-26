@@ -54,17 +54,8 @@ static PiPManager* sharedInstance = nil;
         NSError* error = nil;
         [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&error];
         [[AVAudioSession sharedInstance] setActive:YES withOptions:1 error:&error];
-        // Custom v10/v11: no auto-PiP of our own (duplicated LC built-in,
-        // device-verified). PiP is manual via the title-bar button.
-        // Custom v12 root-cause fix: built-in 自动结束画中画模式
-        // (LCAutoEndPiP) only nils the controller in DidStop — nothing
-        // ever stopped PiP when returning to LC, so PiP stayed floating
-        // (device finding 2026-12-15). Stop it on foreground return,
-        // governed by that same built-in setting; no duplicate toggle.
-        [[NSNotificationCenter defaultCenter] addObserver:self
-                                                 selector:@selector(hostDidBecomeActive)
-                                                     name:UIApplicationDidBecomeActiveNotification
-                                                   object:nil];
+        // V32: PiP is manual only (title-bar button/menu); no
+        // auto-start, no auto-end setting chain.
     }
     return self;
 }
@@ -104,12 +95,6 @@ static PiPManager* sharedInstance = nil;
 
 - (void)stopPiP {
     [self.pipController stopPictureInPicture];
-}
-
-- (void)hostDidBecomeActive {
-    if ([NSUserDefaults.lcSharedDefaults boolForKey:@"LCAutoEndPiP"] && self.pipController.isPictureInPictureActive) {
-        [self stopPiP];
-    }
 }
 
 // PIP delegate
@@ -157,10 +142,8 @@ static PiPManager* sharedInstance = nil;
     self.pipVideoCallContentView.transform = CGAffineTransformIdentity;
     [self removePiPBoundsObserver];
     self.displayingVC = nil;
-    if([NSUserDefaults.lcSharedDefaults boolForKey:@"LCAutoEndPiP"]) {
-        self.pipController = nil;
-        self.pipVideoCallViewController = nil;
-    }
+    self.pipController = nil;
+    self.pipVideoCallViewController = nil;
     // FIXME: HostingController path causes a tiny flicker during transition to and from PiP.
 }
 

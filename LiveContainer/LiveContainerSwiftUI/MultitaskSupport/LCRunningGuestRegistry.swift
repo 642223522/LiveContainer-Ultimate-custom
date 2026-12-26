@@ -25,8 +25,12 @@ import UIKit
 
     @objc func registerGuest(dataUUID: String, pid: Int32) {
         lock.lock()
+        let previousPid = pids[dataUUID]
         pids[dataUUID] = pid
         lock.unlock()
+        if pid > 0, previousPid != pid {
+            LCV22LogWrite("客人进程已登记 pid \(pid)", category: .guest)
+        }
         DispatchQueue.main.async {
             self.runningDataUUIDs.insert(dataUUID)
         }
@@ -47,6 +51,9 @@ import UIKit
         lock.lock()
         let targets = dataUUIDs.compactMap { pids[$0] }
         lock.unlock()
+        if !targets.isEmpty {
+            LCV22LogWrite("强杀客人进程 pid \(targets.map(String.init).joined(separator: ","))", category: .guest, level: .warning)
+        }
         for pid in targets where pid > 0 {
             kill(pid, SIGKILL)
         }
@@ -94,29 +101,6 @@ import UIKit
             return app.appInfo.iconIsDarkIcon(dark)
         }
         return nil
-    }
-
-    /// StikDebug one-tap JIT for an already-running guest, using the same
-    /// verified stikjit:// route as the app-list JIT flow.
-    @objc static func openJIT(pid: Int32) {
-        guard pid > 0,
-              let bundleId = Bundle.main.bundleIdentifier,
-              let url = URL(string: "stikjit://enable-jit?bundle-id=\(bundleId)&pid=\(pid)") else { return }
-        UIApplication.shared.open(url)
-    }
-
-    // MARK: Per-window keep-alive (reference-counted in the manager)
-
-    @objc static func setWindowKeepAlive(_ on: Bool, windowId: String) {
-        Task { @MainActor in
-            LCBackgroundKeepAliveManager.shared.setWindowKeepAlive(on, windowId: windowId)
-        }
-    }
-
-    @objc static func isWindowKeepAlive(_ windowId: String) -> Bool {
-        // Read synchronously from the defaults mirror the manager maintains.
-        let ids = LCUtils.appGroupUserDefault.stringArray(forKey: "LCWindowKeepAliveIds") ?? []
-        return ids.contains(windowId)
     }
 
     /// Explicit user restart: bypasses auto-restart toggles/manual-close

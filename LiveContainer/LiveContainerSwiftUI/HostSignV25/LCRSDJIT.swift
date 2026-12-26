@@ -77,14 +77,17 @@ final class LCRSDJITManager: ObservableObject {
         if state == .connecting || state == .mounting { return false }
         guard SideFFI.isIDeviceLoaded else {
             state = .failed("IDevice.framework 未加载（打包缺失），内置 JIT 不可用")
+            LCV22LogWrite("JIT 不可用：IDevice.framework 未加载", category: .jit, level: .error)
             return false
         }
         guard let pairing = LCGnoixJITBridge.currentPairingFile() else {
             state = .failed("还没导入配对文件（经典/远程任一，设置里导入）")
+            LCV22LogWrite("JIT 未连接：还没导入配对文件", category: .pairing, level: .warning)
             return false
         }
         engineTouched = true
         state = .connecting
+        LCV22LogWrite("JIT 开始连接隧道", category: .jit)
         let result: Result<String, String> = await withCheckedContinuation { cont in
             engineQueue.async {
                 do {
@@ -99,11 +102,11 @@ final class LCRSDJITManager: ObservableObject {
         switch result {
         case .success(let version):
             state = .connected(version: version)
-            LCV22LogWrite("JIT 隧道已通（idevice 引擎，iOS \(version)）", category: .core)
+            LCV22LogWrite("JIT 隧道已通（idevice 引擎，iOS \(version)）", category: .jit)
             return true
         case .failure(let msg):
             state = .failed("隧道连接失败：\(msg)")
-            LCV22LogWrite("JIT 隧道连接失败：\(msg)", category: .core)
+            LCV22LogWrite("JIT 隧道连接失败：\(msg)", category: .jit)
             return false
         }
     }
@@ -113,10 +116,12 @@ final class LCRSDJITManager: ObservableObject {
         if mounted { return true }
         guard SideFFI.isIDeviceLoaded else {
             state = .failed("IDevice.framework 未加载（打包缺失），内置 JIT 不可用")
+            LCV22LogWrite("JIT 不可用：IDevice.framework 未加载", category: .jit, level: .error)
             return false
         }
         guard let pairing = LCGnoixJITBridge.currentPairingFile() else {
             state = .failed("还没导入配对文件（经典/远程任一，设置里导入）")
+            LCV22LogWrite("JIT 未连接：还没导入配对文件", category: .pairing, level: .warning)
             return false
         }
         engineTouched = true
@@ -129,11 +134,11 @@ final class LCRSDJITManager: ObservableObject {
             state = .mounted
             LCDDIManager.shared.markMountedExternally()
             LCV22LogWrite("DDI 已挂载（\(GnoixDDIImageVariant.forCurrentDevice().displayName)）",
-                          category: .core)
+                          category: .jit)
             return true
         } catch {
             state = .failed("DDI 挂载失败：\(error.localizedDescription)")
-            LCV22LogWrite("DDI 挂载失败：\(error.localizedDescription)", category: .core)
+            LCV22LogWrite("DDI 挂载失败：\(error.localizedDescription)", category: .jit)
             return false
         }
     }
@@ -148,6 +153,7 @@ final class LCRSDJITManager: ObservableObject {
         guard await mountDDI() else { return false }
         guard let pairing = LCGnoixJITBridge.currentPairingFile() else {
             state = .failed("还没导入配对文件（经典/远程任一，设置里导入）")
+            LCV22LogWrite("JIT 未连接：还没导入配对文件", category: .pairing, level: .warning)
             return false
         }
         state = .attaching(pid: pid)
@@ -182,18 +188,19 @@ final class LCRSDJITManager: ObservableObject {
             attachedPid = pid
             state = .attached(pid: pid)
             LCV22LogWrite("JIT attach pid \(pid) 成功（\(isSelf ? "自身" : "TXM 常驻")）",
-                          category: .core)
+                          category: .jit)
             return true
         case .failure(let msg):
             lastLog = msg
             state = .failed("JIT attach 失败：\(msg)")
-            LCV22LogWrite("JIT attach pid \(pid) 失败：\(msg)", category: .core)
+            LCV22LogWrite("JIT attach pid \(pid) 失败：\(msg)", category: .jit)
             return false
         }
     }
 
     func disconnect() {
         guard engineTouched else { state = .idle; return }
+        LCV22LogWrite("JIT 隧道已断开", category: .jit, level: .warning)
         if let attachedPid, attachedPid != Int(getpid()) {
             SideRemoteInstallerService.shared.stopTXMDebuggerSession(pid: pid_t(attachedPid))
         }

@@ -234,6 +234,7 @@ class LCAppModel: ObservableObject, Hashable {
         if isAppRunning {
             return
         }
+        LCV22LogWrite("客人启动：\(appInfo.displayName())", category: .guest)
         
         if uiContainers.isEmpty {
             let newName = NSUUID().uuidString
@@ -365,7 +366,7 @@ class LCAppModel: ObservableObject, Hashable {
             let resolvedJIT = LCV24ResolvedJITScript(
                 perAppID: jitLaunchScriptID,
                 localBase64: jitLaunchScriptJs)
-            LCV22LogWrite("JIT 启动 \(appInfo.displayName())：脚本 \(resolvedJIT.name)，script-data \(resolvedJIT.base64.count) 字符", category: .core)
+            LCV22LogWrite("JIT 启动 \(appInfo.displayName())：脚本 \(resolvedJIT.name)，script-data \(resolvedJIT.base64.count) 字符", category: .jit)
             if multitask, #available(iOS 17.4, *) {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
                     LCUtils.launchMultitaskGuestApp(appInfo.displayName()) { pidNumber, error in
@@ -447,8 +448,10 @@ class LCAppModel: ObservableObject, Hashable {
         })
         if let signError {
             if !signSuccess {
+                LCV22LogWrite("签名失败：\(appInfo.displayName()) \(signError)", category: .signing, level: .error)
                 throw signError.loc
             }
+            LCV22LogWrite("签名完成（带警告）：\(appInfo.displayName())", category: .signing, level: .warning)
         }
         
         // sign its tweak

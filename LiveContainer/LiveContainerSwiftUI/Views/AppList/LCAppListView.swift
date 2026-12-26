@@ -77,11 +77,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @EnvironmentObject private var sharedModel : SharedModel
     @EnvironmentObject private var sharedAppSortManager : LCAppSortManager
     
-    @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
-    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
     // V23: V19 container home — grid paging by default, scope chips.
     @AppStorage("LCContainerViewMode", store: LCUtils.appGroupUserDefault) private var containerViewMode = "grid"
     @State private var gridPage = 0
+    // V32: available memory under the large-memory entitlement,
+    // read once each time the container page appears (no timer).
+    @State private var availableMemoryGB: Double? = nil
     // V31: 三合一分组恢复 — 可编辑分类 chips（替代全部/共享/本地）
     @State private var selectedCategory: String? = nil
     @State private var categoryManagePresent = false
@@ -201,7 +202,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     private var appCounterText: some View {
         let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
-        return Text(appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(appCount) : (sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2".loc : "lc.appList.installTip".loc))
+        let base = appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(appCount) : (sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2".loc : "lc.appList.installTip".loc)
+        let text = availableMemoryGB.map { String(format: "%@ · 可用内存 %.2f GB", base, $0) } ?? base
+        return Text(text)
             .padding(.horizontal)
             .foregroundStyle(.gray)
             .onTapGesture(count: 3) {
@@ -447,9 +450,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     DataManager.shared.model.appDataFolderNames.removeAll { $0 == dataUUID }
                 }
             }
+            LCV22LogWrite("已卸载：\(app.appInfo.displayName())\(deleteData ? "（含数据）" : "")", category: .sandbox, level: .warning)
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
+            LCV22LogWrite("卸载失败：\(app.appInfo.displayName()) \(error.localizedDescription)", category: .sandbox, level: .error)
         }
     }
 
@@ -483,6 +488,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             .navigationBarProgressBar(show:$installprogressVisible, progress: $installProgressPercentage)
             .onAppear {
+                // V32: read available memory once per entry, no refresh loop.
+                let bytes = LCUtils.availableMemoryBytes()
+                availableMemoryGB = bytes > 0 ? Double(bytes) / 1_000_000_000.0 : nil
                 if !didAppear {
                     onAppear()
                 }
@@ -875,6 +883,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     func installIpaFile(_ url:URL) async throws {
+        LCV22LogWrite("开始安装 IPA：\(url.lastPathComponent)", category: .source)
         let fm = FileManager()
         
         let installProgress = Progress.discreteProgress(totalUnitCount: 100)
@@ -997,6 +1006,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }, forceSign: false)
         })
         
+        LCV22LogWrite("IPA 已安装：\(finalNewApp.displayName())\(signSuccess ? "，签名完成" : "，未签名")", category: .source, level: signSuccess ? .info : .warning)
         // we leave it unsigned even if signing failed
         if let signError {
             if signSuccess {
@@ -1427,7 +1437,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     queryItems.append(URLQueryItem(name: "script-data", value: effectiveScript))
                 }
                 components.queryItems = queryItems
-                LCV22LogWrite("JIT 启动（PID \(pid)）：script-data \(effectiveScript.count) 字符，经 StikDebug attach 客人进程（启动器 \(jitEnabler.displayName)）", category: .core)
+                LCV22LogWrite("JIT 启动（PID \(pid)）：script-data \(effectiveScript.count) 字符，经内置 JIT attach 客人进程（启动器 \(jitEnabler.displayName)）", category: .jit)
                 if let url = components.url {
                     if jitEnabler == .StikJITLC {
                         if let app = sharedModel.apps.first(where: { app in

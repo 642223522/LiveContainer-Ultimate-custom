@@ -376,6 +376,7 @@ public final class SideRemoteInstallerService {
     private func flagPairingCredentialRejected() {
         // 缝合怪 V30 修改：无 AutoSignManager，只记日志，错误文案已提示重新导入配对
         NSLog("[SideRemoteInstaller] ⚠️ 设备已拒绝当前配对凭证，请重新导入配对文件")
+        LCV22LogWrite("设备已拒绝当前配对凭证，请重新导入配对文件", category: .pairing, level: .error)
     }
     
     // MARK: - 网络接口探测
@@ -458,6 +459,7 @@ public final class SideRemoteInstallerService {
         self.handshake = newHandshake
         self.connectedDeviceIP = deviceIP
         NSLog("[SideRemoteInstaller] 🎉 iOS 17+ RemotePairing CDTunnel 隧道已成功建立 (%@:%d)！", deviceIP, port)
+        LCV22LogWrite("RemotePairing 隧道已建立", category: .jit)
     }
     
     // MARK: - 本地回环/虚拟网卡动态高端口 (49152..65535) 极速并发自愈探测器
@@ -630,6 +632,7 @@ public final class SideRemoteInstallerService {
         self.heartbeat = newHeartbeat
         self.connectedDeviceIP = deviceIP
         NSLog("[SideRemoteInstaller] 🎉 CoreDeviceProxy Lockdown 隧道已成功建立！")
+        LCV22LogWrite("CoreDeviceProxy 隧道已建立", category: .jit)
     }
 
     /// 启动并等待 lockdownd 的首个 Marco；失败时返回 nil，调用方仍继续尝试隧道（与 SideInstaller 行为一致）。
@@ -653,6 +656,7 @@ public final class SideRemoteInstallerService {
             self.connectionLock.unlock()
             if isCurrent {
                 NSLog("[SideRemoteInstaller] 🔄 lockdownd 心跳意外断开 (%@)，自动清理失效隧道待重建", deviceIP)
+                LCV22LogWrite("lockdownd 心跳断开，清理失效隧道待重建", category: .jit, level: .warning)
                 _ = self.disconnectIfNoActiveInstall()
             }
         }
@@ -765,6 +769,7 @@ public final class SideRemoteInstallerService {
             }
             try check(installErr, "安装 Cryptex DDI 失败")
             NSLog("[SideRemoteInstaller] ✅ Cryptex DDI 安装成功 (%@)", assetDirectory)
+            LCV22LogWrite("Cryptex DDI 安装成功", category: .jit)
 
         case .personalized:
             guard let connectFn = SideFFI.imageMounterConnectRsd,
@@ -815,6 +820,7 @@ public final class SideRemoteInstallerService {
             }
             try check(err, "挂载 Personalized DDI 失败")
             NSLog("[SideRemoteInstaller] ✅ Personalized DDI 挂载成功 (UniqueChipID=0x%llx)", uniqueChipID)
+            LCV22LogWrite("Personalized DDI 挂载成功", category: .jit)
         }
     }
 
@@ -1331,6 +1337,7 @@ public final class SideRemoteInstallerService {
                 throw fail("debugserver 分离子进程未确认 (PID: \(pid), resp=\(detachResp ?? "<nil>"))")
             }
             NSLog("[SideRemoteInstaller] 🎉 子进程 JIT 同步附加并优雅分离完成 (pid=%d, CS_DEBUGGED=1)", pid)
+            LCV22LogWrite("子进程 JIT attach 完成 pid \(pid)", category: .jit)
             return
         }
 
@@ -1744,6 +1751,7 @@ public final class SideRemoteInstallerService {
             throw fail("TXM 调试器附加子进程未确认 (PID: \(pid), resp=\(attachResp ?? "<nil>"))")
         }
         NSLog("[TXMDebugger] ✅ 已成功附加子进程 (PID: %d)，启动 TXM brk #0xf00d / #0x68 / #0x69 常驻守护循环...", pid)
+        LCV22LogWrite("TXM 已 attach 子进程 pid \(pid)，常驻守护中", category: .jit)
 
         // 尝试开启 QPassSignals：让 SIGPIPE/SIGALRM/SIGURG/SIGCHLD/SIGIO/SIGXCPU/SIGXFSZ/SIGVTALRM/SIGPROF/SIGWINCH/SIGINFO/SIGUSR1/SIGUSR2
         // 直接交由内核投递给客态，避免频繁停住全部线程经过调试器往返。

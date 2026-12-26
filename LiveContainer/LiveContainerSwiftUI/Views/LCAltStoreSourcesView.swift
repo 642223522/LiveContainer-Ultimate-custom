@@ -690,8 +690,10 @@ struct LCSourcesView: View {
     private func install(app: AltStoreSourceApp) {
         guard let downloadURL = app.latestVersion?.downloadURL else {
             errorMessage = "lc.sources.error.missingDownload".loc
+            LCV22LogWrite("源安装失败：\(app.name) 没有下载地址", category: .source, level: .error)
             return
         }
+        LCV22LogWrite("源开始下载安装：\(app.name)", category: .source)
         withAnimation {
             DataManager.shared.model.selectedTab = .apps
         }

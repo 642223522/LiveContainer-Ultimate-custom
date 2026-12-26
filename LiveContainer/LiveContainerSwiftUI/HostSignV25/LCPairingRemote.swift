@@ -216,6 +216,7 @@ final class LCPairingManager: ObservableObject {
             importData(data, fileName: url.lastPathComponent, expecting: expecting)
         } catch {
             lastError = "读不了这个文件：\(error.localizedDescription)"
+            LCV22LogWrite("配对文件读取失败：\(error.localizedDescription)", category: .pairing, level: .error)
         }
     }
 
@@ -232,6 +233,7 @@ final class LCPairingManager: ObservableObject {
             return
         }
         guard let hit = Self.classify(data) else {
+            LCV22LogWrite("配对导入失败：认不出配对文件类型（\(data.count) 字节）", category: .pairing, level: .error)
             lastError = "认不出这是哪种配对文件：既没有经典配对的 "
                 + "HostID/SystemBUID/HostCertificate/RootCertificate，"
                 + "也没有远程配对的 identifier/privateKey/publicKey 或 remotePairing。没导入，原有两份配对未动。"
@@ -263,12 +265,14 @@ final class LCPairingManager: ObservableObject {
             lastNotice = "这份其实是\(target.label)，已存入\(target.shortLabel)槽，"
                 + "\(expecting.shortLabel)槽原有那份未动。"
         }
+        LCV22LogWrite("配对已导入：\(target.label)（\(data.count) 字节）", category: .pairing)
         // 凭证变了，旧探测结论作废，⚡️ 先灭，等重新检测。
         directProbe = LCChannelProbe()
         vpnProbe = LCChannelProbe()
     }
 
     func deletePairing(_ channel: LCPairingChannel) {
+        LCV22LogWrite("配对已删除：\(channel.label)", category: .pairing, level: .warning)
         LCKeychain.delete(account: Self.keychainAccount(for: channel))
         UserDefaults.standard.removeObject(forKey: Self.metaKey(for: channel))
         slots[channel] = nil
@@ -379,6 +383,7 @@ final class LCPairingManager: ObservableObject {
         vpnProbe = LCChannelProbe(
             state: vpnResult.reachable ? .reachable : .unreachable,
             detail: vpnResult.detail, checkedAt: now)
+        LCV22LogWrite("配对通道检测：直连\(directResult.reachable ? "通" : "不通")，回环\(vpnResult.reachable ? "通" : "不通")", category: .pairing)
         isCheckingChannels = false
     }
 

@@ -156,7 +156,6 @@ struct MultitaskAppWindow: View {
     /// Custom v13: migrating back to a virtual window — teardown of this
     /// scene must not terminate/unregister the guest.
     @State private var isMigrating = false
-    @State private var keepAliveOn = false
     @EnvironmentObject var sceneDelegate: SceneDelegate
     @Environment(\.openWindow) var openWindow
     // Custom v19: SwiftUI-managed WindowGroup scenes must be closed
@@ -168,8 +167,6 @@ struct MultitaskAppWindow: View {
     @State private var dismissWindowBox = DismissWindowBox()
     @AppStorage("LCMultitaskMode", store: LCUtils.appGroupUserDefault) var multitaskMode: MultitaskMode = .virtualWindow
     @AppStorage("LCSkipTerminatedScreen", store: LCUtils.appGroupUserDefault) var skipTerminatedScreen = false
-    @AppStorage("LCBackgroundAutoRestartEnabled", store: LCUtils.appGroupUserDefault) var backgroundAutoRestart = true
-    @AppStorage("LCCrashAutoReconnectEnabled", store: LCUtils.appGroupUserDefault) var crashAutoReconnect = true
     let pub = NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
     init(id: String) {
         guard let appInfo = MultitaskWindowManager.appDict[id] else {
@@ -205,9 +202,6 @@ struct MultitaskAppWindow: View {
             .overlay(alignment: .topTrailing) {
                 nativeWindowMenu(appInfo: appInfo)
             }
-            .onAppear {
-                keepAliveOn = LCWindowMenuFacade.isWindowKeepAlive(appInfo.dataUUID)
-            }
             .onChange(of: show) { newValue in
                 if !newValue && !isMigrating {
                     LCRunningGuestRegistry.shared.unregisterGuest(dataUUID: appInfo.dataUUID)
@@ -224,7 +218,7 @@ struct MultitaskAppWindow: View {
                 }
             }
             
-        } else if !isMigrating && (skipTerminatedScreen || backgroundAutoRestart || crashAutoReconnect) && isVirtualWindowMode, appInfo != nil {
+        } else if !isMigrating && skipTerminatedScreen && isVirtualWindowMode, appInfo != nil {
             Color.clear
                 .ignoresSafeArea(.all, edges: .all)
                 .onAppear {
@@ -300,10 +294,8 @@ struct MultitaskAppWindow: View {
     private func nativeWindowMenu(appInfo: MultitaskAppInfo) -> some View {
         NativeWindowMenuButton(
             pid: pid,
-            keepAliveOn: keepAliveOn,
             onSwitchToVirtual: { switchToVirtualWindow(appInfo: appInfo) },
             onCopyPid: { UIPasteboard.general.string = String(pid) },
-            onJIT: { LCWindowMenuFacade.openJIT(pid: Int32(pid)) },
             onPiP: {
                 if let vc = LCWindowMenuFacade.sceneVC(dataUUID: appInfo.dataUUID) {
                     if PiPManager.shared!.isPiP(withVC: vc) {
@@ -312,10 +304,6 @@ struct MultitaskAppWindow: View {
                         PiPManager.shared!.startPiP(withVC: vc)
                     }
                 }
-            },
-            onToggleKeepAlive: {
-                keepAliveOn.toggle()
-                LCWindowMenuFacade.setWindowKeepAlive(keepAliveOn, windowId: appInfo.dataUUID)
             },
             onRestart: { restartNativeGuest(appInfo: appInfo) }
         )
@@ -415,17 +403,13 @@ class MultitaskRelaunchManager: NSObject {
     private static var relaunchHistory: [String: [Date]] = [:]
     private static let pendingLock = NSLock()
 
-    // Custom: independent toggles in the 后台与显示 settings page, both
-    // default on (unset means on). Background-killed guests are gated by
-    // LCBackgroundAutoRestartEnabled; guests that exit while the host is in
-    // foreground (crash) by LCCrashAutoReconnectEnabled.
-    static func isAutoRestartEnabled(hostInBackground: Bool) -> Bool {
+    // V32: stock LC auto-restart only. Both stock toggles must be on:
+    // LCSkipTerminatedScreen (跳过终止提示) and LCRestartTerminatedApp
+    // (终止后自动重新启动应用). Off means off — no hidden relaunch.
+    static func isAutoRestartEnabled() -> Bool {
         let defaults = LCUtils.appGroupUserDefault
-        let key = hostInBackground ? "LCBackgroundAutoRestartEnabled" : "LCCrashAutoReconnectEnabled"
-        if defaults.object(forKey: key) == nil {
-            return true
-        }
-        return defaults.bool(forKey: key)
+        return defaults.bool(forKey: "LCSkipTerminatedScreen")
+            && defaults.bool(forKey: "LCRestartTerminatedApp")
     }
 
     static func scheduleRelaunchIfNeeded(bundleId: String, dataUUID: String, isManualTermination: Bool, pid: Int32 = 0) {
@@ -436,17 +420,21 @@ class MultitaskRelaunchManager: NSObject {
         }
         let defaults = LCUtils.appGroupUserDefault
         let multitaskMode = MultitaskMode(rawValue: defaults.integer(forKey: "LCMultitaskMode")) ?? .virtualWindow
-        let hostInBackground = Thread.isMainThread
-            ? UIApplication.shared.applicationState != .active
-            : true
-        guard isAutoRestartEnabled(hostInBackground: hostInBackground),
+        guard isAutoRestartEnabled(),
               multitaskMode == .virtualWindow,
-              !isManualTermination else { return }
+              !isManualTermination else {
+            LCV22LogWrite("客人退出未自动重启（原版开关/模式/手动关闭未满足）", category: .guest, level: .debug)
+            return
+        }
 
         let key = "\(bundleId)#\(dataUUID)"
         // Custom: cap relaunches so a guest that crashes on launch cannot loop.
-        guard recordRelaunchAttemptIfAllowed(key: key) else { return }
+        guard recordRelaunchAttemptIfAllowed(key: key) else {
+            LCV22LogWrite("客人自动重启已达上限，停止重试", category: .guest, level: .warning)
+            return
+        }
         guard markPendingIfNeeded(key: key) else { return }
+        LCV22LogWrite("客人被终止，准备自动重启", category: .guest, level: .warning)
         
         Task {
             defer { clearPending(key: key) }
@@ -500,8 +488,10 @@ class MultitaskRelaunchManager: NSObject {
             guard let appModel = await MainActor.run(body: { lookupAppModel(bundleId: bundleId) }) else { return }
             do {
                 try await appModel.runApp(multitask: true, containerFolderName: dataUUID)
+                LCV22LogWrite("客人手动重启完成", category: .guest)
             } catch {
                 print("Failed to restart \(bundleId): \(error)")
+                LCV22LogWrite("客人手动重启失败：\(error.localizedDescription)", category: .guest, level: .error)
             }
         }
     }
@@ -515,8 +505,10 @@ class MultitaskRelaunchManager: NSObject {
         
         do {
             try await appModel.runApp(multitask: true, containerFolderName: dataUUID)
+            LCV22LogWrite("客人自动重启完成", category: .guest)
         } catch {
             print("Failed to restart \(bundleId): \(error)")
+            LCV22LogWrite("客人自动重启失败：\(error.localizedDescription)", category: .guest, level: .error)
         }
     }
     
@@ -535,12 +527,9 @@ class MultitaskRelaunchManager: NSObject {
 @available(iOS 16.1, *)
 struct NativeWindowMenuButton: UIViewRepresentable {
     var pid: Int
-    var keepAliveOn: Bool
     var onSwitchToVirtual: () -> Void
     var onCopyPid: () -> Void
-    var onJIT: () -> Void
     var onPiP: () -> Void
-    var onToggleKeepAlive: () -> Void
     var onRestart: () -> Void
 
     func makeUIView(context: Context) -> UIButton {
@@ -569,13 +558,11 @@ struct NativeWindowMenuButton: UIViewRepresentable {
     private func buildMenu() -> UIMenu {
         let switchItem = UIAction(title: "收回小窗", image: UIImage(systemName: "rectangle.on.rectangle")) { _ in onSwitchToVirtual() }
         let copyItem = UIAction(title: "复制 PID (\(pid))", image: UIImage(systemName: "doc.on.doc")) { _ in onCopyPid() }
-        let jitItem = UIAction(title: "StikDebug JIT", image: UIImage(systemName: "bolt.fill")) { _ in onJIT() }
         let pipItem = UIAction(title: "系统画中画 (PiP)", image: UIImage(systemName: "pip.enter")) { _ in onPiP() }
-        let keepAliveItem = UIAction(title: "后台保活运行", image: UIImage(systemName: "heart.fill"), state: keepAliveOn ? .on : .off) { _ in onToggleKeepAlive() }
         let restartItem = UIAction(title: "重启进程", image: UIImage(systemName: "arrow.clockwise"), attributes: .destructive) { _ in onRestart() }
         return UIMenu(children: [
             switchItem,
-            UIMenu(options: .displayInline, children: [copyItem, jitItem, pipItem, keepAliveItem]),
+            UIMenu(options: .displayInline, children: [copyItem, pipItem]),
             restartItem
         ])
     }
