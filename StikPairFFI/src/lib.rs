@@ -670,6 +670,22 @@ struct StikRsdInner {
     debug: Option<DebugProxyClient<Box<dyn ReadWrite>>>,
 }
 
+
+// V29: every RSD FFI entry point is panic-guarded. V28 let any panic
+// inside idevice/tokio unwind across the C boundary and abort the
+// host when the ⚡️ page auto-connected. Gnoix's IDevice FFI returns
+// error structs instead; here a caught panic becomes an error string
+// the Swift side shows, never a crash.
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> String {
+    if let Some(msg) = payload.downcast_ref::<&str>() {
+        format!("internal panic caught: {msg}")
+    } else if let Some(msg) = payload.downcast_ref::<String>() {
+        format!("internal panic caught: {msg}")
+    } else {
+        "internal panic caught (unknown payload)".to_string()
+    }
+}
+
 fn rsd_services_string(handshake: &RsdHandshake) -> String {
     let mut names: Vec<&str> = handshake.services.keys().map(|s| s.as_str()).collect();
     names.sort_unstable();
@@ -749,8 +765,7 @@ async fn rsd_connect_inner(
 /// (Swift normalizes camelCase files before calling). On success returns
 /// the session and fills out_services (newline-joined RSD service names);
 /// on failure returns NULL and fills out_error.
-#[no_mangle]
-pub unsafe extern "C" fn stikrsd_connect(
+unsafe fn stikrsd_connect_impl(
     host: *const c_char,
     port: u16,
     pairing_bytes: *const u8,
@@ -809,8 +824,7 @@ pub unsafe extern "C" fn stikrsd_connect(
 
 /// Liveness check: lockdown.remote.trusted GetValue ProductVersion over
 /// the tunnel. 0 = tunnel truly up; fills out_services + out_version.
-#[no_mangle]
-pub unsafe extern "C" fn stikrsd_status(
+unsafe fn stikrsd_status_impl(
     session: *mut StikRsdSession,
     out_services: *mut *mut c_char,
     out_version: *mut *mut c_char,
@@ -873,8 +887,7 @@ pub unsafe extern "C" fn stikrsd_status(
 /// Already-mounted (LookupImage hits) is success with out_info noting it.
 /// After a fresh mount the RSD handshake is redone so newly appeared
 /// services (debugproxy) show up. Returns 0 on mounted/already-mounted.
-#[no_mangle]
-pub unsafe extern "C" fn stikrsd_mount_ddi(
+unsafe fn stikrsd_mount_ddi_impl(
     session: *mut StikRsdSession,
     image_path: *const c_char,
     trustcache_path: *const c_char,
@@ -997,8 +1010,7 @@ async fn rsd_debug_client(
 
 /// Send one whole GDB-remote command (argv empty, packet built by
 /// idevice). Response string (may be empty) in out_response.
-#[no_mangle]
-pub unsafe extern "C" fn stikrsd_debug_send(
+unsafe fn stikrsd_debug_send_impl(
     session: *mut StikRsdSession,
     command: *const c_char,
     out_response: *mut *mut c_char,
@@ -1025,10 +1037,16 @@ pub unsafe extern "C" fn stikrsd_debug_send(
     let result = session.rt.block_on(async {
         let fut = async {
             let client = rsd_debug_client(inner).await?;
+            let is_noack = command == "QStartNoAckMode";
             let resp = client
                 .send_command(DebugserverCommand::new(command, vec![]))
                 .await
                 .map_err(|e| format!("debugproxy send_command failed: {e:?}"))?;
+            // Gnoix parity: after QStartNoAckMode OK, tell the client
+            // ack mode is off or the packet stream desyncs.
+            if is_noack && resp.as_deref() == Some("OK") {
+                client.set_ack_mode(false);
+            }
             Ok::<String, String>(resp.unwrap_or_default())
         };
         match tokio::time::timeout(std::time::Duration::from_secs(30), fut).await {
@@ -1063,8 +1081,7 @@ fn gdb_packet(payload: &str) -> Vec<u8> {
 /// same trick StikDebug's JS host uses to fault JIT pages in.
 /// Tries QStartNoAckMode first; falls back to ack mode per packet.
 /// Returns the last packet response in out_response.
-#[no_mangle]
-pub unsafe extern "C" fn stikrsd_prepare_memory(
+unsafe fn stikrsd_prepare_memory_impl(
     session: *mut StikRsdSession,
     addr: u64,
     size: u64,
@@ -1146,9 +1163,111 @@ pub unsafe extern "C" fn stikrsd_prepare_memory(
     }
 }
 
-#[no_mangle]
-pub unsafe extern "C" fn stikrsd_close(session: *mut StikRsdSession) {
+unsafe fn stikrsd_close_impl(session: *mut StikRsdSession) {
     if !session.is_null() {
         drop(Box::from_raw(session));
     }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_connect(
+    host: *const c_char,
+    port: u16,
+    pairing_bytes: *const u8,
+    pairing_len: usize,
+    hostname: *const c_char,
+    out_services: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> *mut StikRsdSession {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stikrsd_connect_impl(host, port, pairing_bytes, pairing_len, hostname, out_services, out_error)
+    })) {
+        Ok(session) => session,
+        Err(payload) => {
+            set_error(out_error, panic_message(&*payload));
+            ptr::null_mut()
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_status(
+    session: *mut StikRsdSession,
+    out_services: *mut *mut c_char,
+    out_version: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stikrsd_status_impl(session, out_services, out_version, out_error)
+    })) {
+        Ok(rc) => rc,
+        Err(payload) => {
+            set_error(out_error, panic_message(&*payload));
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_mount_ddi(
+    session: *mut StikRsdSession,
+    image_path: *const c_char,
+    trustcache_path: *const c_char,
+    manifest_path: *const c_char,
+    out_info: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stikrsd_mount_ddi_impl(session, image_path, trustcache_path, manifest_path, out_info, out_error)
+    })) {
+        Ok(rc) => rc,
+        Err(payload) => {
+            set_error(out_error, panic_message(&*payload));
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_debug_send(
+    session: *mut StikRsdSession,
+    command: *const c_char,
+    out_response: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stikrsd_debug_send_impl(session, command, out_response, out_error)
+    })) {
+        Ok(rc) => rc,
+        Err(payload) => {
+            set_error(out_error, panic_message(&*payload));
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_prepare_memory(
+    session: *mut StikRsdSession,
+    addr: u64,
+    size: u64,
+    out_response: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stikrsd_prepare_memory_impl(session, addr, size, out_response, out_error)
+    })) {
+        Ok(rc) => rc,
+        Err(payload) => {
+            set_error(out_error, panic_message(&*payload));
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_close(session: *mut StikRsdSession) {
+    let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+        stikrsd_close_impl(session)
+    }));
 }

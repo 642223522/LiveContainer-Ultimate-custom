@@ -1,4 +1,4 @@
-// LCRSDJIT.swift — 缝合怪 V28
+// LCRSDJIT.swift — 缝合怪 V29
 // 远程配对 RSD 隧道宿主内 JIT：RemotePairing(10.7.0.1:49152) →
 // TLS-PSK 隧道 → RSD → DDI 挂载 → debugproxy attach 客人 pid，
 // JS 脚本（get_pid/send_command/prepare_memory_region/log）与
@@ -52,7 +52,7 @@ final class LCRSDJITManager: ObservableObject {
     private var session: OpaquePointer?
     private var mounted = false
     private var lastAttempt: Date?
-    private let rsdQueue = DispatchQueue(label: "LCV28.rsd", qos: .userInitiated)
+    private let rsdQueue = DispatchQueue(label: "LCV29.rsd", qos: .userInitiated)
 
     private init() {}
 
@@ -61,16 +61,15 @@ final class LCRSDJITManager: ObservableObject {
 
     // MARK: - 连接 / 挂载 / attach
 
-    /// 图标出现时用：有远程配对且未连、距上次尝试 >30s 才真连隧道验活。
-    func refreshIfStale() async {
-        guard hasRemotePairing, !isConnected else { return }
-        if let lastAttempt, Date().timeIntervalSince(lastAttempt) < 30 { return }
-        _ = await connect()
-    }
+    /// V29: 照 Gnoix 内置 JIT 口径——只按需连接。V28 在 ⚡️ 图标/页面
+    /// appear 时自动连隧道，真机直接崩宿主。发光只读上次真连的状态，
+    /// 连接只发生在用户点「连接 RSD 隧道」/挂载/带 JIT 启动时。
+    func refreshIfStale() async {}
 
     @discardableResult
     func connect() async -> Bool {
         if isConnected { return true }
+        if state == .connecting || state == .mounting { return false }
         guard let raw = LCPairingManager.shared.rawPairingData(for: .remote) else {
             state = .failed("还没导入远程配对文件")
             return false
@@ -225,10 +224,28 @@ final class LCRSDJITManager: ObservableObject {
             return rc == 0 ? (resp ?? "", nil) : (nil, err ?? "debugproxy 失败")
         }
         if body.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            // Gnoix enableJIT 同款标准握手：先 QStartNoAckMode，
+            // vAttach 必须确认（OK 或 S/T 信号包），D 必须回 OK，
+            // 不回 OK 重试一次——不确认不算 attach 成功。
+            _ = debugSend("QStartNoAckMode")
             let (resp, err) = debugSend("vAttach;\(String(pid, radix: 16))")
             if let err { return .failure(err) }
-            _ = debugSend("D")
-            return .success("attach_response = \(resp ?? "")")
+            let attachResp = resp ?? ""
+            let confirmed = attachResp == "OK"
+                || ((attachResp.hasPrefix("S") || attachResp.hasPrefix("T"))
+                    && attachResp.dropFirst().prefix(2).count == 2
+                    && UInt8(attachResp.dropFirst().prefix(2), radix: 16) != nil)
+            guard confirmed else {
+                return .failure("debugserver attach 未确认（resp=\(attachResp.isEmpty ? "<空>" : attachResp)）")
+            }
+            var (detachResp, detachErr) = debugSend("D")
+            if detachResp != "OK" {
+                (detachResp, detachErr) = debugSend("D")
+            }
+            guard detachResp == "OK" else {
+                return .failure("debugserver detach 未确认（resp=\(detachResp ?? detachErr ?? "<空>")）")
+            }
+            return .success("attach_response = \(attachResp)，detach OK")
         }
         guard let context = JSContext() else {
             return .failure("JavaScriptCore 初始化失败")
@@ -402,11 +419,8 @@ struct LCRSDSection: View {
         } header: {
             Text("远程 JIT")
         } footer: {
-            Text("⚡️ 远程发光只认隧道真连上（验过 iOS 版本），光回环口通不算。"
+            Text("V29 起不自动连隧道（V28 自动连崩宿主）：点上面按钮或带 JIT 启动时才连。⚡️ 远程发光只认隧道真连上（验过 iOS 版本），光回环口通不算。"
                 + "带 JIT 启动客人时宿主内 attach，不再跳外部 StikDebug。")
-        }
-        .onAppear {
-            Task { await rsd.refreshIfStale() }
         }
     }
 }

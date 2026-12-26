@@ -710,10 +710,9 @@ struct LCV22BoltIcon: View {
         }
         .accessibilityLabel(glow ? "JIT，通道已通" : "JIT，通道未通")
         .onAppear {
-            Task {
-                await pairing.refreshChannelsIfStale()
-                await rsd.refreshIfStale()
-            }
+            // V29: 只探回环口（纯 socket），绝不自动连 RSD 隧道——
+            // V28 图标出现自动连 FFI 崩宿主。照 Gnoix 按需连接。
+            Task { await pairing.refreshChannelsIfStale() }
         }
     }
 }
