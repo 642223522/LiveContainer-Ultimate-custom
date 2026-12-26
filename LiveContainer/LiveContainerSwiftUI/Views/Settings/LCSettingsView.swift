@@ -202,6 +202,7 @@ struct LCSettingsView: View {
                     }
                 }
                 
+                LCHostSignSettingsSection()
                 Section {
                     NavigationLink { LCV22LanguageView() } label: { Text(LCV23T("语言设置","語言設定","Language")) }
                     NavigationLink { LCV22WallpaperSettingsView() } label: { Text(LCV23T("容器壁纸","容器桌布","Container Wallpaper")) }
@@ -217,55 +218,7 @@ struct LCSettingsView: View {
                                 .foregroundColor(.secondary)
                         }
                     }
-                    // V24 regrouped together, between multitask
-                    // settings and 系统运行日志: 32-bit emulator,
-                    // appearance, silent switch/open, dont-sign.
-                    Picker(selection: $selected32BitEmulator) {
-                        ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
-                            Text("lc.common.none".loc).tag("")
-                            Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath!)
-                        }
-                    } label: {
-                        Text("lc.settings.selected32BitEmulator".loc)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Text("lc.settings.interface".loc)
-                        Toggle(isOn: $dynamicColors) {
-                            Text("lc.settings.dynamicColors".loc)
-                        }
-                        if #available(iOS 18.0, *) {
-                            Toggle(isOn: $darkModeIcon) {
-                                Text("lc.settings.darkModeIcon".loc)
-                            }
-                        }
-                        Text(descText("lc.settings.dynamicColors.desc".loc))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle(isOn: $silentSwitchApp) {
-                            Text("lc.settings.silentSwitchApp".loc)
-                        }
-                        Text(descText("lc.settings.silentSwitchAppDesc".loc))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle(isOn: $silentOpenWebPage) {
-                            Text("lc.settings.silentOpenWebPage".loc)
-                        }
-                        Text(descText("lc.settings.silentOpenWebPageDesc".loc))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
-                    VStack(alignment: .leading, spacing: 4) {
-                        Toggle(isOn: $dontSignApp) {
-                            Text("lc.settings.dontSign".loc)
-                        }
-                        Text(descText("lc.settings.dontSignDesc".loc))
-                            .font(.caption)
-                            .foregroundColor(.secondary)
-                    }
+                    NavigationLink { LCV25MiscSettingsView() } label: { Text(LCV23T("杂项设置","雜項設定","Miscellaneous")) }
                     NavigationLink { LCV22LogView() } label: { Text(LCV23T("系统运行日志","系統運行日誌","Runtime Log")) }
                 } header: {
                     Text(LCV23T("缝合怪","縫合怪","Fengheguai"))
@@ -605,5 +558,81 @@ struct LCSettingsView: View {
                 
             }
         }
+    }
+}
+
+
+/// V25: 杂项设置 secondary page — the V24 regrouped block
+/// (32-bit emulator / appearance / silent switch+open /
+/// dont-sign) moved off the main settings list, same keys.
+struct LCV25MiscSettingsView: View {
+    @AppStorage("LCSwitchAppWithoutAsking") var silentSwitchApp = false
+    @AppStorage("LCOpenWebPageWithoutAsking") var silentOpenWebPage = false
+    @AppStorage("LCDontSignApp", store: LCUtils.appGroupUserDefault) var dontSignApp = false
+    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) var dynamicColors = true
+    @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) var darkModeIcon = false
+    @AppStorage("LCSelected32BitEmulator", store: LCUtils.appGroupUserDefault) var selected32BitEmulator: String = ""
+    @EnvironmentObject private var sharedModel: SharedModel
+
+    func descText(_ text: String) -> String {
+        text.replacingOccurrences(of: "LiveContainer", with: "缝合怪")
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                // V24 regrouped together, between multitask
+                // settings and 系统运行日志: 32-bit emulator,
+                // appearance, silent switch/open, dont-sign.
+                Picker(selection: $selected32BitEmulator) {
+                    ForEach(sharedModel.arm32EmuApps, id: \.self) { app in
+                        Text("lc.common.none".loc).tag("")
+                        Text(app.appInfo.displayName()).tag(app.appInfo.relativeBundlePath!)
+                    }
+                } label: {
+                    Text("lc.settings.selected32BitEmulator".loc)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("lc.settings.interface".loc)
+                    Toggle(isOn: $dynamicColors) {
+                        Text("lc.settings.dynamicColors".loc)
+                    }
+                    if #available(iOS 18.0, *) {
+                        Toggle(isOn: $darkModeIcon) {
+                            Text("lc.settings.darkModeIcon".loc)
+                        }
+                    }
+                    Text(descText("lc.settings.dynamicColors.desc".loc))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: $silentSwitchApp) {
+                        Text("lc.settings.silentSwitchApp".loc)
+                    }
+                    Text(descText("lc.settings.silentSwitchAppDesc".loc))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: $silentOpenWebPage) {
+                        Text("lc.settings.silentOpenWebPage".loc)
+                    }
+                    Text(descText("lc.settings.silentOpenWebPageDesc".loc))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+                VStack(alignment: .leading, spacing: 4) {
+                    Toggle(isOn: $dontSignApp) {
+                        Text("lc.settings.dontSign".loc)
+                    }
+                    Text(descText("lc.settings.dontSignDesc".loc))
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+        }
+        .navigationTitle(LCV23T("杂项设置","雜項設定","Miscellaneous"))
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

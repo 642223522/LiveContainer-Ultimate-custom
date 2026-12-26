@@ -445,19 +445,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             .navigationTitle("容器")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
-                // V23: V19 toolbar positions. 补丁 + ⚡️ take the old
-                // SideStore / external-JIT (StikDebug) slots at
-                // top-left; 源 / 网格·列表 / 添加 stay top-right.
-                // No ? help button.
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showPatches = true } label: {
-                        Label("补丁", systemImage: "wrench.and.screwdriver").labelStyle(.iconOnly)
+                // V25: ⚡️ + 补丁模块 together in ONE capsule at
+                // top-right (single ToolbarItem, two buttons);
+                // 源 / 网格·列表 / 添加 stay top-right too.
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: 18) {
+                        Button { showJIT = true } label: { LCV22BoltIcon(isReachable: jitReachable).frame(width: 22, height: 22) }
+                            .accessibilityLabel("JIT")
+                        Button { showPatches = true } label: {
+                            Label("补丁", systemImage: "wrench.and.screwdriver").labelStyle(.iconOnly)
+                        }
+                        .accessibilityLabel("补丁")
                     }
-                    .accessibilityLabel("补丁")
-                }
-                ToolbarItem(placement: .topBarLeading) {
-                    Button { showJIT = true } label: { LCV22BoltIcon(isReachable: jitReachable).frame(width: 22, height: 22) }
-                    .accessibilityLabel("JIT")
                 }
                 ToolbarItem(placement: .topBarTrailing) {
                     Button { showSources = true } label: {

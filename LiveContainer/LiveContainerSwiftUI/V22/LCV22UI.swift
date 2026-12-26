@@ -730,6 +730,8 @@ struct LCV22JITPageView: View {
             }
             // V24: patches do NOT live in the ⚡️ page — they are
             // the top-toolbar module next to ⚡️.
+            // V25: DDI pull-to-local lives in ⚡️.
+            LCDDISection()
         }
         .navigationTitle("JIT")
         .navigationBarTitleDisplayMode(.inline)

@@ -69,14 +69,7 @@ struct LCTweakFolderView : View {
 
     var body: some View {
         List {
-            Section {
-                Button {
-                    choosingTweak = true
-                } label: {
-                    Label("导入补丁 / 模块（.dylib / .framework）", systemImage: "square.and.arrow.down")
-                }
-                .disabled(isTweakSigning)
-            }
+    // V25: import row deleted; side toolbar + imports.
             Section {
                 ForEach(tweakItems, id:\.self) { tweakItem in
                     HStack {
