@@ -1,4 +1,4 @@
-// LCOnDevicePairing.swift — 缝合怪 V33
+// LCOnDevicePairing.swift — 缝合怪 V34
 // 本机远程配对：端内生成 RemotePairing 凭证，不靠电脑导入。
 // 流程借鉴/抽取自 Gnoix (oilycn) AutoSign/Services/
 // OnDevicePairingService.swift（commit 1568aed, v1.3.40，AGPL-3.0），
@@ -7,6 +7,13 @@
 // AutoSignManager/PairingFile 解析），成功后自动导入远程配对槽
 // （LCPairingManager 双槽，经典槽不动）；PIN/凭证内容不进日志；
 // 增加整体超时、取消后结果作废、广播/监听/后台保活统一收尾。
+// 缝合怪 V34 闪退修复（V33 真机输 PIN 后闪退）：
+// ① 收尾不再 shutdown/close 已被后台线程关掉的监听 fd、成功/失败
+//    路径不再向旧端口发打断连接（fd 号会被 accept_fd 内部 dup 复用，
+//    主线程误关/误连与后台释放句柄竞态；参考实现成功/失败只清状态）；
+// ② peer/pairing 句柄与 client fd 在回主线程前显式释放，不靠 defer
+//    与主线程导入并发；③ 主机名改 ASCII（参考实现同为 ASCII，
+//    pair-setup 身份名不走非 ASCII）；④ 每步同步落盘日志定位崩点。
 
 import AVFoundation
 import Darwin
@@ -87,8 +94,10 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
 
             func describeAndFreeError(_ errPtr: UnsafeMutablePointer<IdeviceFfiError>?) -> String {
                 guard let errPtr else { return "未知底层错误" }
+                let code = errPtr.pointee.code
+                LCV22LogWriteSync("本机远程配对底层返回错误码 \(code)", category: .pairing, level: .error)
                 let msg = errPtr.pointee.message.map { String(cString: $0) }
-                    ?? "错误码 \(errPtr.pointee.code)"
+                    ?? "错误码 \(code)"
                 SideFFI.ideviceErrorFree?(errPtr)
                 return msg
             }
@@ -106,7 +115,7 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
             var txtDataPtr: UnsafeMutablePointer<UInt8>?
             var txtLen: UInt = 0
             var hostAltIRK = [UInt8](repeating: 0, count: 16)
-            let prepErr = "缝合怪".withCString { cName in
+            let prepErr = "FengHeGuai".withCString { cName in
                 "Mac14,2".withCString { cModel in
                     hostAltIRK.withUnsafeMutableBufferPointer { irkBuf in
                         prepareFn(cName, cModel, false, &hostHandle,
@@ -125,7 +134,7 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
             }
             defer { SideFFI.pairableHostFree?(validHostHandle) }
 
-            let serviceId = serviceIdPtr.map { String(cString: $0) } ?? "缝合怪"
+            let serviceId = serviceIdPtr.map { String(cString: $0) } ?? "FengHeGuai"
             if let serviceIdPtr { SideFFI.ideviceStringFree?(serviceIdPtr) }
             var txtDict: [String: Data] = [:]
             if let txtDataPtr, txtLen > 0 {
@@ -195,7 +204,7 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
                 finishWithError("配对监听已中断")
                 return
             }
-            defer { close(clientFd) }
+            LCV22LogWriteSync("本机远程配对系统已连入，开始 Pair-Setup 握手", category: .pairing)
 
             // 4. Pair-Setup 握手，PIN 经回调显示
             let pinCb: IDevicePairableHostPinCb = { pinPtr, ctx in
@@ -211,23 +220,34 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
             var pairingFilePtr: OpaquePointer?
             let acceptErr = acceptFdFn(validHostHandle, clientFd, pinCb,
                                        contextPtr, &peerDevicePtr, &pairingFilePtr)
-            defer {
+            // V34: 句柄/fd 在回主线程前显式释放（原 defer 与主线程
+            // 导入/收尾并发，fd 号复用时可能误关）。每条路径只释放一次。
+            func releaseAcceptResources() {
                 if let peerDevicePtr { SideFFI.rpPairingPeerDeviceFree?(peerDevicePtr) }
                 if let pairingFilePtr { SideFFI.rpPairingFileFree?(pairingFilePtr) }
+                close(clientFd)
             }
             if let acceptErr {
-                finishWithError(describeAndFreeError(acceptErr))
+                let message = describeAndFreeError(acceptErr)
+                releaseAcceptResources()
+                finishWithError(message)
                 return
             }
+            LCV22LogWriteSync("本机远程配对握手已返回成功，准备写配对文件", category: .pairing)
             guard let validPairingFile = pairingFilePtr else {
+                releaseAcceptResources()
                 finishWithError("配对握手完成但未生成配对文件")
                 return
             }
             let writeErr = outPath.withCString { writePairingFn(validPairingFile, $0) }
             if let writeErr {
-                finishWithError("保存配对文件失败：\(describeAndFreeError(writeErr))")
+                let message = describeAndFreeError(writeErr)
+                releaseAcceptResources()
+                finishWithError("保存配对文件失败：\(message)")
                 return
             }
+            LCV22LogWriteSync("本机远程配对文件已写出，准备导入远程槽", category: .pairing)
+            releaseAcceptResources()
             DispatchQueue.main.async {
                 let retained = Unmanaged<LCOnDevicePairingContext>
                     .fromOpaque(contextPtr).takeRetainedValue()
@@ -249,19 +269,25 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
 
     /// 停广播/监听/保活/定时器并作废当前 session（迟到的成功/失败回调
     /// 因 session 不匹配被忽略，绝不覆盖已有远程配对）。
-    private func teardown() {
+    /// V34: interruptListener 只在取消/超时（后台还堵在 accept）时为真；
+    /// 成功/握手失败时监听 fd 已被后台线程关闭，fd 号可能已被
+    /// accept_fd 内部 dup 复用，主线程再 shutdown/close/连旧端口
+    /// 会误伤活 socket 并与后台释放竞态 — 只清状态，不碰 fd/端口。
+    private func teardown(interruptListener: Bool = true) {
         stopTimers()
         stopBonjour()
         stopBackgroundKeepAlive()
-        if activeListenFd >= 0 {
-            Darwin.shutdown(activeListenFd, SHUT_RDWR)
-            Darwin.close(activeListenFd)
-            activeListenFd = -1
+        if interruptListener {
+            if activeListenFd >= 0 {
+                Darwin.shutdown(activeListenFd, SHUT_RDWR)
+                Darwin.close(activeListenFd)
+            }
+            if let port = activePort {
+                Self.interruptSocketAt(port: port)
+            }
         }
-        if let port = activePort {
-            Self.interruptSocketAt(port: port)
-            activePort = nil
-        }
+        activeListenFd = -1
+        activePort = nil
         isRunning = false
         currentSessionId = nil
         if let path = currentOutPath {
@@ -270,8 +296,9 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
         }
     }
 
-    private func fail(_ message: String) {
-        teardown()
+    private func fail(_ message: String, interruptListener: Bool = true) {
+        LCV22LogWriteSync("本机远程配对进入失败收尾", category: .pairing, level: .error)
+        teardown(interruptListener: interruptListener)
         step = .failure(message)
         statusMessage = "配对失败：\(message)"
         pin = nil
@@ -287,7 +314,7 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
             }
             return
         }
-        fail(message)
+        fail(message, interruptListener: false)
     }
 
     private func startTimers(for sessionId: UUID) {
@@ -362,7 +389,7 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
         statusMessage = "请在系统开发者模式弹窗中输入 PIN 码"
         UIPasteboard.general.string = pin
         UIImpactFeedbackGenerator(style: .heavy).impactOccurred()
-        LCV22LogWrite("本机远程配对 PIN 已生成（不记录 PIN 本身）", category: .pairing)
+        LCV22LogWriteSync("本机远程配对 PIN 已生成（不记录 PIN 本身）", category: .pairing)
         let content = UNMutableNotificationContent()
         content.title = "本机配对验证码：\(pin)"
         content.body = "已复制到剪贴板，在系统配对框中粘贴或输入这 6 位 PIN 码。"
@@ -376,23 +403,24 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
 
     fileprivate func handleSuccess(sessionId: UUID, filePath: String) {
         defer { try? FileManager.default.removeItem(atPath: filePath) }
+        LCV22LogWriteSync("本机远程配对主线程收到成功，开始导入", category: .pairing)
         guard currentSessionId == sessionId, isRunning else { return }
         step = .verifying
         statusMessage = "配对握手完成，正在导入远程配对槽…"
         do {
             let data = try Data(contentsOf: URL(fileURLWithPath: filePath))
             guard let hit = LCPairingManager.classify(data), hit.channel == .remote else {
-                fail("生成的文件认不出是远程配对，未导入，原有配对未动")
+                fail("生成的文件认不出是远程配对，未导入，原有配对未动", interruptListener: false)
                 return
             }
             LCPairingManager.shared.importData(
                 data, fileName: "rp_pairing_file.plist", expecting: .remote)
             guard LCPairingManager.shared.lastError == nil,
                   LCPairingManager.shared.slot(.remote)?.byteCount == data.count else {
-                fail("配对成功但导入远程槽失败：\(LCPairingManager.shared.lastError ?? "未知错误")")
+                fail("配对成功但导入远程槽失败：\(LCPairingManager.shared.lastError ?? "未知错误")", interruptListener: false)
                 return
             }
-            teardown()
+            teardown(interruptListener: false)
             step = .success
             pin = nil
             statusMessage = "配对成功，已自动导入远程配对槽"
@@ -408,7 +436,7 @@ final class LCOnDevicePairingService: NSObject, ObservableObject, NetServiceDele
                                       content: content, trigger: nil),
                 withCompletionHandler: nil)
         } catch {
-            fail("读取生成的配对文件失败：\(error.localizedDescription)")
+            fail("读取生成的配对文件失败：\(error.localizedDescription)", interruptListener: false)
         }
     }
 

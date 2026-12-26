@@ -223,6 +223,24 @@ final class LCV22Log: ObservableObject {
         scheduleSave()
     }
 
+    /// V34: 同步落盘版 — 配对等可能闪退的流程用，崩前最后一步也留得住
+    /// （普通 write 是 0.5 秒防抖保存，崩了会丢最后几条）。
+    func writeSync(_ message: String,
+                   category: LCV22LogCategory = .general,
+                   level: LCV22LogLevel = .info) {
+        let entry = LCV22LogEntry(level: level, category: category, message: Self.sanitized(message))
+        lock.lock()
+        storage.append(entry)
+        if storage.count > Self.capacity {
+            storage.removeFirst(storage.count - Self.capacity)
+        }
+        pendingSave?.cancel()
+        pendingSave = nil
+        lock.unlock()
+        saveNow()
+        publishEntries()
+    }
+
     func debug(_ message: String, category: LCV22LogCategory = .general) {
         write(message, category: category, level: .debug)
     }
@@ -375,6 +393,13 @@ func LCV22LogWrite(_ message: String,
                    category: LCV22LogCategory = .general,
                    level: LCV22LogLevel = .info) {
     LCV22Log.shared.write(message, category: category, level: level)
+}
+
+/// V34: 同步落盘，任意线程可调用。只给崩前定位用的关键步骤。
+func LCV22LogWriteSync(_ message: String,
+                       category: LCV22LogCategory = .general,
+                       level: LCV22LogLevel = .info) {
+    LCV22Log.shared.writeSync(message, category: category, level: level)
 }
 
 /// V32: ObjC bridge so window/PiP code can write the same log.

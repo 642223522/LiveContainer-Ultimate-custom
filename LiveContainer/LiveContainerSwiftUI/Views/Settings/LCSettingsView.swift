@@ -173,6 +173,16 @@ struct LCSettingsView: View {
                 }
 
                 Section {
+                    NavigationLink { LCV22LanguageView() } label: { Label(LCV23T("语言设置","語言設定","Language"), systemImage: "globe") }
+                    NavigationLink { LCV22WallpaperSettingsView() } label: { Label(LCV23T("容器壁纸","容器桌布","Container Wallpaper"), systemImage: "photo") }
+                    NavigationLink { LCV22GitHubSettingsView() } label: { Label(LCV23T("GitHub 令牌与额度","GitHub 權杖與額度","GitHub Token & Quota"), systemImage: "key.fill") }
+                    if #available(iOS 16.1, *) {
+                        NavigationLink { LCMultitaskSettingView() } label: { Label(LCV23T("多任务与小窗","多工與小窗","Multitask & Windows"), systemImage: "rectangle.split.2x1") }
+                    }
+                    NavigationLink { LCGameSettingsView() } label: { Label(LCV23T("游戏设置","遊戲設定","Game Settings"), systemImage: "gamecontroller") }
+                    NavigationLink { LCPairingView() } label: { Label(LCV23T("设备配对（经典 + 远程）","設備配對（經典 + 遠端）","Device Pairing"), systemImage: "link") }
+                    NavigationLink { LCV25MiscSettingsView() } label: { Label(LCV23T("杂项设置","雜項設定","Miscellaneous"), systemImage: "slider.horizontal.3") }
+                    NavigationLink { LCV22LogView() } label: { Label(LCV23T("系统运行日志","系統運行日誌","Runtime Log"), systemImage: "doc.text") }
                     if sharedModel.multiLCStatus != 2 {
                         NavigationLink {
                             LCStorageManagementView()
@@ -185,19 +195,6 @@ struct LCSettingsView: View {
                     } label: {
                         Label("lc.settings.dataManagement".loc, systemImage: "folder")
                     }
-                }
-                
-                Section {
-                    NavigationLink { LCV22LanguageView() } label: { Label(LCV23T("语言设置","語言設定","Language"), systemImage: "globe") }
-                    NavigationLink { LCV22WallpaperSettingsView() } label: { Label(LCV23T("容器壁纸","容器桌布","Container Wallpaper"), systemImage: "photo") }
-                    NavigationLink { LCV22GitHubSettingsView() } label: { Label(LCV23T("GitHub 令牌与额度","GitHub 權杖與額度","GitHub Token & Quota"), systemImage: "key.fill") }
-                    if #available(iOS 16.1, *) {
-                        NavigationLink { LCMultitaskSettingView() } label: { Label(LCV23T("多任务与小窗","多工與小窗","Multitask & Windows"), systemImage: "rectangle.split.2x1") }
-                    }
-                    NavigationLink { LCGameSettingsView() } label: { Label(LCV23T("游戏设置","遊戲設定","Game Settings"), systemImage: "gamecontroller") }
-                    NavigationLink { LCPairingView() } label: { Label(LCV23T("设备配对（经典 + 远程）","設備配對（經典 + 遠端）","Device Pairing"), systemImage: "link") }
-                    NavigationLink { LCV25MiscSettingsView() } label: { Label(LCV23T("杂项设置","雜項設定","Miscellaneous"), systemImage: "slider.horizontal.3") }
-                    NavigationLink { LCV22LogView() } label: { Label(LCV23T("系统运行日志","系統運行日誌","Runtime Log"), systemImage: "doc.text") }
                 } header: {
                     Text(LCV23T("缝合怪","縫合怪","Fengheguai"))
                 }
