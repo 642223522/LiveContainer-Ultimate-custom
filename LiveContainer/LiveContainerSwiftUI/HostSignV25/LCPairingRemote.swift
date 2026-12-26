@@ -1,6 +1,10 @@
-// LCPairingRemote.swift — 缝合怪 V25（待合并）
-// ① 配对导入双通道：经典配对（lockdownd plist）与远程配对（RemotePairing）
-//    自动分类，原始文件存 Keychain（LCKeychain），界面只显示键名不显示内容。
+// LCPairingRemote.swift — 缝合怪 V27
+// ① 配对双槽：经典配对（lockdownd plist）与远程配对（RemotePairing）
+//    自动分类、各存各槽（Keychain pairing.classic / pairing.remote，
+//    V25/V26 单槽自动迁移），互不覆盖；界面只显示键名不显示内容，
+//    凭证值不进日志。双通道检测：经典免 VPN 直连优先，不通自动
+//    回退 VPN 回环 10.7.0.1:62078，结论分开、生效通道标明；
+//    ⚡️ 发光唯一依据 isChannelLive（有经典凭证 + 任一口真通）。
 // ② 远程服务器（SideStore 式）：这里的「远程拉取」不是拉文件，是从用户填的
 //    远程服务器拉 Anisette 服务 / 刷新服务状态。Anisette 拉取成功即加为
 //    自加节点并固定（LCAnisetteNodePool.addCustom + pinnedURL）。
@@ -24,6 +28,12 @@ enum LCPairingChannel: String, Codable {
         case .remote: return "远程配对（RemotePairing）"
         }
     }
+    var shortLabel: String {
+        switch self {
+        case .classic: return "经典"
+        case .remote: return "远程"
+        }
+    }
 }
 
 enum LCLoopbackProbeState: Equatable {
@@ -33,25 +43,75 @@ enum LCLoopbackProbeState: Equatable {
     case unreachable
 }
 
+/// 一个配对槽的展示状态（只有文件名/大小/时间/键名，永不含凭证值）。
+struct LCPairingSlotState: Equatable {
+    var fileName: String?
+    var byteCount: Int = 0
+    var importedAt: Date?
+    /// 识别到的键名（只有键名，永不含值——值是凭证本体）
+    var detectedKeys: [String] = []
+}
+
+/// 一条回环路由的一次探测结果。
+struct LCChannelProbe: Equatable {
+    var state: LCLoopbackProbeState = .notChecked
+    var detail: String?
+    var checkedAt: Date?
+}
+
+/// 当前真正生效的经典回环路由（优先级：免 VPN 直连 > VPN 回环）。
+/// 远程配对走 RSD 隧道，本文件未建隧道，永远不算「生效」——不装通。
+enum LCEffectiveChannel: Equatable {
+    case classicDirect       // 经典配对 + 免 VPN 直连口通
+    case classicVPNLoopback  // 经典配对 + 直连不通、VPN 回环口通
+    case none
+
+    var label: String {
+        switch self {
+        case .classicDirect: return "经典免 VPN 直连"
+        case .classicVPNLoopback: return "VPN 回环（\(LCPairingManager.loopbackHost):\(LCPairingManager.loopbackPort)）"
+        case .none: return "无（未通）"
+        }
+    }
+}
+
 @MainActor
 final class LCPairingManager: ObservableObject {
     static let shared = LCPairingManager()
 
-    @Published private(set) var channel: LCPairingChannel?
-    @Published private(set) var fileName: String?
-    @Published private(set) var byteCount: Int = 0
-    @Published private(set) var importedAt: Date?
-    /// 识别到的键名（只有键名，永不含值——值是凭证本体）
-    @Published private(set) var detectedKeys: [String] = []
-    @Published private(set) var probeState: LCLoopbackProbeState = .notChecked
-    @Published private(set) var probeDetail: String?
+    /// V27 双槽：经典与远程各存各的，互不覆盖。
+    @Published private(set) var slots: [LCPairingChannel: LCPairingSlotState] = [:]
+    /// 经典免 VPN 直连探测（本机 lockdownd 直连口）。
+    @Published private(set) var directProbe = LCChannelProbe()
+    /// VPN 回环探测（10.7.0.1:62078，reflect / LocalDevVPN 类）。
+    @Published private(set) var vpnProbe = LCChannelProbe()
+    @Published private(set) var isCheckingChannels = false
     @Published var lastError: String?
+    /// 非错误提示（如从经典槽导入了一份远程文件，已自动存入远程槽）。
+    @Published var lastNotice: String?
 
-    private static let keychainAccount = "pairing.raw"
-    private static let metaKey = "LCV25Pairing.meta"
     private static let maxBytes = 5 * 1024 * 1024
     static let loopbackHost = "10.7.0.1"
     static let loopbackPort: UInt16 = 62078
+    /// 免 VPN 直连候选口：普通回环 + IPv4-mapped IPv6（LDProbe 路线）。
+    /// 任一 TCP 连上即算直连口有监听；只证明口通，不证明配对有效。
+    static let directHosts = ["127.0.0.1", "::ffff:127.0.0.1"]
+
+    private static func keychainAccount(for channel: LCPairingChannel) -> String {
+        switch channel {
+        case .classic: return "pairing.classic"
+        case .remote: return "pairing.remote"
+        }
+    }
+    private static func metaKey(for channel: LCPairingChannel) -> String {
+        switch channel {
+        case .classic: return "LCV27Pairing.classic.meta"
+        case .remote: return "LCV27Pairing.remote.meta"
+        }
+    }
+    // V25/V26 单槽位旧键，init 时迁移进对应槽后删除。
+    private static let legacyKeychainAccount = "pairing.raw"
+    private static let legacyMetaKey = "LCV25Pairing.meta"
 
     private struct Meta: Codable {
         var channel: LCPairingChannel
@@ -62,49 +122,109 @@ final class LCPairingManager: ObservableObject {
     }
 
     private init() {
-        let raw = LCKeychain.read(account: Self.keychainAccount)
-        if let data = UserDefaults.standard.data(forKey: Self.metaKey),
-           let meta = try? JSONDecoder().decode(Meta.self, from: data) {
-            if raw != nil {
-                channel = meta.channel
-                fileName = meta.fileName
-                byteCount = meta.byteCount
-                importedAt = meta.importedAt
-                detectedKeys = meta.detectedKeys
-            } else {
-                // 元数据在、钥匙串没了（重装等）：清掉假状态，不装有配对
-                UserDefaults.standard.removeObject(forKey: Self.metaKey)
+        migrateLegacySlotIfNeeded()
+        for channel in [LCPairingChannel.classic, .remote] {
+            if let state = Self.loadSlot(channel) {
+                slots[channel] = state
             }
-        } else if let raw, let hit = Self.classify(raw) {
-            // 钥匙串有、元数据丢了：从原始文件重新分类恢复状态
-            channel = hit.channel
-            byteCount = raw.count
-            detectedKeys = hit.keys
         }
     }
 
-    var isImported: Bool { channel != nil }
-
-    /// 原始配对数据（给后续 lockdownd / RSD 通道本体用）。
-    func rawPairingData() -> Data? {
-        LCKeychain.read(account: Self.keychainAccount)
+    /// 旧单槽 → 按分类迁入经典/远程槽（目标槽已有则不覆盖，旧的删掉）。
+    private func migrateLegacySlotIfNeeded() {
+        guard let raw = LCKeychain.read(account: Self.legacyKeychainAccount) else {
+            UserDefaults.standard.removeObject(forKey: Self.legacyMetaKey)
+            return
+        }
+        if let hit = Self.classify(raw) {
+            let account = Self.keychainAccount(for: hit.channel)
+            if LCKeychain.read(account: account) == nil {
+                LCKeychain.write(raw, account: account)
+                if LCKeychain.read(account: account) == raw {
+                    var fileName = "（旧版导入）"
+                    var importedAt = Date()
+                    if let data = UserDefaults.standard.data(forKey: Self.legacyMetaKey),
+                       let meta = try? JSONDecoder().decode(Meta.self, from: data) {
+                        fileName = meta.fileName
+                        importedAt = meta.importedAt
+                    }
+                    Self.saveMeta(Meta(channel: hit.channel, fileName: fileName,
+                                       byteCount: raw.count, importedAt: importedAt,
+                                       detectedKeys: hit.keys))
+                }
+            }
+        }
+        LCKeychain.delete(account: Self.legacyKeychainAccount)
+        UserDefaults.standard.removeObject(forKey: Self.legacyMetaKey)
     }
 
-    // MARK: 导入 / 删除
+    private static func saveMeta(_ meta: Meta) {
+        if let encoded = try? JSONEncoder().encode(meta) {
+            UserDefaults.standard.set(encoded, forKey: metaKey(for: meta.channel))
+        }
+    }
 
-    func importFile(at url: URL) {
+    private static func loadSlot(_ channel: LCPairingChannel) -> LCPairingSlotState? {
+        let raw = LCKeychain.read(account: keychainAccount(for: channel))
+        if let data = UserDefaults.standard.data(forKey: metaKey(for: channel)),
+           let meta = try? JSONDecoder().decode(Meta.self, from: data) {
+            guard raw != nil else {
+                // 元数据在、钥匙串没了（重装等）：清掉假状态，不装有配对
+                UserDefaults.standard.removeObject(forKey: metaKey(for: channel))
+                return nil
+            }
+            return LCPairingSlotState(fileName: meta.fileName, byteCount: meta.byteCount,
+                                      importedAt: meta.importedAt, detectedKeys: meta.detectedKeys)
+        }
+        if let raw, let hit = classify(raw), hit.channel == channel {
+            // 钥匙串有、元数据丢了：从原始文件重新分类恢复状态
+            return LCPairingSlotState(fileName: nil, byteCount: raw.count,
+                                      importedAt: nil, detectedKeys: hit.keys)
+        }
+        return nil
+    }
+
+    // MARK: 状态查询
+
+    func slot(_ channel: LCPairingChannel) -> LCPairingSlotState? { slots[channel] }
+    func isImported(_ channel: LCPairingChannel) -> Bool { slots[channel] != nil }
+    var isImported: Bool { !slots.isEmpty }
+    /// 兼容旧调用：有经典优先报经典，否则远程。
+    var channel: LCPairingChannel? {
+        if slots[.classic] != nil { return .classic }
+        if slots[.remote] != nil { return .remote }
+        return nil
+    }
+
+    /// 原始配对数据（给后续 lockdownd / RSD 通道本体用）。
+    /// 只返回 Data 本体，调用方不得把内容写进日志/界面。
+    func rawPairingData(for channel: LCPairingChannel) -> Data? {
+        LCKeychain.read(account: Self.keychainAccount(for: channel))
+    }
+    func rawPairingData() -> Data? {
+        if let classic = rawPairingData(for: .classic) { return classic }
+        return rawPairingData(for: .remote)
+    }
+
+    // MARK: 导入 / 删除（按槽，互不覆盖）
+
+    /// expecting = 用户点的那个槽；文件实际分类不同时存入它自己的槽
+    /// 并给出提示，绝不覆盖另一槽、也不丢弃。
+    func importFile(at url: URL, expecting: LCPairingChannel? = nil) {
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
             let data = try Data(contentsOf: url)
-            importData(data, fileName: url.lastPathComponent)
+            importData(data, fileName: url.lastPathComponent, expecting: expecting)
         } catch {
             lastError = "读不了这个文件：\(error.localizedDescription)"
         }
     }
 
-    func importData(_ data: Data, fileName name: String) {
+    func importData(_ data: Data, fileName name: String,
+                    expecting: LCPairingChannel? = nil) {
         lastError = nil
+        lastNotice = nil
         guard !data.isEmpty else {
             lastError = "文件是空的"
             return
@@ -116,47 +236,61 @@ final class LCPairingManager: ObservableObject {
         guard let hit = Self.classify(data) else {
             lastError = "认不出这是哪种配对文件：既没有经典配对的 "
                 + "HostID/SystemBUID/HostCertificate/RootCertificate，"
-                + "也没有远程配对的 identifier/privateKey/publicKey 或 remotePairing。没导入，原有配对未动。"
+                + "也没有远程配对的 identifier/privateKey/publicKey 或 remotePairing。没导入，原有两份配对未动。"
             return
         }
-        // 单槽位：新导入覆盖旧的。LCKeychain.write 无返回值，写完读回核对。
-        LCKeychain.write(data, account: Self.keychainAccount)
-        guard LCKeychain.read(account: Self.keychainAccount) == data else {
-            LCKeychain.delete(account: Self.keychainAccount)
-            channel = nil; fileName = nil; byteCount = 0
-            importedAt = nil; detectedKeys = []
-            UserDefaults.standard.removeObject(forKey: Self.metaKey)
-            lastError = "存钥匙串失败，已清掉这次导入（旧配对也已被覆盖，需要重新导入）"
+        let target = hit.channel
+        let account = Self.keychainAccount(for: target)
+        // 先留旧值：写失败要能把这一槽恢复原样（另一槽全程不动）。
+        let previous = LCKeychain.read(account: account)
+        LCKeychain.write(data, account: account)
+        guard LCKeychain.read(account: account) == data else {
+            if let previous {
+                LCKeychain.write(previous, account: account)
+                lastError = "存钥匙串失败，已恢复\(target.label)原来的那份，另一份未动"
+            } else {
+                LCKeychain.delete(account: account)
+                lastError = "存钥匙串失败，这次导入没存上，另一份未动"
+            }
             return
         }
-        let meta = Meta(channel: hit.channel, fileName: name,
+        let meta = Meta(channel: target, fileName: name,
                         byteCount: data.count, importedAt: Date(),
                         detectedKeys: hit.keys)
-        if let encoded = try? JSONEncoder().encode(meta) {
-            UserDefaults.standard.set(encoded, forKey: Self.metaKey)
+        Self.saveMeta(meta)
+        slots[target] = LCPairingSlotState(fileName: name, byteCount: data.count,
+                                           importedAt: meta.importedAt,
+                                           detectedKeys: hit.keys)
+        if let expecting, expecting != target {
+            lastNotice = "这份其实是\(target.label)，已存入\(target.shortLabel)槽，"
+                + "\(expecting.shortLabel)槽原有那份未动。"
         }
-        channel = meta.channel
-        fileName = meta.fileName
-        byteCount = meta.byteCount
-        importedAt = meta.importedAt
-        detectedKeys = meta.detectedKeys
-        probeState = .notChecked
-        probeDetail = nil
+        // 凭证变了，旧探测结论作废，⚡️ 先灭，等重新检测。
+        directProbe = LCChannelProbe()
+        vpnProbe = LCChannelProbe()
     }
 
-    func deletePairing() {
-        LCKeychain.delete(account: Self.keychainAccount)
-        UserDefaults.standard.removeObject(forKey: Self.metaKey)
-        channel = nil; fileName = nil; byteCount = 0
-        importedAt = nil; detectedKeys = []
-        probeState = .notChecked
-        probeDetail = nil
+    func deletePairing(_ channel: LCPairingChannel) {
+        LCKeychain.delete(account: Self.keychainAccount(for: channel))
+        UserDefaults.standard.removeObject(forKey: Self.metaKey(for: channel))
+        slots[channel] = nil
+        if channel == .classic {
+            directProbe = LCChannelProbe()
+            vpnProbe = LCChannelProbe()
+        }
         lastError = nil
+        lastNotice = nil
+    }
+    /// 兼容旧调用：两槽全删。
+    func deletePairing() {
+        deletePairing(.classic)
+        deletePairing(.remote)
     }
 
     /// 分类：解析 plist（XML/二进制）或 JSON，递归收集键名后按特征键判定。
     /// 远程优先看 remotePairing 键；经典要求核心四键至少命中两个，
     /// 远程要求 identifier + (privateKey|publicKey)。只命中零散键 = 认不出。
+    /// 只收集键名，值从不读出展示/记录。
     static func classify(_ data: Data) -> (channel: LCPairingChannel, keys: [String])? {
         var root: Any?
         if let plist = try? PropertyListSerialization.propertyList(
@@ -216,20 +350,71 @@ final class LCPairingManager: ObservableObject {
         }
     }
 
-    // MARK: 通道检测（只探经典回环口）
+    // MARK: 双通道检测（直连优先，VPN 回环回退，结论分开）
 
-    /// 探 TCP 10.7.0.1:62078。只证明回环口有没有监听，
-    /// 不证明配对有效、更不证明能装机；远程配对根本不走这个口。
-    func checkChannel() async {
-        guard probeState != .checking else { return }
-        probeState = .checking
-        probeDetail = nil
-        let result = await Self.probeLoopback(timeout: 3)
-        probeState = result.reachable ? .reachable : .unreachable
-        probeDetail = result.detail
+    /// 当前生效通道：必须有经典凭证 + 对应口真通；直连优先于 VPN 回环。
+    /// 光口通没凭证、或只有远程凭证（RSD 隧道未建），都不算生效。
+    var effectiveChannel: LCEffectiveChannel {
+        guard slots[.classic] != nil else { return .none }
+        if directProbe.state == .reachable { return .classicDirect }
+        if vpnProbe.state == .reachable { return .classicVPNLoopback }
+        return .none
     }
 
-    private static func probeLoopback(timeout: TimeInterval) async
+    /// ⚡️ 发光的唯一依据：通道真通。没配对/没测/测了不通 = 不亮。
+    var isChannelLive: Bool { effectiveChannel != .none }
+
+    /// 两条路由都探，结论分开存；生效判定按直连 > VPN 回环自动选。
+    func checkChannels() async {
+        guard !isCheckingChannels else { return }
+        isCheckingChannels = true
+        directProbe.state = .checking
+        vpnProbe.state = .checking
+        async let direct = Self.probeDirect(timeout: 2)
+        async let vpn = Self.probeTCP(host: Self.loopbackHost,
+                                      port: Self.loopbackPort, timeout: 3)
+        let (directResult, vpnResult) = await (direct, vpn)
+        let now = Date()
+        directProbe = LCChannelProbe(
+            state: directResult.reachable ? .reachable : .unreachable,
+            detail: directResult.detail, checkedAt: now)
+        vpnProbe = LCChannelProbe(
+            state: vpnResult.reachable ? .reachable : .unreachable,
+            detail: vpnResult.detail, checkedAt: now)
+        isCheckingChannels = false
+    }
+
+    /// 图标/页面出现时用：没测过或结论超过 30 秒才重探，避免狂探。
+    func refreshChannelsIfStale(maxAge: TimeInterval = 30) async {
+        if let checkedAt = vpnProbe.checkedAt,
+           Date().timeIntervalSince(checkedAt) < maxAge,
+           directProbe.checkedAt != nil {
+            return
+        }
+        await checkChannels()
+    }
+
+    /// 兼容旧调用名。
+    func checkChannel() async { await checkChannels() }
+    var probeState: LCLoopbackProbeState { vpnProbe.state }
+    var probeDetail: String? { vpnProbe.detail }
+
+    private static func probeDirect(timeout: TimeInterval) async
+        -> (reachable: Bool, detail: String?) {
+        var lastDetail: String?
+        for host in directHosts {
+            let result = await probeTCP(host: host, port: loopbackPort,
+                                        timeout: timeout)
+            if result.reachable {
+                return (true, "\(host):\(loopbackPort) 有监听")
+            }
+            lastDetail = "\(host):\(loopbackPort) \(result.detail ?? "不通")"
+        }
+        return (false, lastDetail)
+    }
+
+    private static func probeTCP(host: String, port: UInt16,
+                                 timeout: TimeInterval) async
         -> (reachable: Bool, detail: String?) {
         final class Box {
             private let lock = NSLock()
@@ -245,11 +430,14 @@ final class LCPairingManager: ObservableObject {
             }
         }
         let box = Box()
+        guard let nwPort = NWEndpoint.Port(rawValue: port) else {
+            return (false, "端口无效")
+        }
         let connection = NWConnection(
-            host: NWEndpoint.Host(loopbackHost),
-            port: NWEndpoint.Port(rawValue: loopbackPort)!,
+            host: NWEndpoint.Host(host),
+            port: nwPort,
             using: .tcp)
-        let queue = DispatchQueue(label: "LCV25Pairing.loopbackProbe")
+        let queue = DispatchQueue(label: "LCV27Pairing.channelProbe")
         return await withCheckedContinuation { cont in
             box.continuation = cont
             connection.stateUpdateHandler = { state in
@@ -274,34 +462,40 @@ final class LCPairingManager: ObservableObject {
         }
     }
 
-    /// 按当前通道 + 探测结果给一句实话结论。
+    /// 一句实话结论：分开说两条路由 + 当前生效哪条。
     var channelVerdict: String {
-        let endpoint = "\(Self.loopbackHost):\(Self.loopbackPort)"
-        switch (channel, probeState) {
-        case (_, .checking):
-            return "正在探回环口 \(endpoint)…"
-        case (.remote, .reachable), (.remote, .unreachable):
-            return "远程配对不走 \(endpoint)，上面探的是经典回环口，与远程通道无关。"
-                + "远程通道需要 RSD 隧道，本页只存凭证、未建隧道，通不通要等通道本体合并后验。"
-        case (.remote, .notChecked):
-            return "远程配对走 RSD 隧道，不走经典回环口 \(endpoint)；"
-                + "本页只存凭证、未建隧道。"
-        case (.classic, .reachable):
-            return "经典回环口 \(endpoint) 有监听。只证明口通，不证明这份配对有效或能装机。"
-        case (.classic, .unreachable):
-            return "经典回环口 \(endpoint) 不通：先开回环（reflect / LocalDevVPN 类）再测；"
-                + "纯蜂窝无回环时经典通道用不了。"
-        case (.classic, .notChecked):
-            return "经典配对走回环口 \(endpoint)，点「检测通道」探一下通不通。"
-        case (nil, .reachable):
-            return "回环口 \(endpoint) 有监听，但还没导入配对文件，光有口没凭证用不了。"
-        case (nil, .unreachable):
-            return "回环口 \(endpoint) 不通，也还没导入配对文件。"
-        case (nil, .notChecked):
-            return "导入配对文件后自动分经典/远程；经典走回环口，远程走 RSD 隧道。"
+        if isCheckingChannels {
+            return "正在检测：先探经典免 VPN 直连，再探 VPN 回环 \(Self.loopbackHost):\(Self.loopbackPort)…"
         }
+        switch effectiveChannel {
+        case .classicDirect:
+            return "当前生效：经典免 VPN 直连（优先级最高）。只证明直连口通 + 有经典凭证，"
+                + "不证明这份配对一定能装机/续签。"
+        case .classicVPNLoopback:
+            return "当前生效：VPN 回环 \(Self.loopbackHost):\(Self.loopbackPort)"
+                + "（直连不通，已自动回退）。只证明回环口通 + 有经典凭证，不证明配对一定有效。"
+        case .none:
+            break
+        }
+        if slots[.classic] == nil, slots[.remote] != nil {
+            return "只有远程配对：它走 RSD 隧道、不走经典回环，本页只存凭证、未建隧道，"
+                + "所以通道不算通、⚡️ 不亮。导入经典配对后走直连/VPN 回环检测。"
+        }
+        if slots[.classic] == nil {
+            if directProbe.state == .reachable || vpnProbe.state == .reachable {
+                return "口有监听，但还没导入经典配对文件，光有口没凭证用不了，⚡️ 不亮。"
+            }
+            return "还没导入经典配对文件。通道优先级：经典免 VPN 直连优先，不通自动回退 "
+                + "VPN 回环 \(Self.loopbackHost):\(Self.loopbackPort)。"
+        }
+        if directProbe.state == .notChecked && vpnProbe.state == .notChecked {
+            return "有经典凭证，还没检测。点「检测双通道」：直连优先，不通回退 VPN 回环。"
+        }
+        return "经典凭证在，但直连和 VPN 回环都不通：开回环（reflect / LocalDevVPN 类）"
+            + "或换到能直连的网络再测。纯蜂窝无回环时经典通道用不了。"
     }
 }
+
 
 // MARK: - 远程服务器（Anisette / 刷新服务，不是拉文件）
 
@@ -428,108 +622,197 @@ final class LCRemoteServerManager: ObservableObject {
 
 // MARK: - SwiftUI 区（合并时放进设置页 Form/List）
 
-/// 配对区：状态 / 导入（fileImporter）/ 删除 / 通道检测。
-struct LCPairingSection: View {
+/// 双通道检测区（⚡️ 页与配对区共用）：直连 / VPN 回环结论分开，
+/// 当前生效通道标明。优先级固定：经典免 VPN 直连 > VPN 回环，
+/// 直连不通自动回退，生效判定在 LCPairingManager.effectiveChannel。
+struct LCChannelCheckSection: View {
     @ObservedObject private var pairing = LCPairingManager.shared
-    @State private var showImporter = false
-    @State private var confirmDelete = false
 
     var body: some View {
         Section {
+            probeRow(title: "① 经典免 VPN 直连",
+                     subtitle: "本机 lockdownd 直连口 \(LCPairingManager.directHosts.joined(separator: " / ")):\(LCPairingManager.loopbackPort)，优先",
+                     probe: pairing.directProbe,
+                     isEffective: pairing.effectiveChannel == .classicDirect)
+            probeRow(title: "② VPN 回环",
+                     subtitle: "\(LCPairingManager.loopbackHost):\(LCPairingManager.loopbackPort)（reflect / LocalDevVPN 类），直连不通时自动回退",
+                     probe: pairing.vpnProbe,
+                     isEffective: pairing.effectiveChannel == .classicVPNLoopback)
             HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("设备配对凭证")
-                    Text(statusLine)
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
+                Text("当前生效通道")
                 Spacer()
-                Text(pairing.channel?.label ?? "未导入")
+                Text(pairing.effectiveChannel.label)
                     .font(.footnote)
-                    .foregroundStyle(pairing.isImported ? .green : .secondary)
+                    .foregroundStyle(pairing.isChannelLive ? .green : .secondary)
             }
-            if !pairing.detectedKeys.isEmpty {
-                Text("识别到的键：\(pairing.detectedKeys.joined(separator: "、"))")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
-
-            Button(pairing.isImported ? "导入新配对文件（覆盖旧的）" : "导入配对文件") {
-                showImporter = true
-            }
-            .fileImporter(
-                isPresented: $showImporter,
-                allowedContentTypes: [
-                    UTType(filenameExtension: "plist") ?? .data,
-                    .json, .data,
-                ]
-            ) { result in
-                switch result {
-                case .success(let urls):
-                    pairing.importFile(at: urls)
-                case .failure(let error):
-                    pairing.lastError = "导入取消/失败：\(error.localizedDescription)"
-                }
-            }
-
             Button {
-                Task { await pairing.checkChannel() }
+                Task { await pairing.checkChannels() }
             } label: {
                 HStack {
-                    Text("检测通道（探 \(LCPairingManager.loopbackHost):\(LCPairingManager.loopbackPort)）")
+                    Text("检测双通道")
                     Spacer()
-                    if pairing.probeState == .checking {
-                        ProgressView()
-                    } else if pairing.probeState == .reachable {
-                        Text("回环口通").font(.footnote).foregroundStyle(.green)
-                    } else if pairing.probeState == .unreachable {
-                        Text("回环口不通").font(.footnote).foregroundStyle(.red)
-                    }
+                    if pairing.isCheckingChannels { ProgressView() }
                 }
             }
-            .disabled(pairing.probeState == .checking)
-
+            .disabled(pairing.isCheckingChannels)
             Text(pairing.channelVerdict)
                 .font(.footnote).foregroundStyle(.secondary)
-            if let detail = pairing.probeDetail,
-               pairing.probeState == .unreachable {
-                Text("探测细节：\(detail)")
+        } header: {
+            Text("回环双通道检测")
+        } footer: {
+            Text("⚡️ 只在通道真通时发光：有经典配对凭证 + 直连或 VPN 回环任一口通。"
+                + "没配对、没检测、只有远程配对（RSD 隧道未建）都不亮。"
+                + "探测只证明口有监听，不证明配对一定能装机/续签。")
+        }
+        .onAppear {
+            Task { await pairing.refreshChannelsIfStale() }
+        }
+    }
+
+    @ViewBuilder
+    private func probeRow(title: String, subtitle: String,
+                          probe: LCChannelProbe, isEffective: Bool) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(title)
+                if isEffective {
+                    Text("生效中")
+                        .font(.caption2)
+                        .padding(.horizontal, 6).padding(.vertical, 2)
+                        .background(Color.green.opacity(0.18))
+                        .foregroundStyle(.green)
+                        .clipShape(Capsule())
+                }
+                Spacer()
+                stateText(probe.state)
+            }
+            Text(subtitle)
+                .font(.footnote).foregroundStyle(.secondary)
+            if let detail = probe.detail, probe.state == .unreachable {
+                Text("细节：\(detail)")
                     .font(.footnote).foregroundStyle(.secondary)
+            }
+            if let checkedAt = probe.checkedAt {
+                Text("检测于 \(checkedAt.formatted(date: .omitted, time: .standard))")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func stateText(_ state: LCLoopbackProbeState) -> some View {
+        switch state {
+        case .notChecked:
+            Text("未检测").font(.footnote).foregroundStyle(.secondary)
+        case .checking:
+            ProgressView()
+        case .reachable:
+            Text("口通").font(.footnote).foregroundStyle(.green)
+        case .unreachable:
+            Text("不通").font(.footnote).foregroundStyle(.red)
+        }
+    }
+}
+
+/// 配对区：经典/远程双槽各自状态 / 导入 / 删除 + 双通道检测。
+/// 两份同时存、互不覆盖；从哪个槽导入都按文件实际分类落槽。
+struct LCPairingSection: View {
+    @ObservedObject private var pairing = LCPairingManager.shared
+    @State private var importTarget: LCPairingChannel?
+    @State private var deleteTarget: LCPairingChannel?
+
+    var body: some View {
+        Section {
+            slotRow(.classic)
+            slotRow(.remote)
+            if let notice = pairing.lastNotice {
+                Text(notice).font(.footnote).foregroundStyle(.orange)
             }
             if let error = pairing.lastError {
                 Text(error).font(.footnote).foregroundStyle(.red)
             }
+        } header: {
+            Text("设备配对（双槽：经典 + 远程）")
+        } footer: {
+            Text("经典与远程两份同时保存、互不覆盖，各自导入/删除。"
+                + "经典走回环（直连优先、VPN 回环回退）；远程走 RSD 隧道（本页只存凭证、未建隧道）。"
+                + "原始文件只存钥匙串，界面只显示键名，凭证内容不进日志。")
+        }
+        .fileImporter(
+            isPresented: Binding(get: { importTarget != nil },
+                                 set: { if !$0 { importTarget = nil } }),
+            allowedContentTypes: [
+                UTType(filenameExtension: "plist") ?? .data,
+                .json, .data,
+            ]
+        ) { result in
+            let expecting = importTarget
+            importTarget = nil
+            switch result {
+            case .success(let urls):
+                pairing.importFile(at: urls, expecting: expecting)
+            case .failure(let error):
+                pairing.lastError = "导入取消/失败：\(error.localizedDescription)"
+            }
+        }
+        .confirmationDialog("删除这份配对凭证？",
+                            isPresented: Binding(get: { deleteTarget != nil },
+                                                 set: { if !$0 { deleteTarget = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let target = deleteTarget { pairing.deletePairing(target) }
+                deleteTarget = nil
+            }
+            Button("取消", role: .cancel) { deleteTarget = nil }
+        } message: {
+            Text("只删这一槽，另一份不受影响。原始文件会从钥匙串删掉，之后要用需重新导入。")
+        }
+        LCChannelCheckSection()
+    }
 
-            if pairing.isImported {
-                Button("删除配对凭证", role: .destructive) {
-                    confirmDelete = true
+    @ViewBuilder
+    private func slotRow(_ channel: LCPairingChannel) -> some View {
+        let state = pairing.slot(channel)
+        VStack(alignment: .leading, spacing: 4) {
+            HStack {
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(channel.label)
+                    Text(statusLine(state))
+                        .font(.footnote).foregroundStyle(.secondary)
                 }
-                .confirmationDialog("删除配对凭证？", isPresented: $confirmDelete,
-                                    titleVisibility: .visible) {
-                    Button("删除", role: .destructive) { pairing.deletePairing() }
-                    Button("取消", role: .cancel) {}
-                } message: {
-                    Text("原始文件会从钥匙串删掉，之后直装/JIT 通道要用需重新导入。")
+                Spacer()
+                Text(state != nil ? "已保存" : "未导入")
+                    .font(.footnote)
+                    .foregroundStyle(state != nil ? .green : .secondary)
+            }
+            if let keys = state?.detectedKeys, !keys.isEmpty {
+                Text("识别到的键：\(keys.joined(separator: "、"))")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+            HStack {
+                Button(state != nil ? "导入新文件（只换这一槽）" : "导入\(channel.shortLabel)配对文件") {
+                    importTarget = channel
+                }
+                .buttonStyle(.borderless)
+                Spacer()
+                if state != nil {
+                    Button("删除", role: .destructive) { deleteTarget = channel }
+                        .buttonStyle(.borderless)
                 }
             }
-        } header: {
-            Text("设备配对（双通道）")
-        } footer: {
-            Text("经典配对（HostID/SystemBUID/证书键）走回环口；"
-                + "远程配对（identifier/privateKey/publicKey 或 remotePairing）走 RSD 隧道。"
-                + "原始文件只存钥匙串，界面只显示键名。单槽位，导入新的覆盖旧的。")
+            .font(.footnote)
         }
     }
 
-    private var statusLine: String {
-        guard pairing.isImported else {
-            return "端内直装、同步与内置 JIT 必需"
-        }
+    private func statusLine(_ state: LCPairingSlotState?) -> String {
+        guard let state else { return "端内直装、同步与内置 JIT 必需" }
         var parts: [String] = []
-        if let name = pairing.fileName { parts.append(name) }
-        if pairing.byteCount > 0 {
+        if let name = state.fileName { parts.append(name) }
+        if state.byteCount > 0 {
             parts.append(ByteCountFormatter.string(
-                fromByteCount: Int64(pairing.byteCount), countStyle: .file))
+                fromByteCount: Int64(state.byteCount), countStyle: .file))
         }
-        if let date = pairing.importedAt {
+        if let date = state.importedAt {
             let formatter = DateFormatter()
             formatter.dateStyle = .medium
             formatter.timeStyle = .short

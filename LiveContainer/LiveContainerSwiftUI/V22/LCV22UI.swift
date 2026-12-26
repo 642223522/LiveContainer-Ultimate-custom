@@ -682,7 +682,15 @@ struct LCV22LanguageView: View {
 
 // MARK: - V22 custom lightning icon + JIT page
 struct LCV22BoltIcon: View {
-    var isReachable: Bool = true
+    /// V27: kept for call-site compatibility only. The caller fed it
+    /// canOpenURL(stikjit/stosdebug/sidestore), so it glowed with no
+    /// pairing at all. Glow now self-detects: only when the channel
+    /// is truly live (经典凭证 + 直连/VPN 回环任一口通，见
+    /// LCPairingManager.isChannelLive). Appearing triggers a stale
+    /// check (>30s) so the icon reflects reality without manual taps.
+    var isReachable: Bool = false
+    @ObservedObject private var pairing = LCPairingManager.shared
+    private var glow: Bool { pairing.isChannelLive }
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
@@ -695,11 +703,16 @@ struct LCV22BoltIcon: View {
                 p.addLine(to: CGPoint(x: w*0.56, y: h*0.40))
                 p.closeSubpath()
             }
-            .fill(LinearGradient(colors: isReachable ? [Color.yellow, Color.orange] : [Color.gray.opacity(0.5), Color.gray.opacity(0.35)], startPoint: .top, endPoint: .bottom))
-            .shadow(color: isReachable ? Color.orange.opacity(0.8) : Color.clear, radius: isReachable ? 6 : 0, x: 0, y: 1)
-            .opacity(isReachable ? 1 : 0.55)
+            .fill(LinearGradient(colors: glow ? [Color.yellow, Color.orange] : [Color.gray.opacity(0.5), Color.gray.opacity(0.35)], startPoint: .top, endPoint: .bottom))
+            .shadow(color: glow ? Color.orange.opacity(0.8) : Color.clear, radius: glow ? 6 : 0, x: 0, y: 1)
+            .opacity(glow ? 1 : 0.55)
         }
-        .accessibilityLabel("JIT")
+        .accessibilityLabel(pairing.isChannelLive
+            ? "JIT，通道已通（\(pairing.effectiveChannel.label)）"
+            : "JIT，通道未通")
+        .onAppear {
+            Task { await pairing.refreshChannelsIfStale() }
+        }
     }
 }
 
@@ -731,6 +744,7 @@ struct LCV22JITPageView: View {
             // V24: patches do NOT live in the ⚡️ page — they are
             // the top-toolbar module next to ⚡️.
             // V25: DDI pull-to-local lives in ⚡️.
+            LCChannelCheckSection()
             LCDDISection()
         }
         .navigationTitle("JIT")

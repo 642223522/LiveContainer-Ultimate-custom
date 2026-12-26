@@ -807,6 +807,12 @@ struct LCV22JITScriptsView: View {
 
     var body: some View {
         List {
+            // V27: 回环双通道检测进 ⚡️ 流程（直连优先、VPN 回环
+            // 回退、生效通道标明；与设置页配对区同一组件同一结论）。
+            // ⚡️ 页本体（LCV22JITPageView）在 LCV22UI.swift，本子任务
+            // 范围外只改图标；主合并时把 LCChannelCheckSection() 一行
+            // 加进 ⚡️ 页 Form 即可，届时这里可留可删。
+            LCChannelCheckSection()
             Section {
                 Text("选中脚本会在客人启动时以 script-data 交给 StikDebug，attach 到客人进程执行（不是进程内真 JIT）。选「跟随应用设置」则不覆盖，用每个应用自己的脚本。")
                     .font(.footnote)

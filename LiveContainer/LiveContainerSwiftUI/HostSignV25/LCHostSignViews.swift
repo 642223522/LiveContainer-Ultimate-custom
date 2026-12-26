@@ -1,6 +1,10 @@
-// LCHostSignViews.swift — 缝合怪 V25（待合并）
-// 设置「签名与证书」区（照 Gnoix 截图结构，自写 UI）+ ⚡️页 DDI 区。
-// 不含：导入独立 P12 证书、开发者工具（用户划掉）。
+// LCHostSignViews.swift — 缝合怪 V27 子任务B（登录换现成实现）
+// 设置「签名与证书」区 + ⚡️页 DDI 区。不含 p12 导入、开发者工具。
+// V26「登录 sheet 自己退回上一页」根因：同一 Section 上叠了 3 个
+// .sheet(isPresented:) + 1 个 .alert，SwiftUI 只可靠支持一处呈现，
+// sign 的 @Published（busy/lastError/session）一变就重算呈现状态，
+// sheet 被系统收掉。修法：单宿主 .sheet(item:) 枚举分发，旧票据
+// alert 挂到独立 background 空视图上，互不抢呈现通道。
 
 import SwiftUI
 
@@ -8,14 +12,17 @@ import SwiftUI
 struct LCHostSignSettingsSection: View {
     @ObservedObject private var sign = LCHostSignManager.shared
     @ObservedObject private var pool = LCAnisetteNodePool.shared
-    @State private var showLogin = false
-    @State private var showNodes = false
-    @State private var showShortcutGuide = false
+
+    private enum Sheet: Identifiable {
+        case login, nodes, shortcutGuide
+        var id: Self { self }
+    }
+    @State private var sheet: Sheet?
 
     var body: some View {
         Section {
             // Apple ID 账号
-            Button { if !sign.isLoggedIn { showLogin = true } } label: {
+            Button { if !sign.isLoggedIn { sheet = .login } } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Apple ID 账号").foregroundStyle(.primary)
@@ -36,7 +43,7 @@ struct LCHostSignSettingsSection: View {
             }
 
             // Anisette 节点：只公共节点，自动换活
-            Button { showNodes = true } label: {
+            Button { sheet = .nodes } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("Anisette 节点").foregroundStyle(.primary)
@@ -55,7 +62,7 @@ struct LCHostSignSettingsSection: View {
             }
 
             // 快捷指令自动续签指引
-            Button { showShortcutGuide = true } label: {
+            Button { sheet = .shortcutGuide } label: {
                 HStack {
                     VStack(alignment: .leading, spacing: 2) {
                         Text("快捷指令自动续签指引").foregroundStyle(.primary)
@@ -74,15 +81,22 @@ struct LCHostSignSettingsSection: View {
                 Text(error).foregroundStyle(.red)
             }
         }
-        .sheet(isPresented: $showLogin) { LCHostLoginView() }
-        .sheet(isPresented: $showNodes) { LCAnisetteNodePickerView() }
-        .sheet(isPresented: $showShortcutGuide) { LCShortcutGuideView() }
-        .alert("检测到旧登录", isPresented: $sign.hasStaleSessionPrompt) {
-            Button("继续使用") { sign.acceptStaleSession() }
-            Button("清除", role: .destructive) { sign.signOut() }
-        } message: {
-            Text("重装后钥匙串里还留着上次的登录票据。要继续用还是清除？")
+        .sheet(item: $sheet) { sheet in
+            switch sheet {
+            case .login: LCHostLoginView()
+            case .nodes: LCAnisetteNodePickerView()
+            case .shortcutGuide: LCShortcutGuideView()
+            }
         }
+        // alert 独立呈现通道，避免与 sheet 抢同一视图的呈现状态。
+        .background(
+            Color.clear.alert("检测到旧登录", isPresented: $sign.hasStaleSessionPrompt) {
+                Button("继续使用") { sign.acceptStaleSession() }
+                Button("清除", role: .destructive) { sign.signOut() }
+            } message: {
+                Text("重装后钥匙串里还留着上次的登录票据。要继续用还是清除？")
+            }
+        )
     }
 }
 
@@ -102,14 +116,29 @@ struct LCHostLoginView: View {
                     .textInputAutocapitalization(.never)
                     .keyboardType(.emailAddress)
                 SecureField("密码（不保存）", text: $password)
+                if sign.busy {
+                    HStack(spacing: 8) {
+                        ProgressView()
+                        Text("登录中（激活节点/验证密码，可能要十几秒）…")
+                            .font(.footnote).foregroundStyle(.secondary)
+                    }
+                }
                 if let error = sign.lastError {
                     Text(error).foregroundStyle(.red).font(.footnote)
                 }
             }
             .navigationTitle("登录 Apple ID")
+            // 登录进行中禁止下滑关 sheet：关掉会让 2FA continuation 无人 resume，
+            // 任务挂死且下次登录 busy 占着。取消走左上角按钮（会 resume nil）。
+            .interactiveDismissDisabled(sign.busy)
+            .onAppear { sign.lastError = nil }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("取消") { dismiss() }
+                    Button("取消") {
+                        resumeCode(nil)
+                        dismiss()
+                    }
+                    .disabled(sign.busy && codeContinuation == nil)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button(sign.busy ? "登录中…" : "登录") {
@@ -131,17 +160,22 @@ struct LCHostLoginView: View {
             }
             .alert("双重认证", isPresented: $showCodePrompt) {
                 TextField("6 位验证码", text: $code).keyboardType(.numberPad)
-                Button("确定") {
-                    codeContinuation?.resume(returning: code)
-                    codeContinuation = nil
-                    code = ""
-                }
-                Button("取消", role: .cancel) {
-                    codeContinuation?.resume(returning: nil)
-                    codeContinuation = nil
-                }
+                Button("确定") { resumeCode(code) }
+                Button("取消", role: .cancel) { resumeCode(nil) }
+            } message: {
+                Text("验证码已推送到你的受信任设备")
             }
         }
+    }
+}
+
+extension LCHostLoginView {
+    /// continuation 只 resume 一次（确定/取消/关 sheet 三条路共用）。
+    fileprivate func resumeCode(_ value: String?) {
+        guard let continuation = codeContinuation else { return }
+        codeContinuation = nil
+        code = ""
+        continuation.resume(returning: value)
     }
 }
 

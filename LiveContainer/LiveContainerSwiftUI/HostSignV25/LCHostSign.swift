@@ -1,9 +1,9 @@
-// LCHostSign.swift — 缝合怪 V25（待合并）
-// 宿主 ID 登录/刷新状态机。参照 Gnoix「签名与证书」流程设计，自写实现。
-// 红线：密码不落盘；票据只进 Keychain；登出清全部票据；无 p12、无开发者工具。
-//
-// 诚实缺口：Apple GSA 登录本体（SRP 协议栈）不在本文件，
-// LCHostSignAuthBackend 是接缝，合并时接 FFI 后登录才真能跑（见 SPEC.md）。
+// LCHostSign.swift — 缝合怪 V27 子任务B（登录换现成实现）
+// 宿主 ID 登录/刷新状态机。Anisette 走 LCAnisetteV3（proven V3 协议），
+// GSA 后端 LCGSAAuthBackend。红线：密码不落盘；票据只进 Keychain；
+// 登出清全部票据；无 p12、无开发者工具。
+// 诚实缺口：门户续签未接（见 LCGSAAuth.refresh 明说），refreshIfNeeded
+// 只会把未接原因写进 lastError，不假装续签成功。
 
 import Foundation
 
@@ -94,17 +94,23 @@ final class LCHostSignManager: ObservableObject {
         if let data = LCKeychain.read(account: Self.sessionAccount),
            let decoded = try? JSONDecoder().decode(LCHostSession.self, from: data) {
             session = decoded
-            // 本次安装第一次见到旧票据 → 提示，而不是默默已登录
+            // 本次安装第一次见到旧票据 → 提示，而不是默默已登录。
+            // seen 只在用户作出选择后落盘（accept/signOut/signIn 成功），
+            // 否则提示还没选就杀进程，下次启动会默默已登录。
             if !UserDefaults.standard.bool(forKey: Self.seenKey) {
                 hasStaleSessionPrompt = true
             }
+        } else {
+            UserDefaults.standard.set(true, forKey: Self.seenKey)
         }
-        UserDefaults.standard.set(true, forKey: Self.seenKey)
     }
 
     var isLoggedIn: Bool { session != nil }
 
-    func acceptStaleSession() { hasStaleSessionPrompt = false }
+    func acceptStaleSession() {
+        hasStaleSessionPrompt = false
+        UserDefaults.standard.set(true, forKey: Self.seenKey)
+    }
 
     func signIn(email: String, password: String,
                 twoFactorCode: @escaping () async -> String?) async {
@@ -113,12 +119,15 @@ final class LCHostSignManager: ObservableObject {
         lastError = nil
         defer { busy = false }
         do {
-            let anisette = try await LCAnisetteClient.shared.fetchHeaders()
+            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
             let newSession = try await backend.signIn(
                 email: email, password: password,
                 anisette: anisette, twoFactorCode: twoFactorCode)
             persist(newSession)
             hasStaleSessionPrompt = false
+            UserDefaults.standard.set(true, forKey: Self.seenKey)
+        } catch LCHostSignError.cancelled {
+            lastError = nil   // 用户主动取消不算错误，不在设置页挂红字
         } catch {
             lastError = error.localizedDescription
         }
@@ -130,6 +139,8 @@ final class LCHostSignManager: ObservableObject {
         LCKeychain.delete(account: Self.sessionAccount)
         session = nil
         hasStaleSessionPrompt = false
+        lastError = nil
+        UserDefaults.standard.set(true, forKey: Self.seenKey)
     }
 
     var needsRefresh: Bool {
@@ -143,7 +154,7 @@ final class LCHostSignManager: ObservableObject {
         lastError = nil
         defer { busy = false }
         do {
-            let anisette = try await LCAnisetteClient.shared.fetchHeaders()
+            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
             let newExpiry = try await backend.refresh(session: session, anisette: anisette)
             let updated: LCHostSession
             updated = LCHostSession(email: session.email, dsid: session.dsid,

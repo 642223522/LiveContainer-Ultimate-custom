@@ -1,5 +1,11 @@
-// LCGSAAuth.swift — 缝合怪 V25（待合并）
-// Apple GSA（GrandSlam）SRP-6a 登录后端，自写实现，公开协议口径：
+// LCGSAAuth.swift — 缝合怪 V27 子任务B（登录换现成实现）
+// Apple GSA（GrandSlam）SRP-6a 登录后端。SRP 数学与 V26 相同（corecrypto
+// 口径本就与 proven 实现一致，V26 真机失败不在 SRP 而在 Anisette 激活，
+// 见 LCAnisetteV3.swift）；本版按 proven 口径补：np 协商证明校验、cpd 白名单
+// （bootstrap/icscrec/pbe/prkgen/svct/loc + anisette 四项 + device-id）、
+// 请求头 locale/timezone 与 AltSign 一致、Anisette 走 LCAnisetteV3。
+// 协议参照：SideStore/AltStore（AGPL，仅参照帧/字段口径）、nab138/isideload
+// （MIT）、corecrypto SRP 公开约定；未复制任何源码。公开协议口径：
 //   POST gsa.apple.com/grandslam/GsService2，plist init/complete；
 //   s2k / s2k_fo 先 SHA-256（s2k_fo 取小写 hex）再 PBKDF2-HMAC-SHA256；
 //   2048-bit RFC 5054 组，g = 2，SHA-256 全程；
@@ -71,9 +77,12 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
     }
 
     func refresh(session: LCHostSession, anisette: LCAnisetteHeaders) async throws -> Date {
-        // GsIdmsToken 已在会话里，但开发者门户（team/证书/App ID）尚未接入，
-        // 这里没有真续签可做，明说未接。
-        throw LCHostSignError.server("开发者门户续签尚未接入（登录票据已就绪，portal 未接）")
+        // 门户续签本版仍接不了，明说不假装：真续签 = apptokens 换
+        // com.apple.gs.xcode.auth（需 SRP 会话密钥 K 解 et，登录时未保留）
+        // + developerservices2 证书/App ID/描述文件 + 重签宿主 + 配对安装，
+        // 后两步不在本模块（无签名引擎/安装通道）。只报登录票据状态。
+        throw LCHostSignError.server(
+            "门户续签未接：登录票据在（dsid \(session.dsid)），但 apptokens 换票+证书/描述文件+重签安装未接入，不能续签")
     }
 
     // MARK: - SRP init / complete
@@ -172,7 +181,7 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
             throw LCHostSignError.server("GSA 登录返回缺少 spd")
         }
 
-        // M2 = H(PAD(A) ‖ M1 ‖ K)，有则必验；无 M2 时接受（个别返回只有 np，未验 np）。
+        // M2 = H(PAD(A) ‖ M1 ‖ K)，有则必验。
         if let m2 = complete["M2"] as? Data {
             guard m2.count == 32 else {
                 throw LCHostSignError.server("GSA 返回的 M2 长度异常")
@@ -180,6 +189,26 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
             let expected = LCGSACrypto.sha256([padA, m1, sessionKey])
             guard LCGSACrypto.constantTimeEqual(m2, expected) else {
                 throw LCHostSignError.server("GSA 服务器证明 M2 校验失败")
+            }
+        }
+
+        // np 协商证明（corecrypto 口径，proven 实现均验）：防中间人降级 sp/篡改 spd。
+        // transcript = "s2k,s2k_fo" ‖ "||" ‖ sp ‖ "|" ‖ le32(len(spd))‖spd
+        //              ‖ "|" ‖ le32(len(sc))‖sc ‖ "|"
+        // np = HMAC-SHA256(HMAC-SHA256(K, "HMAC key:"), SHA256(transcript))
+        // 有 np 必验；无 np 接受（个别返回不带，不把登录卡死在证明缺失上）。
+        if let np = complete["np"] as? Data {
+            let sc = (complete["sc"] as? Data) ?? Data()
+            var transcript = Data("s2k,s2k_fo||\(protocolName)|".utf8)
+            transcript.append(Self.le32(spd.count)); transcript.append(spd)
+            transcript.append(Data("|".utf8))
+            transcript.append(Self.le32(sc.count)); transcript.append(sc)
+            transcript.append(Data("|".utf8))
+            let hmacKey = LCGSACrypto.hmacSHA256(key: sessionKey, data: Data("HMAC key:".utf8))
+            let expected = LCGSACrypto.hmacSHA256(
+                key: hmacKey, data: LCGSACrypto.sha256([transcript]))
+            guard np.count == 32, LCGSACrypto.constantTimeEqual(np, expected) else {
+                throw LCHostSignError.server("GSA 协商证明 np 校验失败")
             }
         }
 
@@ -337,26 +366,26 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
         request.setValue(anisette.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(anisette.clientInfo, forHTTPHeaderField: "X-MMe-Client-Info")
         request.setValue(Self.iso8601Now(), forHTTPHeaderField: "X-Apple-I-Client-Time")
-        request.setValue("en_US", forHTTPHeaderField: "X-Apple-Locale")
-        request.setValue(TimeZone.current.identifier, forHTTPHeaderField: "X-Apple-I-TimeZone")
-        // LCAnisetteClient 只保留 X-Apple 前缀的头，节点给的 X-Mme-Device-Id 会被滤掉，
-        // 这里用本机 identifier 补上；节点值若在 values 里，下面的覆盖优先。
-        request.setValue(LCAnisetteClient.shared.identifier.uuidString.uppercased(),
-                         forHTTPHeaderField: "X-Mme-Device-Id")
+        // locale/timezone 与 proven 实现一致：本机 locale、时区缩写（非 identifier）。
+        request.setValue(Locale.current.identifier, forHTTPHeaderField: "X-Apple-Locale")
+        request.setValue(TimeZone.current.abbreviation() ?? TimeZone.current.identifier,
+                         forHTTPHeaderField: "X-Apple-I-TimeZone")
+        // values 已含 MD/MD-M/RINFO/MD-LU/X-Mme-Device-Id（LCAnisetteV3 补齐）。
         for (key, value) in anisette.values {
             request.setValue(value, forHTTPHeaderField: key)
         }
     }
 
     private func cpd(_ anisette: LCAnisetteHeaders) -> [String: Any] {
+        // cpd 白名单与 AltServer/proven 实现一致（V26 的 ckgen 不在白名单内，去掉）。
         var cpd: [String: Any] = [
             "bootstrap": true,
-            "ckgen": true,
+            "icscrec": true,
             "pbe": false,
             "prkgen": true,
             "svct": "iCloud",
         ]
-        for key in ["X-Apple-I-MD", "X-Apple-I-MD-M", "X-Apple-I-MD-LU"] {
+        for key in ["X-Apple-I-MD", "X-Apple-I-MD-M", "X-Apple-I-MD-LU", "X-Mme-Device-Id"] {
             if let value = anisette.values[key] { cpd[key] = value }
         }
         if let rinfo = anisette.values["X-Apple-I-MD-RINFO"] {
@@ -373,7 +402,12 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
     }
 
     private func freshAnisette(fallback: LCAnisetteHeaders) async -> LCAnisetteHeaders {
-        (try? await LCAnisetteClient.shared.fetchHeaders()) ?? fallback
+        (try? await LCAnisetteV3.shared.fetchHeaders()) ?? fallback
+    }
+
+    private static func le32(_ value: Int) -> Data {
+        var v = UInt32(value).littleEndian
+        return Data(bytes: &v, count: 4)
     }
 
     private func checkStatus(_ response: [String: Any], context: String) throws {
