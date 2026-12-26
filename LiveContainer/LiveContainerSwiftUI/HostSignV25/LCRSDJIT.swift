@@ -354,9 +354,9 @@ final class LCRSDJITManager: ObservableObject {
 
     private nonisolated static func takeString(
         _ ptr: inout UnsafeMutablePointer<CChar>?) -> String? {
-        guard let ptr else { return nil }
-        let string = String(cString: ptr)
-        stikpair_string_free(ptr)
+        guard let ptrValue = ptr else { return nil }
+        let string = String(cString: ptrValue)
+        stikpair_string_free(ptrValue)
         ptr = nil
         return string
     }
