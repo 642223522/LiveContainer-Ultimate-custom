@@ -312,20 +312,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
     @ViewBuilder
     func appContextMenu(_ app: LCAppModel) -> some View {
-        Button {
-            launchGuest(app)
-        } label: {
-            Label(app.shouldLaunchInMultitaskMode ? "多任务启动" : "经典启动",
-                  systemImage: app.shouldLaunchInMultitaskMode ? "macwindow.badge.plus" : "play.fill")
-        }
-        if #available(iOS 16.0, *) {
-            Button {
-                launchGuest(app, multitask: !app.shouldLaunchInMultitaskMode)
-            } label: {
-                Label(app.shouldLaunchInMultitaskMode ? "经典启动" : "多任务启动",
-                      systemImage: app.shouldLaunchInMultitaskMode ? "play.fill" : "macwindow.badge.plus")
-            }
-        }
+        // V31: no 多任务启动/经典启动 long-press items (user); tap launches per settings.
         if app.uiContainers.count > 1 {
             Menu("Containers") {
                 ForEach(app.uiContainers, id: \.folderName) { container in
