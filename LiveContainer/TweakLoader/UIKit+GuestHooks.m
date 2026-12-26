@@ -320,7 +320,7 @@ void handleLiveContainerLaunch(NSString* bundleName, NSString* containerFolderNa
             lcAppInfo = [NSDictionary dictionaryWithContentsOfURL:[bundle URLForResource:@"LCAppInfo" withExtension:@"plist"]];
         }
         
-        if(!bundle || ([lcAppInfo[@"isHidden"] boolValue] && [NSUserDefaults.lcSharedDefaults boolForKey:@"LCStrictHiding"])) {
+        if(!bundle) { // V35: strict hiding removed
             LCShowAppNotFoundAlert(bundleName);
         } else if ([lcAppInfo[@"isLocked"] boolValue]) {
             // need authentication

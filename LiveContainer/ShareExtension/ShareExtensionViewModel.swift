@@ -111,7 +111,7 @@ final class ShareExtensionViewModel: ObservableObject {
     }
 
     func shouldShowHiddenUnlockButton() -> Bool {
-        !hiddenUnlocked && !hiddenApps.isEmpty && !(sharedDefaults?.bool(forKey: "LCStrictHiding") ?? false)
+        !hiddenUnlocked && !hiddenApps.isEmpty
     }
 
     private func refreshRecommendation(for url: URL) async {

@@ -74,7 +74,6 @@ struct LCSettingsView: View {
     
     // V32: dead duplicate declarations removed (real UI lives in
     // misc/bolt pages; stock keys and their consumers untouched).
-    @AppStorage("LCStrictHiding", store: LCUtils.appGroupUserDefault) var strictHiding = false
 
     @State var store : Store = .Unknown
     
@@ -162,16 +161,6 @@ struct LCSettingsView: View {
                     }
                 }
                 
-                if sharedModel.isHiddenAppUnlocked {
-                    Section {
-                        Toggle(isOn: $strictHiding) {
-                            Text("lc.settings.strictHiding".loc)
-                        }
-                    } footer: {
-                        Text(descText("lc.settings.strictHidingDesc".loc))
-                    }
-                }
-
                 Section {
                     NavigationLink { LCV22LanguageView() } label: { Label(LCV23T("语言设置","語言設定","Language"), systemImage: "globe") }
                     NavigationLink { LCV22WallpaperSettingsView() } label: { Label(LCV23T("容器壁纸","容器桌布","Container Wallpaper"), systemImage: "photo") }

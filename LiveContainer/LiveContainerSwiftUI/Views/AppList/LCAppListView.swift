@@ -83,6 +83,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // V32: available memory under the large-memory entitlement,
     // read once each time the container page appears (no timer).
     @State private var availableMemoryGB: Double? = nil
+    @State private var counterRefreshTick = 0
     // V31: 三合一分组恢复 — 可编辑分类 chips（替代全部/共享/本地）
     @State private var selectedCategory: String? = nil
     @State private var categoryManagePresent = false
@@ -202,14 +203,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
 
     private var appCounterText: some View {
+        _ = counterRefreshTick // V35: tap-to-refresh recount
         let appCount = sharedModel.isHiddenAppUnlocked ? filteredApps.count + filteredHiddenApps.count : filteredApps.count
         let base = appCount > 0 || searchContext.debouncedQuery != "" ? "lc.appList.appCounter %lld".localizeWithFormat(appCount) : (sharedModel.multiLCStatus == 2 ? "lc.appList.convertToSharedToShowInLC2".loc : "lc.appList.installTip".loc)
         let text = availableMemoryGB.map { String(format: "%@ · 可用内存 %.2f GB", base, $0) } ?? base
         return Text(text)
             .padding(.horizontal)
             .foregroundStyle(.gray)
-            .onTapGesture(count: 3) {
-                Task { await authenticateUser() }
+            .onTapGesture {
+                // V35: single tap refreshes count + available memory
+                // (no triple-tap unlock, no timer).
+                let bytes = LCUtils.availableMemoryBytes()
+                availableMemoryGB = bytes > 0 ? Double(bytes) / 1_000_000_000.0 : nil
+                counterRefreshTick += 1
             }
     }
 
@@ -817,9 +823,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         if urlToOpen.scheme != "https" && urlToOpen.scheme != "http" {
             var appToLaunch : LCAppModel? = nil
             var appListsToConsider = [sharedModel.apps]
-            if sharedModel.isHiddenAppUnlocked || !LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
-                appListsToConsider.append(sharedModel.hiddenApps)
-            }
+            // V35: strict hiding removed; hidden apps considered,
+            // locked ones still authenticate below.
+            appListsToConsider.append(sharedModel.hiddenApps)
             appLoop:
             for appList in appListsToConsider {
                 for app in appList {
@@ -1307,7 +1313,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 break
             }
         }
-        if appFound == nil && !LCUtils.appGroupUserDefault.bool(forKey: "LCStrictHiding") {
+        if appFound == nil {
             for app in sharedModel.hiddenApps {
                 if app.appInfo.relativeBundlePath == bundleId {
                     appFound = app
