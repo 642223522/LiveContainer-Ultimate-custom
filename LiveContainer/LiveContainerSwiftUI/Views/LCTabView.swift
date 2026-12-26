@@ -129,8 +129,10 @@ struct LCTabView: View {
     func importExtensionFile(_ url: URL, replace: Bool) {
         do {
             let record = try LCExtensionStore.shared.importPlugin(from: url, replace: replace)
-            if case .failed(let reason) = record.loadState {
-                extensionImportMessage = "扩展「\(record.manifest.name)」已导入但加载失败：\(reason)"
+            if case .failed(let summary, _, _) = record.loadState {
+                extensionImportMessage = "扩展「\(record.manifest.name)」已导入但\(summary)，详情在扩展页看。"
+            } else if record.loadState == .signing {
+                extensionImportMessage = "扩展「\(record.manifest.name)」已导入，正在重签加载，稍后在扩展页看结果。"
             } else if case .skipped(let reason) = record.loadState {
                 extensionImportMessage = "扩展「\(record.manifest.name)」已导入，未加载：\(reason)"
             } else {

@@ -3,6 +3,10 @@
 //  缝合怪 V35 — 宿主扩展系统（本地导入，无源/商店）
 //  V36: 导入识别全格式（.gnoixplugin/.fhgplugin 本身是 zip 包，
 //  必须解压；zip 多层目录/嵌套插件包、.framework、清单文件夹）。
+//  V37: 插件二进制多为无签名，dlopen 被 AMFI 拦（missing code
+//  signature）。先试加载，签名类失败才用免 JIT 证书（与宿主同
+//  Team）重签主二进制+私有依赖再重试一次；重签后下次直接加载，
+//  不重复签。无证书/异 Team 不硬签，给人话原因与证书导入入口。
 //
 //  双格式共用加载器：
 //  - .gnoixplugin：manifest.json + 动态库，入口 @objc 类实现
@@ -71,16 +75,20 @@ struct LCExtensionRecord: Identifiable, Equatable {
 
     enum LoadState: Equatable {
         case notLoaded
+        case signing
         case loaded
         case skipped(String)
-        case failed(String)
+        /// summary 一行摘要（列表显示），detail 完整原因（详情展开），
+        /// needsCertificate 时详情给证书导入入口。
+        case failed(summary: String, detail: String, needsCertificate: Bool)
 
         var text: String {
             switch self {
             case .notLoaded: return "未加载"
+            case .signing: return "重签加载中…"
             case .loaded: return "已加载"
             case .skipped(let r): return "已跳过：\(r)"
-            case .failed(let r): return "加载失败：\(r)"
+            case .failed(let summary, _, _): return summary
             }
         }
     }
@@ -307,12 +315,8 @@ final class LCExtensionStore: ObservableObject {
             records[index].loadState = .loaded
             return
         }
+        if record.loadState == .signing { return }
         let manifest = record.manifest
-        func fail(_ reason: String) {
-            records[index].loadState = .failed(reason)
-            LCV22Log.shared.write("扩展加载失败：\(manifest.name)（\(id)）— \(reason)",
-                                  category: .extension, level: .error)
-        }
 
         guard manifest.apiVersion == Self.apiVersion else {
             records[index].loadState = .skipped(
@@ -332,9 +336,27 @@ final class LCExtensionStore: ObservableObject {
             }
         }
         guard let binaryURL = Self.locateBinary(manifest: manifest, directory: record.directory) else {
-            fail("找不到动态库文件")
+            setFailed(id: id, summary: "加载失败：找不到动态库",
+                      detail: "扩展目录里找不到清单指向的动态库文件。", needsCertificate: false)
             return
         }
+        attemptLoad(id: id, binaryURL: binaryURL, isRetryAfterResign: false)
+    }
+
+    private func setFailed(id: String, summary: String, detail: String, needsCertificate: Bool) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        records[index].loadState = .failed(summary: summary, detail: detail,
+                                           needsCertificate: needsCertificate)
+        LCV22Log.shared.write(
+            "扩展加载失败：\(records[index].manifest.name)（\(id)）— \(summary)；\(detail)",
+            category: .extension, level: .error)
+    }
+
+    /// 先试加载（已签/已重签过的不重复签）；签名类失败才重签重试一次。
+    private func attemptLoad(id: String, binaryURL: URL, isRetryAfterResign: Bool) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        let record = records[index]
+        let manifest = record.manifest
 
         preloadBundledDependencies(directory: record.directory, binaryURL: binaryURL)
 
@@ -344,17 +366,30 @@ final class LCExtensionStore: ObservableObject {
                                   category: .extension)
         guard let handle = dlopen(binaryURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
             let detail = dlerror().map { String(cString: $0) } ?? "未知错误"
-            fail("dlopen 失败：\(detail)")
+            if Self.isSignatureFailure(detail), !isRetryAfterResign {
+                resignAndRetry(id: id, binaryURL: binaryURL, dlopenDetail: detail)
+            } else if Self.isSignatureFailure(detail) {
+                setFailed(id: id, summary: "加载失败：重签后签名仍无效",
+                          detail: "已用免 JIT 证书重签仍被系统拒绝。请确认证书与签名宿主的 ID 同一个、证书未过期后，在详情页重新启用再试。\n\n\(detail)",
+                          needsCertificate: true)
+            } else {
+                setFailed(id: id, summary: "加载失败：动态库打不开",
+                          detail: detail, needsCertificate: false)
+            }
             return
         }
         guard let cls = NSClassFromString(manifest.entryClass) else {
             dlclose(handle)
-            fail("未找到入口类 \(manifest.entryClass)")
+            setFailed(id: id, summary: "加载失败：入口类不存在",
+                      detail: "未找到入口类 \(manifest.entryClass)，扩展可能与宿主契约不匹配。",
+                      needsCertificate: false)
             return
         }
         guard let entry = cls as? GnoixPluginEntryPoint.Type else {
             dlclose(handle)
-            fail("入口类 \(manifest.entryClass) 未实现 GnoixPluginEntryPoint")
+            setFailed(id: id, summary: "加载失败：入口类不对",
+                      detail: "入口类 \(manifest.entryClass) 未实现 GnoixPluginEntryPoint。",
+                      needsCertificate: false)
             return
         }
         entry.register()
@@ -362,39 +397,105 @@ final class LCExtensionStore: ObservableObject {
 
         if ModuleRegistry.shared.sortedModules.contains(where: { $0.id == id })
             || GnoixPluginCapabilityRegistry.shared.hasCapability(id: id) {
-            records[index].loadState = .loaded
+            if let i = records.firstIndex(where: { $0.id == id }) {
+                records[i].loadState = .loaded
+            }
             LCV22Log.shared.write("扩展已加载：\(manifest.name)（\(id)）", category: .extension)
         } else {
-            fail("入口类执行了但模块未注册（\(id)）")
+            setFailed(id: id, summary: "加载失败：模块未注册",
+                      detail: "入口类执行了但模块未注册（\(id)）。", needsCertificate: false)
         }
     }
 
-    private func preloadBundledDependencies(directory: URL, binaryURL: URL) {
+    nonisolated static func isSignatureFailure(_ detail: String) -> Bool {
+        let lower = detail.lowercased()
+        return lower.contains("code signature")
+            || lower.contains("missing code signature")
+            || lower.contains("not valid for use in process")
+            || lower.contains("library not loaded") && lower.contains("signature")
+    }
+
+    /// V37: 用免 JIT 证书重签插件主二进制+Frameworks 私有依赖后重试。
+    /// 无证书或 Team 与宿主不一致不硬签，给人话原因+证书入口。
+    /// 密码只走 LCUtils 现有路径（钥匙串/共享 defaults），不进日志。
+    private func resignAndRetry(id: String, binaryURL: URL, dlopenDetail: String) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        let record = records[index]
+        let manifest = record.manifest
+
+        guard let certData = LCUtils.certificateData(),
+              LCSharedUtils.certificatePassword() != nil else {
+            setFailed(id: id, summary: "加载失败：插件未签名",
+                      detail: "插件未签名，需要先在设置「免 JIT 模式」导入与宿主同 ID 的证书，导入后回到这里重新启用即可自动重签加载。\n\n\(dlopenDetail)",
+                      needsCertificate: true)
+            return
+        }
+        if let certTeam = LCUtils.getCertTeamId(withKeyData: certData,
+                                                password: LCSharedUtils.certificatePassword()),
+           let hostTeam = LCSharedUtils.teamIdentifier(),
+           certTeam != hostTeam {
+            setFailed(id: id, summary: "加载失败：证书与宿主不同 ID",
+                      detail: "免 JIT 证书的 Team 与签名宿主的 ID 不一致，异源重签加载不了。请在设置「免 JIT 模式」换成与宿主同 ID 的证书。\n\n\(dlopenDetail)",
+                      needsCertificate: true)
+            return
+        }
+
+        var targets = Self.bundledDependencyBinaries(directory: record.directory, binaryURL: binaryURL)
+        if !targets.contains(binaryURL) { targets.append(binaryURL) }
+        records[index].loadState = .signing
+        LCV22Log.shared.write(
+            "扩展重签：\(manifest.name)（\(id)）\(targets.count) 个二进制",
+            category: .extension)
+        LCUtils.signFiles(with: targets) { [weak self] success, error in
+            DispatchQueue.main.async {
+                guard let self else { return }
+                if success {
+                    LCV22Log.shared.write("扩展重签成功：\(manifest.name)（\(id)）",
+                                          category: .extension)
+                    self.attemptLoad(id: id, binaryURL: binaryURL, isRetryAfterResign: true)
+                } else {
+                    self.setFailed(
+                        id: id, summary: "加载失败：重签失败",
+                        detail: "用免 JIT 证书重签插件失败：\(error?.localizedDescription ?? "未知错误")。请确认证书与签名宿主的 ID 同一个、未过期。\n\n\(dlopenDetail)",
+                        needsCertificate: true)
+                }
+            }
+        }
+    }
+
+    /// Frameworks 私有依赖二进制（插件目录与主框架目录下两处）。
+    nonisolated static func bundledDependencyBinaries(directory: URL, binaryURL: URL) -> [URL] {
         let fm = FileManager.default
-        let candidates = [
-            directory.appendingPathComponent("Frameworks", isDirectory: true),
-            binaryURL.deletingLastPathComponent().appendingPathComponent("Frameworks", isDirectory: true)
-        ]
-        for root in candidates {
+        var result: [URL] = []
+        for root in [directory.appendingPathComponent("Frameworks", isDirectory: true),
+                     binaryURL.deletingLastPathComponent()
+                        .appendingPathComponent("Frameworks", isDirectory: true)] {
             guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
             else { continue }
             for item in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
                 let dep: URL?
                 if item.pathExtension == "framework" {
-                    dep = Self.frameworkExecutable(in: item)
+                    dep = frameworkExecutable(in: item)
                 } else if item.pathExtension == "dylib" {
                     dep = item
                 } else {
                     dep = nil
                 }
-                guard let dep, !loadedDependencyNames.contains(dep.lastPathComponent) else { continue }
-                if dlopen(dep.path, RTLD_LAZY | RTLD_GLOBAL) != nil {
-                    loadedDependencyNames.insert(dep.lastPathComponent)
-                } else {
-                    let detail = dlerror().map { String(cString: $0) } ?? "未知错误"
-                    LCV22Log.shared.write("扩展依赖预载失败：\(dep.lastPathComponent) — \(detail)",
-                                          category: .extension, level: .warning)
-                }
+                if let dep, !result.contains(dep) { result.append(dep) }
+            }
+        }
+        return result
+    }
+
+    private func preloadBundledDependencies(directory: URL, binaryURL: URL) {
+        for dep in Self.bundledDependencyBinaries(directory: directory, binaryURL: binaryURL) {
+            guard !loadedDependencyNames.contains(dep.lastPathComponent) else { continue }
+            if dlopen(dep.path, RTLD_LAZY | RTLD_GLOBAL) != nil {
+                loadedDependencyNames.insert(dep.lastPathComponent)
+            } else {
+                let detail = dlerror().map { String(cString: $0) } ?? "未知错误"
+                LCV22Log.shared.write("扩展依赖预载失败：\(dep.lastPathComponent) — \(detail)",
+                                      category: .extension, level: .warning)
             }
         }
     }
@@ -728,6 +829,7 @@ struct LCExtensionsView: View {
                     Text(author)
                 }
                 Text(record.enabled ? record.loadState.text : "已停用")
+                    .lineLimit(1)
                     .foregroundColor(record.loadState == .loaded && record.enabled ? .green : .secondary)
             }
             .font(.caption)
@@ -751,7 +853,9 @@ struct LCExtensionDetailView: View {
     let recordID: String
     @ObservedObject private var store = LCExtensionStore.shared
     @Environment(\.dismiss) private var dismiss
+    @EnvironmentObject private var sharedModel: SharedModel
     @State private var showingDeleteConfirm = false
+    @State private var showFailureDetail = false
 
     private var record: LCExtensionRecord? {
         store.records.first(where: { $0.id == recordID })
@@ -770,6 +874,33 @@ struct LCExtensionDetailView: View {
                     metaRow("状态", record.enabled ? record.loadState.text : "已停用")
                     if let details = record.manifest.details, !details.isEmpty {
                         Text(details).font(.subheadline)
+                    }
+                }
+
+                if case .failed(let summary, let detail, let needsCertificate) = record.loadState {
+                    Section(header: Text("加载失败")) {
+                        Text(summary).font(.subheadline)
+                        DisclosureGroup("完整原因", isExpanded: $showFailureDetail) {
+                            Text(detail)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                                .textSelection(.enabled)
+                            Button("复制完整原因") {
+                                UIPasteboard.general.string = detail
+                            }
+                        }
+                        if needsCertificate {
+                            Button {
+                                sharedModel.selectedTab = .settings
+                                dismiss()
+                            } label: {
+                                Label("去设置导入证书（免 JIT 模式）",
+                                      systemImage: "checkmark.seal")
+                            }
+                            Text("导入与宿主同 ID 的证书后，回到扩展页重新启用即可自动重签加载。")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
                     }
                 }
 

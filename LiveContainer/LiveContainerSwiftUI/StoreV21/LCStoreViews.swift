@@ -630,8 +630,10 @@ struct LCStoreAppDetailView: View {
     private func installExtensionFile(_ fileURL: URL, replace: Bool) {
         do {
             let record = try LCExtensionStore.shared.importPlugin(from: fileURL, replace: replace)
-            if case .failed(let reason) = record.loadState {
-                errorMessage = "扩展已导入但加载失败：\(reason)"
+            if case .failed(let summary, _, _) = record.loadState {
+                errorMessage = "扩展已导入但\(summary)，详情在扩展页看。"
+            } else if record.loadState == .signing {
+                errorMessage = "扩展已导入，正在重签加载，稍后在扩展页看结果。"
             }
         } catch LCExtensionError.alreadyExists(_, let name) {
             pendingExtensionReplace = (fileURL, name)
