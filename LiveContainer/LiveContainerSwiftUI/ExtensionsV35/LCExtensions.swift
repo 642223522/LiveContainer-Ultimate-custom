@@ -333,14 +333,14 @@ final class LCExtensionStore: ObservableObject {
 
     // MARK: 清单与定位（纯函数）
 
-    static func safeDirectoryName(_ id: String) -> String {
+    nonisolated static func safeDirectoryName(_ id: String) -> String {
         id.components(separatedBy: CharacterSet(charactersIn: "/\\:"))
             .joined(separator: "-")
     }
 
     /// 任意插件目录读清单：manifest.json/plugin.json/Info.json 优先，
     /// 其次目录本身或子目录 .framework 的 Info.plist（GnoixPlugin* 键）。
-    static func readManifest(in directory: URL) -> LCExtensionManifest? {
+    nonisolated static func readManifest(in directory: URL) -> LCExtensionManifest? {
         for name in ["manifest.json", "plugin.json", "Info.json"] {
             let url = directory.appendingPathComponent(name)
             if let data = try? Data(contentsOf: url),
@@ -367,7 +367,7 @@ final class LCExtensionStore: ObservableObject {
         return nil
     }
 
-    private static func readFrameworkManifest(in frameworkURL: URL) -> LCExtensionManifest? {
+    nonisolated private static func readFrameworkManifest(in frameworkURL: URL) -> LCExtensionManifest? {
         let plistURL = frameworkURL.appendingPathComponent("Info.plist")
         guard let data = try? Data(contentsOf: plistURL),
               let plist = try? PropertyListSerialization.propertyList(
@@ -392,7 +392,7 @@ final class LCExtensionStore: ObservableObject {
 
     /// zip 解压后找插件目录：根目录本身，或递归找到的
     /// .gnoixplugin/.fhgplugin/.framework/manifest.json 所在目录。
-    static func findPluginDirectory(in root: URL) -> URL? {
+    nonisolated static func findPluginDirectory(in root: URL) -> URL? {
         if readManifest(in: root) != nil { return root }
         let fm = FileManager.default
         guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: nil) else {
@@ -412,7 +412,7 @@ final class LCExtensionStore: ObservableObject {
         return manifestDirs.first { readManifest(in: $0) != nil }
     }
 
-    static func frameworkExecutable(in frameworkURL: URL) -> URL? {
+    nonisolated static func frameworkExecutable(in frameworkURL: URL) -> URL? {
         let plistURL = frameworkURL.appendingPathComponent("Info.plist")
         if let data = try? Data(contentsOf: plistURL),
            let plist = try? PropertyListSerialization.propertyList(
@@ -426,7 +426,7 @@ final class LCExtensionStore: ObservableObject {
         return FileManager.default.fileExists(atPath: fallback.path) ? fallback : nil
     }
 
-    private static func locateBinary(manifest: LCExtensionManifest, directory: URL) -> URL? {
+    nonisolated private static func locateBinary(manifest: LCExtensionManifest, directory: URL) -> URL? {
         let fm = FileManager.default
         if let relative = manifest.binaryPath {
             let base = directory.standardizedFileURL.path
