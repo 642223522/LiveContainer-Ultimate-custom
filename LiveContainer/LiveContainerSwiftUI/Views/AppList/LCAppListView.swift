@@ -186,17 +186,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         gridPage = 0
                     }
                 }
+                // V37: 管理分组胶囊只显示 + 号，功能不变
                 Button {
                     categoryManagePresent = true
                 } label: {
-                    Label("管理分组", systemImage: "slider.horizontal.3")
-                        .font(.system(size: 14))
+                    Image(systemName: "plus")
+                        .font(.system(size: 14, weight: .semibold))
                         .padding(.horizontal, 12)
                         .padding(.vertical, 7)
                         .background(Capsule().fill(Color(uiColor: UIColor.secondarySystemBackground)))
                         .foregroundColor(Color(uiColor: UIColor.label))
                 }
                 .buttonStyle(.plain)
+                .accessibilityLabel("管理分组")
             }
             .padding(.horizontal)
         }
