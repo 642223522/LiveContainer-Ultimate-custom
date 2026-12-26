@@ -730,7 +730,7 @@ struct LCV22JITPageView: View {
             Section {
                 NavigationLink { LCV22JITScriptsView() } label: {
                     HStack {
-                        Text("JIT 脚本（Ultimate / Gnoix / 自定义）")
+                        Text("JIT 脚本（Ultimate / 优化版 / 自定义）")
                         Spacer()
                         Text(scriptStore.selectedScript.name)
                             .foregroundColor(.secondary)

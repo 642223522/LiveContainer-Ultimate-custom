@@ -29,9 +29,9 @@ API_AVAILABLE(ios(16.0))
 @property(nonatomic) id<AppSceneViewControllerDelegate> delegate;
 @property(nonatomic) BOOL isAppRunning;
 @property(nonatomic) BOOL shouldIgnoreSceneUpdates, shouldSkipDebounceOnce;
-@property(nonatomic, readonly) BOOL isLiveMigrating;
-- (void)beginLiveMigration;
-- (void)endLiveMigration;
+// Custom v10: set when terminate() was explicitly requested, so the
+// false-exit guard in appTerminationCleanUp does not block manual close.
+@property(nonatomic) BOOL terminationRequested;
 @property(nonatomic) CGFloat scaleRatio;
 @property(nonatomic) UIView* contentView;
 @property(nonatomic) _UIScenePresenter *presenter;
@@ -45,5 +45,14 @@ API_AVAILABLE(ios(16.0))
 - (void)openURLScheme:(NSString *)urlString;
 - (void)handleStatusBarTapAction:(UIAction *)action;
 - (BOOL)usesHostingControllerAPI;
+// Custom v15: live window-mode migration (virtual ⇄ native), Gnoix-style
+// rehosting of the SAME scene VC (guest process keeps running).
+@property(nonatomic) BOOL isNativeWindow;
+// Prepare to be detached from the current host and re-attached in the
+// target mode: flips status-bar behaviour, resets scale/transform,
+// forces foreground scene settings. While rehosting, view removal does
+// not nil the delegate or unregister settings diffs permanently.
+- (void)prepareForRehostToNative:(BOOL)native;
+- (void)finishRehost;
 @end
 

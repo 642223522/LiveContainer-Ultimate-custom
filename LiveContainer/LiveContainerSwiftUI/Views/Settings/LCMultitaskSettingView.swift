@@ -20,6 +20,8 @@ struct LCMultitaskSettingView: View {
     @AppStorage("LCDockWidth", store: LCUtils.appGroupUserDefault) var dockWidth: Double = 80
     @AppStorage("LCHideCollapsedDock", store: LCUtils.appGroupUserDefault) var hideCollapsedDock: Bool = false
     @AppStorage("LCRedirectURLToHost", store: LCUtils.appGroupUserDefault) var redirectURLToHost = false
+    // V31: 三合一「后台与显示」保活恢复
+    @ObservedObject private var keepAlive = LCBackgroundKeepAliveManager.shared
     
     var body: some View {
         List {
@@ -65,6 +67,38 @@ struct LCMultitaskSettingView: View {
                 }
             }
             
+            Section {
+                Toggle(isOn: Binding(
+                    get: { keepAlive.isEnabled },
+                    set: { keepAlive.setEnabled($0) }
+                )) {
+                    Text("后台保活")
+                }
+                if keepAlive.isEnabled {
+                    Picker(selection: Binding(
+                        get: { keepAlive.autoOffMinutes },
+                        set: { keepAlive.setAutoOffMinutes($0) }
+                    )) {
+                        Text("永不自动关闭").tag(0)
+                        Text("15 分钟").tag(15)
+                        Text("30 分钟").tag(30)
+                        Text("60 分钟").tag(60)
+                    } label: {
+                        Text("保活定时关闭")
+                    }
+                    HStack {
+                        Text("保活状态")
+                        Spacer()
+                        Text(keepAlive.isActive ? "运行中" : "未运行")
+                            .foregroundStyle(keepAlive.isActive ? .green : .secondary)
+                    }
+                }
+            } header: {
+                Text("后台与显示")
+            } footer: {
+                Text("宿主静音音频保活，切后台/锁屏客人更不易被杀；小窗菜单里也能单独开。")
+            }
+
             Section {
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {

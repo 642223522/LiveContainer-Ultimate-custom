@@ -114,7 +114,7 @@
 
 ---
 
-## 缝合怪 V30（本分支）
+## 缝合怪 V31（本分支）
 
 原版 LiveContainer 3.8.16 干净底 + Gnoix JIT 块移植（AGPL-3.0，见
 [THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）：隧道（RemotePairing /

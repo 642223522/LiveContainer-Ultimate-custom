@@ -10,6 +10,8 @@
 #import "FoundationPrivate.h"
 #import "AppSceneViewController.h"
 
+@class DecoratedAppSceneViewController;
+
 API_AVAILABLE(ios(16.0))
 @interface PiPManager : NSObject<AVPictureInPictureControllerDelegate>
 @property (class, nonatomic, readonly) PiPManager *shared;

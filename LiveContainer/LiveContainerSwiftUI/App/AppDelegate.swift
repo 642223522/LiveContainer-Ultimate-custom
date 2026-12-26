@@ -7,6 +7,12 @@ import Intents
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? ) -> Bool {
         application.shortcutItems = nil
         LCKeychain.purgeRemovedIDLoginResidueOnce()
+        // V31: 三合一保活恢复 — sync silent-audio keep-alive with the
+        // saved preference (per-window requests start empty).
+        UserDefaults.standard.register(defaults: ["LCLaunchInMultitaskMode": true])
+        Task { @MainActor in
+            LCBackgroundKeepAliveManager.shared.syncWithPreference()
+        }
         UserDefaults.standard.removeObject(forKey: "LCNeedToAcquireJIT")
         
         NotificationCenter.default.addObserver(forName: UIApplication.willTerminateNotification, object: nil, queue: .main) { _ in

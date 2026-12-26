@@ -99,7 +99,7 @@ final class LCRSDJITManager: ObservableObject {
         switch result {
         case .success(let version):
             state = .connected(version: version)
-            LCV22LogWrite("JIT 隧道已通（Gnoix 引擎，iOS \(version)）", category: .core)
+            LCV22LogWrite("JIT 隧道已通（idevice 引擎，iOS \(version)）", category: .core)
             return true
         case .failure(let msg):
             state = .failed("隧道连接失败：\(msg)")
@@ -215,7 +215,7 @@ struct LCRSDSection: View {
         Section {
             HStack {
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("内置 JIT 隧道（Gnoix 引擎）")
+                    Text("内置 JIT 隧道（idevice 引擎）")
                     Text(pairing.isImported
                          ? "经典直连 / 远程回环自动选 · 内置 JIT 走这条"
                          : "还没导入配对文件（设置里导入，经典/远程任一）")
@@ -246,9 +246,9 @@ struct LCRSDSection: View {
         } header: {
             Text("远程 JIT")
         } footer: {
-            Text("V30 引擎换 Gnoix JIT 块（隧道/DDI/attach/TXM 常驻），自研 RSD 已删。"
+            Text("idevice 引擎（隧道/DDI/attach/TXM 常驻）。"
                 + "不自动连：点上面按钮或带 JIT 启动时才连；⚡️ 发光只认隧道真连上。"
-                + "带 JIT 启动客人时宿主内 attach，不再跳外部 StikDebug。")
+                + "带 JIT 启动客人时宿主内 attach。")
         }
     }
 }

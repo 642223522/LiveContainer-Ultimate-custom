@@ -462,6 +462,9 @@ final class LCPairingManager: ObservableObject {
 
     /// 一句实话结论：分开说两条路由 + 当前生效哪条。
     var channelVerdict: String {
+        if LCRSDJITManager.shared.isConnected {
+            return "当前生效：远程 RSD 隧道已连上，内置 JIT 走这条。"
+        }
         if isCheckingChannels {
             return "正在检测：先探经典免 VPN 直连，再探 VPN 回环 \(Self.loopbackHost):\(Self.loopbackPort)…"
         }
@@ -502,6 +505,27 @@ final class LCPairingManager: ObservableObject {
 /// 直连不通自动回退，生效判定在 LCPairingManager.effectiveChannel。
 struct LCChannelCheckSection: View {
     @ObservedObject private var pairing = LCPairingManager.shared
+    @ObservedObject private var rsd = LCRSDJITManager.shared
+
+    /// V31: 生效通道显示合成 — 隧道真连上就是生效（远程配对走隧道，
+    /// 旧判定只认经典槽+探口，远程-only 恒显示无（未通））；两探口
+    /// 都没测过显示「未检测」，不把未测说成不通。发光逻辑不动。
+    private var effectiveLabel: (text: String, live: Bool) {
+        if rsd.isConnected {
+            return ("远程 RSD 隧道（已连）", true)
+        }
+        switch pairing.effectiveChannel {
+        case .classicDirect, .classicVPNLoopback:
+            return (pairing.effectiveChannel.label, true)
+        case .none:
+            break
+        }
+        if pairing.directProbe.state == .notChecked
+            && pairing.vpnProbe.state == .notChecked {
+            return ("未检测", false)
+        }
+        return ("无（未通）", false)
+    }
 
     var body: some View {
         Section {
@@ -516,9 +540,9 @@ struct LCChannelCheckSection: View {
             HStack {
                 Text("当前生效通道")
                 Spacer()
-                Text(pairing.effectiveChannel.label)
+                Text(effectiveLabel.text)
                     .font(.footnote)
-                    .foregroundStyle(pairing.isChannelLive ? .green : .secondary)
+                    .foregroundStyle(effectiveLabel.live ? .green : .secondary)
             }
             Button {
                 Task { await pairing.checkChannels() }
@@ -608,8 +632,8 @@ struct LCPairingSection: View {
             Text("设备配对（双槽：经典 + 远程）")
         } footer: {
             Text("经典与远程两份同时保存、互不覆盖，各自导入/删除。"
-                + "经典走回环（直连优先、VPN 回环回退）；远程走 RSD 隧道。V30 内置 JIT 双槽合并自动选路由。"
-                + "原始文件只存钥匙串，界面只显示键名，凭证内容不进日志。")
+                + "原始文件只存钥匙串，界面只显示键名，凭证内容不进日志。"
+                + "通道检测在 ⚡️ 页。")
         }
         .fileImporter(
             isPresented: Binding(get: { importTarget != nil },
@@ -640,7 +664,7 @@ struct LCPairingSection: View {
         } message: {
             Text("只删这一槽，另一份不受影响。原始文件会从钥匙串删掉，之后要用需重新导入。")
         }
-        LCChannelCheckSection()
+        // V31: 双通道检测只留 ⚡️ 页，设置/脚本页不再重复。
     }
 
     @ViewBuilder
@@ -692,5 +716,16 @@ struct LCPairingSection: View {
             parts.append(formatter.string(from: date))
         }
         return parts.isEmpty ? "已导入（存钥匙串）" : parts.joined(separator: " · ")
+    }
+}
+
+/// V31: 配对二级菜单页（设置 → 缝合怪 → 设备配对）。
+struct LCPairingView: View {
+    var body: some View {
+        Form {
+            LCPairingSection()
+        }
+        .navigationTitle("设备配对")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

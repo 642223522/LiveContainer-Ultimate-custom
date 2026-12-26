@@ -80,7 +80,21 @@
             }
         }
         
-        UIViewController *rootVC = ((UIWindowScene *)UIApplication.sharedApplication.connectedScenes.anyObject).keyWindow.rootViewController;
+        // V31: never pick an arbitrary scene (parent-VC crash when a
+        // native guest window scene exists). The decorated window's
+        // parent must be the root VC of the scene owning
+        // windowHostingView; DecoratedAppSceneViewController also
+        // re-resolves it, this just passes the right one up front.
+        UIViewController *rootVC = MultitaskDockManager.shared.windowHostingView.window.rootViewController;
+        if (!rootVC) {
+            for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+                if (scene.activationState == UISceneActivationStateForegroundActive &&
+                    [scene isKindOfClass:UIWindowScene.class]) {
+                    rootVC = ((UIWindowScene *)scene).keyWindow.rootViewController;
+                    break;
+                }
+            }
+        }
         DecoratedAppSceneViewController *launcherView = [[DecoratedAppSceneViewController alloc] initWindowName:displayName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC];
         // Wire PID callback
         launcherView.pidAvailableHandler = completionHandler;
@@ -403,7 +417,7 @@
 }
 
 + (NSString *)getVersionInfo {
-    return [NSString stringWithFormat:@"缝合怪 V30 (LC %@)",
+    return [NSString stringWithFormat:@"缝合怪 V31 (LC %@)",
             NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"]];
 }
 

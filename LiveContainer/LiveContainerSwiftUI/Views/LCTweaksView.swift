@@ -171,9 +171,6 @@ struct LCTweakFolderView : View {
                 }
 
             }
-            // V27: direct new-folder button next to + (the menu entry
-            // below stays too) so creating a folder is one tap and
-            // visibly enabled, root and inside folders alike.
             ToolbarItem(placement: .topBarTrailing) {
                 if !isTweakSigning {
                     Button {

@@ -82,7 +82,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // V23: V19 container home — grid paging by default, scope chips.
     @AppStorage("LCContainerViewMode", store: LCUtils.appGroupUserDefault) private var containerViewMode = "grid"
     @State private var gridPage = 0
-    @State private var containerScope: LCV22ContainerScope = .all
+    // V31: 三合一分组恢复 — 可编辑分类 chips（替代全部/共享/本地）
+    @State private var selectedCategory: String? = nil
+    @State private var categoryManagePresent = false
+    @ObservedObject private var categoryManager = LCCategoryManager.shared
     @State private var showSources = false
     @State private var showPatches = false
     @State private var showJIT = false
@@ -102,8 +105,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     var filteredApps: [LCAppModel] {
-        let apps = sortedApps.filter { app in
-            containerScope == .all || (containerScope == .shared) == app.uiIsShared
+        var apps = sortedApps
+        if let selectedCategory, categoryManager.allCategories.contains(selectedCategory) {
+            apps = apps.filter { categoryManager.category(for: $0) == selectedCategory }
         }
         if searchContext.debouncedQuery.isEmpty {
             return apps
@@ -169,12 +173,27 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         customSortViewPresent = true
                     }
                 }
-                ForEach(LCV22ContainerScope.allCases) { scope in
-                    LCV23ScopeChip(title: scope.title, selected: containerScope == scope) {
-                        containerScope = scope
+                LCCategoryChip(title: "全部", selected: selectedCategory == nil) {
+                    selectedCategory = nil
+                    gridPage = 0
+                }
+                ForEach(categoryManager.allCategories, id: \.self) { category in
+                    LCCategoryChip(title: category, selected: selectedCategory == category) {
+                        selectedCategory = selectedCategory == category ? nil : category
                         gridPage = 0
                     }
                 }
+                Button {
+                    categoryManagePresent = true
+                } label: {
+                    Label("管理分组", systemImage: "slider.horizontal.3")
+                        .font(.system(size: 14))
+                        .padding(.horizontal, 12)
+                        .padding(.vertical, 7)
+                        .background(Capsule().fill(Color(uiColor: UIColor.secondarySystemBackground)))
+                        .foregroundColor(Color(uiColor: UIColor.label))
+                }
+                .buttonStyle(.plain)
             }
             .padding(.horizontal)
         }
@@ -329,6 +348,36 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             openNavigationView(view: AnyView(LCAppSettingsView(model: app)))
         } label: {
             Label("应用设置", systemImage: "gearshape")
+        }
+        Menu {
+            Button {
+                categoryManager.setCategory(nil, for: app)
+            } label: {
+                if categoryManager.category(for: app) == nil {
+                    Label("未分组", systemImage: "checkmark")
+                } else {
+                    Text("未分组")
+                }
+            }
+            ForEach(categoryManager.allCategories, id: \.self) { category in
+                Button {
+                    categoryManager.setCategory(category, for: app)
+                } label: {
+                    if categoryManager.category(for: app) == category {
+                        Label(category, systemImage: "checkmark")
+                    } else {
+                        Text(category)
+                    }
+                }
+            }
+            Divider()
+            Button {
+                categoryManagePresent = true
+            } label: {
+                Label("管理分组", systemImage: "slider.horizontal.3")
+            }
+        } label: {
+            Label("移到分组", systemImage: "folder")
         }
         Button {
             if app.delegate == nil {
@@ -673,6 +722,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             })
         }
         .sheet(isPresented: $showPatches) { LCTweaksView() }
+        .sheet(isPresented: $categoryManagePresent) { LCCategoryManageView() }
         .sheet(isPresented: $showJIT, onDismiss: { updateJITReachable() }) { NavigationView { LCV22JITPageView() } }
 
     }

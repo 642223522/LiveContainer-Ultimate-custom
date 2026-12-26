@@ -202,7 +202,6 @@ struct LCSettingsView: View {
                     }
                 }
                 
-                LCPairingSection()
                 Section {
                     NavigationLink { LCV22LanguageView() } label: { Text(LCV23T("语言设置","語言設定","Language")) }
                     NavigationLink { LCV22WallpaperSettingsView() } label: { Text(LCV23T("容器壁纸","容器桌布","Container Wallpaper")) }
@@ -218,6 +217,7 @@ struct LCSettingsView: View {
                                 .foregroundColor(.secondary)
                         }
                     }
+                    NavigationLink { LCPairingView() } label: { Text(LCV23T("设备配对（经典 + 远程）","設備配對（經典 + 遠端）","Device Pairing")) }
                     NavigationLink { LCV25MiscSettingsView() } label: { Text(LCV23T("杂项设置","雜項設定","Miscellaneous")) }
                     NavigationLink { LCV22LogView() } label: { Text(LCV23T("系统运行日志","系統運行日誌","Runtime Log")) }
                 } header: {

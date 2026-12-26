@@ -8,62 +8,104 @@
 #import "../../LiveContainer/Localization.h"
 #import "utils.h"
 
-@interface DecoratedAppSceneViewController() <UIGestureRecognizerDelegate>
+@interface DecoratedAppSceneViewController()
 @property(nonatomic) NSArray* activatedVerticalConstraints;
 @property(nonatomic) NSString* dataUUID;
 @property(nonatomic) int pid;
 @property(nonatomic) CGRect originalFrame;
-@property(nonatomic) UIButton *maximizeButton;
+@property(nonatomic) UIButton *menuButton;
 @property(nonatomic) UIButton *pipButton;
 @property(nonatomic) UIButton *minimizeButton;
+@property(nonatomic) UIButton *maximizeButton;
 @property(nonatomic) UIButton *closeButton;
-@property(nonatomic) UIButton *menuButton;
-@property(nonatomic) UILabel *titleLabel;
-@property(nonatomic) UIImageView *titleIconView;
-@property(nonatomic) UIView *statusDotView;
 @property(nonatomic) UIVisualEffectView *titleBlurView;
 @property(nonatomic) UIView *titleSeparatorView;
-@property(nonatomic, copy) NSString *bundleIdStr;
-@property(nonatomic) BOOL isWindowTransitioning;
 @property(nonatomic) bool isAppTerminationRequested;
+// Custom v12: Gnoix-style title bar (icon + status dot + name + scale%).
+@property(nonatomic) NSString* bundleId;
+@property(nonatomic) UILabel* titleLabel;
+@property(nonatomic) UIView* statusDotView;
+@property(nonatomic) UIImageView* titleIconView;
+@property(nonatomic) BOOL isMigratingToNative;
+@property(nonatomic, weak) UIViewController* rootVC;
+@property(nonatomic) BOOL titleBarWasNarrow;
 @end
 
 @implementation DecoratedAppSceneViewController
 - (instancetype)initWindowName:(NSString*)windowName bundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID rootVC:(UIViewController*)rootVC {
+    return [self initWindowName:windowName bundleId:bundleId dataUUID:dataUUID rootVC:rootVC existingSceneVC:nil];
+}
+
+- (instancetype)initWindowName:(NSString*)windowName bundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID rootVC:(UIViewController*)rootVC existingSceneVC:(AppSceneViewController*)existingSceneVC {
     self = [super initWithNibName:nil bundle:nil];
     self.view = [[UIStackView alloc] initWithFrame:self.view.frame];
-    [MultitaskDockManager.shared.windowHostingView addSubview:self.view];
-    [rootVC addChildViewController:self];
-    
+    // Custom v18: parent MUST be the root VC of the scene that owns
+    // windowHostingView (main LCTabView scene). Callers derived rootVC
+    // from an arbitrary connected scene; with a native guest window
+    // alive (e.g. during/after return-to-virtual) that could be the
+    // MultitaskAppWindow hosting controller, and addChild then threw
+    // "child should have parent <LCTabView> but requested parent is
+    // <MultitaskAppWindow>" because self.view was already added under
+    // the main scene. Resolve the real host, addChild BEFORE the view
+    // enters the hierarchy.
+    UIView *hostingView = MultitaskDockManager.shared.windowHostingView;
+    UIViewController *hostRootVC = hostingView.window.rootViewController;
+    if (hostRootVC) {
+        rootVC = hostRootVC;
+    }
+    if (self.parentViewController && self.parentViewController != rootVC) {
+        [self willMoveToParentViewController:nil];
+        [self.view removeFromSuperview];
+        [self removeFromParentViewController];
+    }
+    if (!self.parentViewController) {
+        [rootVC addChildViewController:self];
+    }
+    [hostingView addSubview:self.view];
+    [self didMoveToParentViewController:rootVC];
+    _rootVC = rootVC;
+
     _dataUUID = dataUUID;
-    _bundleIdStr = bundleId;
+    _bundleId = bundleId;
     _scaleRatio = 1.0;
-    _isMaximized = [NSUserDefaults.lcUserDefaults boolForKey:@"LCLaunchMultitaskMaximized"];
-    _appSceneVC = [[AppSceneViewController alloc] initWithBundleId:bundleId dataUUID:dataUUID delegate:self];
+    _isMaximized = existingSceneVC ? NO : [NSUserDefaults.lcUserDefaults boolForKey:@"LCLaunchMultitaskMaximized"];
+    if (existingSceneVC) {
+        // Custom v15: live rehost back into a virtual window — same
+        // guest process, just a new decorated shell around it.
+        _appSceneVC = existingSceneVC;
+        _appSceneVC.delegate = self;
+        [_appSceneVC prepareForRehostToNative:NO];
+        _pid = _appSceneVC.pid;
+    } else {
+        _appSceneVC = [[AppSceneViewController alloc] initWithBundleId:bundleId dataUUID:dataUUID delegate:self];
+    }
     self.title = windowName;
     [self setupDecoratedView];
     
     [MultitaskDockManager.shared addRunningApp:windowName appUUID:dataUUID view:self.view];
     
-    NSArray *menuItems = @[
-        [UIAction actionWithTitle:@"lc.multitask.copyPid".loc image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            UIPasteboard.generalPasteboard.string = @(self.appSceneVC.pid).stringValue;
-        }],
-        [UIAction actionWithTitle:@"lc.multitask.enablePip".loc image:[UIImage systemImageNamed:@"pip.enter"] identifier:nil handler:^(UIAction * _Nonnull action) {
-            if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
-                [PiPManager.shared stopPiP];
-            } else {
-                [PiPManager.shared startPiPWithVC:self.appSceneVC];
-            }
-        }],
-        [UICustomViewMenuElement elementWithViewProvider:^UIView *(UICustomViewMenuElement *element) {
-            return [self scaleSliderViewWithTitle:@"lc.multitask.scale".loc min:0.5 max:2.0 value:self.scaleRatio stepInterval:0.01];
-        }]
-    ];
-    
-
-    [self setupTitleBarWithMenuItems:menuItems];
-
+    // Custom v16: Gnoix-style integrated title bar. Gnoix's card
+    // (GnoixFloatingWindowCardView) is a plain UIView: 38pt title bar
+    // inside the card's top edge with blur, manual frame layout,
+    // 24pt round buttons at 3pt spacing right-aligned, name truncates.
+    // Ours used UINavigationBar + UIBarButtonItems — a floating upper
+    // layer with system spacing that clips/hides in narrow windows.
+    [self setupTitleBar];
+    [self updateTitleLabel];
+    UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(maximizeWindow)];
+    doubleTap.numberOfTapsRequired = 2;
+    [self.navigationBar addGestureRecognizer:doubleTap];
+    // Custom v12: running registry (virtual mode); pid filled in on init.
+    [LCRunningGuestRegistry.shared registerGuestWithDataUUID:dataUUID pid:existingSceneVC ? _appSceneVC.pid : 0];
+    if (existingSceneVC) {
+        [_appSceneVC finishRehost];
+    }
+    // Custom v12: restore frame handed off by an explicit restart.
+    CGRect savedFrame = [LCWindowMenuFacade consumeWindowFrameWithDataUUID:dataUUID];
+    if (!CGRectIsEmpty(savedFrame) && !_isMaximized) {
+        self.view.frame = savedFrame;
+        [self updateOriginalFrame];
+    }
     return self;
 }
 
@@ -84,7 +126,7 @@
         self.view.frame = frame;
     }
     
-    // V23: V19 integrated title bar, contents in setupTitleBar.
+    // Custom v16: integrated title bar (contents built in setupTitleBar).
     UIView *titleBar = [[UIView alloc] initWithFrame:CGRectMake(0, 0, self.view.frame.size.width, navBarHeight)];
     titleBar.clipsToBounds = YES;
     self.view.axis = UILayoutConstraintAxisVertical;
@@ -118,15 +160,6 @@
     moveGesture.maximumNumberOfTouches = 1;
     [self.navigationBar addGestureRecognizer:moveGesture];
 
-    // V21: double-tap the title bar to maximize, double-tap again to
-    // restore. Works while maximized too (move pan is disabled then,
-    // this gesture is not). Touches on the bar buttons are rejected in
-    // the gesture delegate so double-tapping a button cannot toggle.
-    UITapGestureRecognizer *doubleTapGesture = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(maximizeWindow)];
-    doubleTapGesture.numberOfTapsRequired = 2;
-    doubleTapGesture.delegate = self;
-    [self.navigationBar addGestureRecognizer:doubleTapGesture];
-
     // Resize handle (idea stolen from Notes debugging window)
     UIPanGestureRecognizer *resizeGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(resizeWindow:)];
     resizeGesture.minimumNumberOfTouches = 1;
@@ -139,15 +172,7 @@
     self.view.layer.borderWidth = _isMaximized ? 0.0 : 0.75;
     self.view.layer.borderColor = [UIColor.separatorColor colorWithAlphaComponent:0.55].CGColor;
     
-    [self addChildViewController:_appSceneVC];
-    [self.view insertSubview:_appSceneVC.view atIndex:0];
-    _appSceneVC.view.translatesAutoresizingMaskIntoConstraints = NO;
-    
-    [self updateVerticalConstraints];
-    [NSLayoutConstraint activateConstraints:@[
-        [_appSceneVC.view.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [_appSceneVC.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
-    ]];
+    [self attachGuestView];
     
     
     NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
@@ -158,8 +183,67 @@
 
 
 
-// MARK: - V23 V19 title bar
+- (void)attachGuestView {
+    // Custom v18: guest VC may still be parented to the native
+    // window's hosting controller on return-to-virtual; unparent
+    // before re-adding or UIKit throws a parenting exception.
+    if (_appSceneVC.parentViewController && _appSceneVC.parentViewController != self) {
+        [_appSceneVC willMoveToParentViewController:nil];
+        [_appSceneVC.view removeFromSuperview];
+        [_appSceneVC removeFromParentViewController];
+    }
+    if (!_appSceneVC.parentViewController) {
+        [self addChildViewController:_appSceneVC];
+    }
+    [self.view insertSubview:_appSceneVC.view atIndex:0];
+    _appSceneVC.view.translatesAutoresizingMaskIntoConstraints = NO;
+    [self updateVerticalConstraints];
+    [NSLayoutConstraint activateConstraints:@[
+        [_appSceneVC.view.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [_appSceneVC.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
+    ]];
+    [_appSceneVC didMoveToParentViewController:self];
+}
 
+// Custom v15: native window never adopted the guest (scene request
+// failed) — restore the decorated window around the still-running guest.
+- (void)reattachGuestAfterFailedNativeMigration {
+    self.isMigratingToNative = NO;
+    if (!self.view.superview) {
+        [MultitaskDockManager.shared.windowHostingView addSubview:self.view];
+    }
+    // Custom v18: re-parent onto the hosting view's scene root VC,
+    // unparenting from any stale parent first.
+    UIViewController *hostRootVC = MultitaskDockManager.shared.windowHostingView.window.rootViewController ?: self.rootVC;
+    if (self.parentViewController && self.parentViewController != hostRootVC) {
+        [self willMoveToParentViewController:nil];
+        [self.view removeFromSuperview];
+        [self removeFromParentViewController];
+        [MultitaskDockManager.shared.windowHostingView addSubview:self.view];
+    }
+    if (!self.parentViewController && hostRootVC) {
+        [hostRootVC addChildViewController:self];
+        [self didMoveToParentViewController:hostRootVC];
+        self.rootVC = hostRootVC;
+    }
+    [_appSceneVC prepareForRehostToNative:NO];
+    [self attachGuestView];
+    [_appSceneVC finishRehost];
+    [MultitaskDockManager.shared addRunningApp:self.title appUUID:self.dataUUID view:self.view];
+}
+
+- (void)dealloc {
+    @try {
+        [NSUserDefaults.lcSharedDefaults removeObserver:self forKeyPath:@"LCMultitaskBottomWindowBar"];
+    } @catch (__unused NSException *e) {}
+}
+
+// Custom v16: Gnoix title bar, copied form factor
+// (GnoixFloatingWindowCardView.setupUI/layoutSubviews): blur bar
+// integrated into the window's top edge, icon 20pt at x=10, status
+// dot 7pt, name truncates, five 24pt round filled buttons at 3pt
+// spacing pinned to the trailing edge — never a floating layer,
+// never clipped away when the window narrows.
 - (UIButton *)titleBarButtonWithSymbol:(NSString *)symbol tint:(UIColor *)tint action:(SEL)action {
     UIButton *button = [UIButton buttonWithType:UIButtonTypeSystem];
     UIImage *image = [UIImage systemImageNamed:symbol];
@@ -173,25 +257,15 @@
     return button;
 }
 
-- (UIImage *)guestIconImage {
-    // Loose PNG only, never private IconServices on a guest bundle.
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
-    NSString *bundleDir = [[docs stringByAppendingPathComponent:@"Applications"] stringByAppendingPathComponent:self.bundleIdStr ?: @""];
-    for (NSString *name in @[@"LCAppIconLight.png", @"LCAppIconDark.png"]) {
-        UIImage *icon = [UIImage imageWithContentsOfFile:[bundleDir stringByAppendingPathComponent:name]];
-        if (icon) return icon;
-    }
-    return [UIImage systemImageNamed:@"app.fill"];
-}
-
-- (void)setupTitleBarWithMenuItems:(NSArray *)menuItems {
+- (void)setupTitleBar {
     self.titleBlurView = [[UIVisualEffectView alloc] initWithEffect:[UIBlurEffect effectWithStyle:UIBlurEffectStyleSystemChromeMaterial]];
     [self.navigationBar addSubview:self.titleBlurView];
     self.titleSeparatorView = [[UIView alloc] init];
     self.titleSeparatorView.backgroundColor = [UIColor.separatorColor colorWithAlphaComponent:0.35];
     [self.navigationBar addSubview:self.titleSeparatorView];
 
-    self.titleIconView = [[UIImageView alloc] initWithImage:[self guestIconImage]];
+    UIImage *icon = [LCWindowMenuFacade iconForBundlePath:self.bundleId];
+    self.titleIconView = [[UIImageView alloc] initWithImage:icon ?: [UIImage systemImageNamed:@"app.fill"]];
     self.titleIconView.contentMode = UIViewContentModeScaleAspectFit;
     self.titleIconView.clipsToBounds = YES;
     self.titleIconView.layer.cornerRadius = 5;
@@ -206,22 +280,11 @@
     self.titleLabel.font = [UIFont systemFontOfSize:13 weight:UIFontWeightSemibold];
     self.titleLabel.textColor = UIColor.labelColor;
     self.titleLabel.lineBreakMode = NSLineBreakByTruncatingTail;
-    self.titleLabel.text = self.title;
     [self.navigationBar addSubview:self.titleLabel];
 
-    __weak typeof(self) weakSelf = self;
     self.menuButton = [self titleBarButtonWithSymbol:@"ellipsis.circle.fill" tint:UIColor.secondaryLabelColor action:nil];
     self.menuButton.showsMenuAsPrimaryAction = YES;
-    self.menuButton.menu = [UIMenu menuWithTitle:@"" children:@[
-        [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
-            NSString *pidText = weakSelf.appSceneVC.isAppRunning
-                ? [NSString stringWithFormat:@"PID: %d", weakSelf.appSceneVC.pid]
-                : NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil);
-            completion(@[[UIMenu menuWithTitle:pidText image:nil identifier:nil options:UIMenuOptionsDisplayInline children:menuItems]]);
-        }]
-    ]];
-    // Manual PiP only: this button (and the menu entry) are the sole
-    // PiP triggers. No auto-PiP anywhere.
+    self.menuButton.menu = [self buildWindowMenu];
     self.pipButton = [self titleBarButtonWithSymbol:@"pip.enter" tint:UIColor.systemBlueColor action:@selector(togglePiP)];
     self.minimizeButton = [self titleBarButtonWithSymbol:@"minus.circle.fill" tint:UIColor.systemYellowColor action:@selector(minimizeWindow)];
     NSString *maxSymbol = _isMaximized ? @"arrow.down.right.and.arrow.up.left.circle.fill" : @"arrow.up.left.and.arrow.down.right.circle.fill";
@@ -230,10 +293,15 @@
     [self layoutTitleBar];
 }
 
-// V19 metrics: buttons first from the trailing edge (leading in
-// bottom-bar mode), name truncates in what remains.
+// Manual frame layout, Gnoix metrics. Buttons are laid out first
+// from the trailing edge (leading edge in bottom-bar mode); the
+// name gets whatever remains and truncates — buttons always visible.
 - (void)layoutTitleBar {
-    // Nil guard (V19 v17 crash): layout can run before buttons exist.
+    // Custom v17 crash fix: init runs setupDecoratedView before
+    // setupTitleBar, and its layout pass reaches here via
+    // viewDidLayoutSubviews while the buttons are still nil —
+    // addObject:nil crashed guest launch. Bail until built;
+    // setupTitleBar calls layoutTitleBar again once they exist.
     if (!self.menuButton || !self.closeButton) return;
     CGFloat width = self.view.bounds.size.width;
     CGFloat headerH = 38;
@@ -242,6 +310,7 @@
     BOOL bottomBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
     self.titleSeparatorView.frame = bottomBar ? CGRectMake(0, 0, width, 0.5) : CGRectMake(0, headerH - 0.5, width, 0.5);
     CGFloat btnSize = 24, spacing = 3;
+    // PiP button drops out under 260pt, exactly like Gnoix.
     BOOL showPiP = width >= 260;
     self.pipButton.alpha = showPiP ? 1.0 : 0.0;
     self.pipButton.userInteractionEnabled = showPiP;
@@ -277,6 +346,164 @@
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
     [self layoutTitleBar];
+    BOOL narrow = self.view.bounds.size.width > 0 && self.view.bounds.size.width < 340;
+    if (narrow != self.titleBarWasNarrow) {
+        self.titleBarWasNarrow = narrow;
+        [self updateTitleLabel];
+    }
+}
+
+- (void)updateTitleLabel {
+    BOOL narrow = self.view.bounds.size.width > 0 && self.view.bounds.size.width < 340;
+    if (self.scaleRatio != 1.0 && !narrow) {
+        self.titleLabel.text = [NSString stringWithFormat:@"%@ · %d%%", self.title, (int)lround(self.scaleRatio * 100)];
+    } else {
+        self.titleLabel.text = self.title;
+    }
+}
+
+// Custom v12: full window menu, built deferred so PID and toggle states
+// are computed fresh every time it opens.
+- (UIMenu *)buildWindowMenu {
+    __weak typeof(self) weakSelf = self;
+    UIDeferredMenuElement *deferred = [UIDeferredMenuElement elementWithUncachedProvider:^(void (^completion)(NSArray<UIMenuElement *> *)) {
+        completion([weakSelf windowMenuItems]);
+    }];
+    NSString *pidText = weakSelf.appSceneVC.isAppRunning
+        ? [NSString stringWithFormat:@"PID: %d", weakSelf.appSceneVC.pid]
+        : NSLocalizedString(@"lc.multitaskAppWindow.appTerminated", nil);
+    return [UIMenu menuWithTitle:pidText children:@[deferred]];
+}
+
+- (NSArray<UIMenuElement *> *)windowMenuItems {
+    __weak typeof(self) weakSelf = self;
+    BOOL running = self.appSceneVC.isAppRunning;
+    NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
+
+    NSString *copyTitle = [NSString stringWithFormat:@"%@ (%d)", @"lc.multitask.copyPid".loc, self.appSceneVC.pid];
+    UIAction *copyPid = [UIAction actionWithTitle:copyTitle image:[UIImage systemImageNamed:@"doc.on.doc"] identifier:nil handler:^(UIAction *action) {
+        UIPasteboard.generalPasteboard.string = @(weakSelf.appSceneVC.pid).stringValue;
+    }];
+    copyPid.attributes = running ? 0 : UIMenuElementAttributesDisabled;
+    [items addObject:copyPid];
+
+    UIAction *jit = [UIAction actionWithTitle:@"StikDebug JIT" image:[UIImage systemImageNamed:@"bolt.fill"] identifier:nil handler:^(UIAction *action) {
+        [LCWindowMenuFacade openJITWithPid:weakSelf.appSceneVC.pid];
+    }];
+    jit.attributes = running ? 0 : UIMenuElementAttributesDisabled;
+    [items addObject:jit];
+
+    // Custom v14: switch this guest into a native system window.
+    // Live rehost, no restart (v15, Gnoix-style same-VC adoption);
+    // label says so honestly.
+    UIAction *toNative = [UIAction actionWithTitle:@"在独立系统窗口打开（原生分屏）" image:[UIImage systemImageNamed:@"rectangle.split.2x1"] identifier:nil handler:^(UIAction *action) {
+        [weakSelf switchToNativeWindow];
+    }];
+    toNative.attributes = (running && UIApplication.sharedApplication.supportsMultipleScenes) ? 0 : UIMenuElementAttributesDisabled;
+    [items addObject:toNative];
+
+    BOOL pipActive = [PiPManager.shared isPiPWithVC:self.appSceneVC];
+    UIAction *pip = [UIAction actionWithTitle:@"lc.multitask.enablePip".loc image:[UIImage systemImageNamed:@"pip.enter"] identifier:nil handler:^(UIAction *action) {
+        [weakSelf togglePiP];
+    }];
+    pip.state = pipActive ? UIMenuElementStateOn : UIMenuElementStateOff;
+    pip.attributes = running ? 0 : UIMenuElementAttributesDisabled;
+    [items addObject:pip];
+
+    // Per-window keep-alive: reference-counted in the manager, never
+    // fights the global toggle or auto-restart.
+    BOOL keepAliveOn = [LCWindowMenuFacade isWindowKeepAlive:self.dataUUID];
+    UIAction *keepAlive = [UIAction actionWithTitle:@"后台保活运行" image:[UIImage systemImageNamed:@"heart.fill"] identifier:nil handler:^(UIAction *action) {
+        [LCWindowMenuFacade setWindowKeepAlive:!keepAliveOn windowId:weakSelf.dataUUID];
+    }];
+    keepAlive.state = keepAliveOn ? UIMenuElementStateOn : UIMenuElementStateOff;
+    [items addObject:keepAlive];
+
+    // Discrete scale steps plus the existing fine slider.
+    NSMutableArray<UIMenuElement *> *scaleItems = [NSMutableArray array];
+    for (NSNumber *step in @[@0.5, @0.75, @1.0, @1.25, @1.5, @2.0]) {
+        CGFloat value = step.doubleValue;
+        UIAction *scaleAction = [UIAction actionWithTitle:[NSString stringWithFormat:@"%d%%", (int)lround(value * 100)] image:nil identifier:nil handler:^(UIAction *action) {
+            [weakSelf applyScale:value];
+        }];
+        scaleAction.state = fabs(weakSelf.scaleRatio - value) < 0.01 ? UIMenuElementStateOn : UIMenuElementStateOff;
+        [scaleItems addObject:scaleAction];
+    }
+    [scaleItems addObject:[UICustomViewMenuElement elementWithViewProvider:^UIView *(UICustomViewMenuElement *element) {
+        return [weakSelf scaleSliderViewWithTitle:@"lc.multitask.scale".loc min:0.5 max:2.0 value:weakSelf.scaleRatio stepInterval:0.01];
+    }]];
+    [items addObject:[UIMenu menuWithTitle:@"lc.multitask.scale".loc image:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] identifier:nil options:0 children:scaleItems]];
+
+    UIAction *swap = [UIAction actionWithTitle:@"切换横竖屏比例" image:[UIImage systemImageNamed:@"rectangle.2.swap"] identifier:nil handler:^(UIAction *action) {
+        [weakSelf swapWindowOrientation];
+    }];
+    swap.attributes = self.isMaximized ? UIMenuElementAttributesDisabled : 0;
+    [items addObject:swap];
+
+    UIAction *restart = [UIAction actionWithTitle:@"重启进程" image:[UIImage systemImageNamed:@"arrow.clockwise"] identifier:nil handler:^(UIAction *action) {
+        [weakSelf restartGuest];
+    }];
+    restart.attributes = running ? 0 : UIMenuElementAttributesDisabled;
+    [items addObject:restart];
+
+    return items;
+}
+
+- (void)applyScale:(CGFloat)value {
+    self.scaleRatio = value;
+    self.appSceneVC.scaleRatio = value;
+    if (self.appSceneVC.usesHostingControllerAPI) {
+        self.appSceneVC.contentView.transform = CGAffineTransformMakeScale(value, value);
+    } else {
+        self.appSceneVC.contentView.layer.sublayerTransform = CATransform3DMakeScale(value, value, 1.0);
+    }
+    [self updateTitleLabel];
+    __weak typeof(self) weakSelf = self;
+    [self.appSceneVC updateFrameWithSettingsBlock:^(UIMutableApplicationSceneSettings *settings) {
+        if (weakSelf.isMaximized) {
+            [weakSelf updateMaximizedSafeAreaWithSettings:settings];
+        } else {
+            settings.peripheryInsets = UIEdgeInsetsZero;
+            settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
+        }
+    }];
+}
+
+// Custom v12: windowed-mode orientation swap (width/height exchange,
+// clamped to the host window). Maximized host rotation is out of scope.
+- (void)swapWindowOrientation {
+    if (self.isMaximized) return;
+    CGRect frame = self.view.frame;
+    CGPoint center = self.view.center;
+    CGSize swapped = CGSizeMake(frame.size.height, frame.size.width);
+    CGRect bounds = UIEdgeInsetsInsetRect(self.view.window.bounds, self.view.window.safeAreaInsets);
+    swapped.width = MIN(swapped.width, bounds.size.width);
+    swapped.height = MIN(swapped.height, bounds.size.height);
+    CGRect newFrame = CGRectMake(center.x - swapped.width / 2, center.y - swapped.height / 2, swapped.width, swapped.height);
+    newFrame.origin.x = MAX(bounds.origin.x, MIN(newFrame.origin.x, CGRectGetMaxX(bounds) - newFrame.size.width));
+    newFrame.origin.y = MAX(bounds.origin.y, MIN(newFrame.origin.y, CGRectGetMaxY(bounds) - newFrame.size.height));
+    [UIView animateWithDuration:0.3 animations:^{
+        self.view.frame = newFrame;
+        [self.view layoutIfNeeded];
+    }];
+    [self updateOriginalFrame];
+    __weak typeof(self) weakSelf = self;
+    [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+        [weakSelf updateWindowedFrameWithSettings:settings];
+    }];
+}
+
+// Custom v12: explicit restart — save frame, terminate as manual close
+// (so auto-restart does not also fire), relaunch via the facade which
+// waits for the old pid to die. No double-launch, no toggle interference.
+- (void)restartGuest {
+    if (!self.appSceneVC.isAppRunning) return;
+    [LCWindowMenuFacade saveWindowFrame:self.view.frame dataUUID:self.dataUUID];
+    int32_t pid = self.appSceneVC.pid;
+    NSString *bundleId = self.bundleId;
+    NSString *dataUUID = self.dataUUID;
+    [self closeWindow];
+    [LCWindowMenuFacade restartGuestWithBundleId:bundleId dataUUID:dataUUID pid:pid];
 }
 
 // Stolen from UIKitester
@@ -321,23 +548,43 @@
 }
 
 - (void)scaleSliderChanged:(_UIPrototypingMenuSlider *)slider {
-    self.scaleRatio = slider.value;
-    self.appSceneVC.scaleRatio = _scaleRatio;
-    if(self.appSceneVC.usesHostingControllerAPI) {
-        self.appSceneVC.contentView.transform = CGAffineTransformMakeScale(_scaleRatio, _scaleRatio);
-    } else {
-        self.appSceneVC.contentView.layer.sublayerTransform = CATransform3DMakeScale(_scaleRatio, _scaleRatio, 1.0);
+    [self applyScale:slider.value];
+}
+
+// Custom v15: virtual → native LIVE switch (no restart).
+- (void)switchToNativeWindow {
+    if (self.isMigratingToNative || !self.appSceneVC.isAppRunning) return;
+    if (!UIApplication.sharedApplication.supportsMultipleScenes) return;
+    self.isMigratingToNative = YES;
+    NSString *dataUUID = self.dataUUID;
+    NSString *bundleId = self.bundleId;
+    NSString *displayName = self.title;
+    if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
+        [PiPManager.shared stopPiP];
     }
-    __weak typeof(self) weakSelf = self;
-    [self.appSceneVC updateFrameWithSettingsBlock:^(UIMutableApplicationSceneSettings *settings) {
-        if(weakSelf.isMaximized) {
-            [weakSelf updateMaximizedSafeAreaWithSettings:settings];
-        } else {
-            // it seems some apps don't honor these settings so we don't cover the top of the app
-            settings.peripheryInsets = UIEdgeInsetsZero;
-            settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
-        }
-    }];
+    // Custom v15: LIVE migration — detach the same guest scene VC and
+    // hand it to the native SwiftUI window for adoption. Guest process
+    // keeps running; registry/keep-alive (keyed by dataUUID) untouched.
+    // Facade keeps this shell for fallback if adoption never happens.
+    [_appSceneVC prepareForRehostToNative:YES];
+    [LCWindowMenuFacade stashSceneVCForNativeAdoption:_appSceneVC dataUUID:dataUUID decorated:self];
+    [_appSceneVC willMoveToParentViewController:nil];
+    [_appSceneVC.view removeFromSuperview];
+    [_appSceneVC removeFromParentViewController];
+    [self.view removeFromSuperview];
+    [self willMoveToParentViewController:nil];
+    [self removeFromParentViewController];
+    [MultitaskDockManager.shared removeRunningApp:dataUUID];
+    [LCWindowMenuFacade openNativeWindowForAdoptionWithDisplayName:displayName bundleId:bundleId dataUUID:dataUUID];
+}
+
+// Custom: title-bar PiP toggle.
+- (void)togglePiP {
+    if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
+        [PiPManager.shared stopPiP];
+    } else if (self.appSceneVC.isAppRunning) {
+        [PiPManager.shared startPiPWithVC:self.appSceneVC];
+    }
 }
 
 - (void)closeWindow {
@@ -362,41 +609,12 @@
     }];
 }
 
-- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer shouldReceiveTouch:(UITouch *)touch {
-    // Only the double-tap recognizer has a delegate; keep button taps
-    // (close/maximize/minimize/PiP) from also counting as title-bar taps.
-    for (UIView *view = touch.view; view && view != self.navigationBar; view = view.superview) {
-        if ([view isKindOfClass:[UIControl class]]) return NO;
-    }
-    return YES;
-}
-
-- (void)updatePiPButton {
-    BOOL inPiP = [PiPManager.shared isPiPWithVC:self.appSceneVC];
-    UIImage *image = [UIImage systemImageNamed:inPiP ? @"pip.exit" : @"pip.enter"];
-    UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold];
-    [self.pipButton setImage:[image imageWithConfiguration:config] forState:UIControlStateNormal];
-}
-
-- (void)togglePiP {
-    // Manual only: reached solely from the title-bar button / title menu.
-    if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
-        [PiPManager.shared stopPiP];
-    } else {
-        [PiPManager.shared startPiPWithVC:self.appSceneVC];
-    }
-    // Icon is also refreshed from minimize/unminimizeWindowPiP once PiP
-    // actually starts/stops, so a failed start cannot leave a wrong icon.
-    [self updatePiPButton];
-}
-
 - (void)minimizeWindowPiP {
     [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
         self.view.alpha = 0;
     } completion:^(BOOL finished) {
         self.view.hidden = YES;
     }];
-    [self updatePiPButton];
 }
 
 - (void)unminimizeWindowPiP {
@@ -404,141 +622,87 @@
         self.view.hidden = NO;
         self.view.alpha = 1;
     } completion:nil];
-    [self updatePiPButton];
-}
-
-// Windowed frame to restore to: the saved originalFrame, or a centered
-// default when there is none (e.g. launched maximized, never windowed).
-- (CGRect)restoredWindowedFrameInMaxFrame:(CGRect)maxFrame {
-    CGRect frame;
-    if (self.originalFrame.size.width >= 50 && self.originalFrame.size.height >= 50) {
-        frame = CGRectMake(maxFrame.origin.x + self.originalFrame.origin.x * maxFrame.size.width,
-                           maxFrame.origin.y + self.originalFrame.origin.y * maxFrame.size.height,
-                           self.originalFrame.size.width,
-                           self.originalFrame.size.height);
-    } else {
-        BOOL isLandscape = UIInterfaceOrientationIsLandscape(UIApp.statusBarOrientation);
-        CGSize size = CGSizeMake(isLandscape ? 480 : 320,
-                                 (isLandscape ? 320 : 480) + self.navigationBar.frame.size.height);
-        frame = CGRectMake(CGRectGetMidX(maxFrame) - size.width / 2,
-                           CGRectGetMidY(maxFrame) - size.height / 2,
-                           size.width, size.height);
-    }
-    frame.size.width = MIN(frame.size.width, maxFrame.size.width);
-    frame.size.height = MIN(frame.size.height, maxFrame.size.height);
-    frame.origin.x = MAX(maxFrame.origin.x, MIN(frame.origin.x, CGRectGetMaxX(maxFrame) - frame.size.width));
-    frame.origin.y = MAX(maxFrame.origin.y, MIN(frame.origin.y, CGRectGetMaxY(maxFrame) - frame.size.height));
-    return frame;
 }
 
 - (void)maximizeWindow {
-    // V21 rewrite: state flips synchronously (the old restore path only
-    // cleared isMaximized in the animation completion, so a quick second
-    // double-tap read stale state and restore appeared broken), both
-    // directions refresh constraints and push settings to the guest, and
-    // re-entry during the animation / in PiP is rejected.
-    if (_isWindowTransitioning) return;
-    if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) return;
-    _isWindowTransitioning = YES;
-    [self.view.superview bringSubviewToFront:self.view];
+    void (^updateSettingsBlock)(UIMutableApplicationSceneSettings *settings);
+    
     [self.view layoutIfNeeded];
-
-    CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
-    BOOL willMaximize = !self.isMaximized;
-    if (willMaximize) {
-        [self updateOriginalFrame];
-    }
-    self.isMaximized = willMaximize;
-
-    NSString *imageName = willMaximize ? @"arrow.down.right.and.arrow.up.left.circle.fill"
-                                       : @"arrow.up.left.and.arrow.down.right.circle.fill";
-    UIImage *image = [UIImage systemImageNamed:imageName];
-    UIImageConfiguration *config = [UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold];
-    [self.maximizeButton setImage:[image imageWithConfiguration:config] forState:UIControlStateNormal];
-
-    CGRect targetFrame = willMaximize ? maxFrame
-                                      : [self restoredWindowedFrameInMaxFrame:maxFrame];
-    __weak typeof(self) weakSelf = self;
-    [self updateVerticalConstraints];
-    [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
-        self.view.frame = targetFrame;
-        self.view.layer.borderWidth = willMaximize ? 0 : 0.75;
-        self.resizeHandle.alpha = willMaximize ? 0 : 1;
-        // Safe area only here: the frame animation drives layout, and
-        // AppSceneVC pushes the guest frame from layout (debounced).
-        // Calling updateMaximized/WindowedFrameWithSettings: here would
-        // fight the animation by resetting view.frame a second time.
-        [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-            if (willMaximize) {
-                [weakSelf updateMaximizedSafeAreaWithSettings:settings];
-            } else {
-                settings.peripheryInsets = UIEdgeInsetsZero;
-                settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
-            }
+    if (self.isMaximized) {
+        updateSettingsBlock = ^(UIMutableApplicationSceneSettings *settings) {
+            [self updateWindowedFrameWithSettings:settings];
+        };
+        CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
+        CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
+        [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            self.view.frame = newFrame;
+            self.view.layer.borderWidth = 0.75;
+            self.resizeHandle.alpha = 1;
+            
+            [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
+            
+            [self.view layoutIfNeeded];
+        } completion:^(BOOL finished) {
+            self.isMaximized = NO;
+            UIImage *maximizeImage = [UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right.circle.fill"];
+            maximizeImage = [maximizeImage imageWithConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold]];
+            [self.maximizeButton setImage:maximizeImage forState:UIControlStateNormal];
         }];
-        [self.view layoutIfNeeded];
-    } completion:^(BOOL finished) {
-        // Always clear, finished or interrupted, or the window wedges.
-        weakSelf.isWindowTransitioning = NO;
-        if (!willMaximize) {
-            [weakSelf updateOriginalFrame];
-        }
-    }];
-}
-
-- (BOOL)migrateToHostView:(UIView *)hostView
-                   rootVC:(UIViewController *)rootVC
-                    frame:(CGRect)frame {
-    if (!hostView || !rootVC || !self.appSceneVC) return NO;
-    // contentView is lent to PiP right now; moving would steal it.
-    // Manual-only rule: do not auto-stop PiP to make migration succeed.
-    if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) return NO;
-    if (self.view.superview == hostView && self.parentViewController == rootVC) return YES;
-
-    // Same AppSceneVC, pid, FBScene and contentView throughout: no
-    // initWithBundleId:, no setUpAppPresenter, no terminate, no
-    // unregisterMultitaskContainer, no dock removeRunningApp.
-    [self.appSceneVC beginLiveMigration];
-
-    [self willMoveToParentViewController:nil];
-    [self.view removeFromSuperview];
-    [self removeFromParentViewController];
-
-    [rootVC addChildViewController:self];
-    if (frame.size.width < 50 || frame.size.height < 50) {
-        frame.size = self.view.frame.size;
-    }
-    self.view.frame = frame;
-    // A minimized window must arrive visible in its new host.
-    self.view.hidden = NO;
-    self.view.alpha = 1;
-    self.view.transform = CGAffineTransformIdentity;
-    [hostView addSubview:self.view];
-    [hostView bringSubviewToFront:self.view];
-    [self didMoveToParentViewController:rootVC];
-
-    if (!self.isMaximized) {
+    } else {
+        updateSettingsBlock = ^(UIMutableApplicationSceneSettings *settings) {
+            [self updateMaximizedFrameWithSettings:settings];
+        };
         [self updateOriginalFrame];
+        [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
+            self.isMaximized = YES;
+            [self updateVerticalConstraints];
+            
+            self.view.layer.borderWidth = 0;
+            self.resizeHandle.alpha = 0;
+            
+            [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
+            
+            [self.view layoutIfNeeded];
+        } completion:^(BOOL finished) {
+            UIImage *restoreImage = [UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left.circle.fill"];
+            restoreImage = [restoreImage imageWithConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold]];
+            [self.maximizeButton setImage:restoreImage forState:UIControlStateNormal];
+        }];
     }
-    [self.appSceneVC endLiveMigration];
-
-    // One final push of destination frame/safe area to the guest.
-    __weak typeof(self) weakSelf = self;
-    [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-        if (weakSelf.isMaximized) {
-            [weakSelf updateMaximizedSafeAreaWithSettings:settings];
-        } else {
-            settings.peripheryInsets = UIEdgeInsetsZero;
-            settings.safeAreaInsetsPortrait = UIEdgeInsetsZero;
-        }
-    }];
-    [self.view layoutIfNeeded];
-    return YES;
 }
 
 - (void)appSceneVCAppDidExit:(AppSceneViewController*)vc {
-    BOOL skipTerminationScreen = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCSkipTerminatedScreen"];
+    // Custom v14: window-mode switch — facade owns dock/registry/
+    // keep-alive hand-off to the relaunched native guest; only tear
+    // down this decorated shell (avoid racing the facade's dock add).
+    if (self.isMigratingToNative) {
+        self.view.layer.masksToBounds = NO;
+        [UIView transitionWithView:self.view duration:0.4 options:UIViewAnimationOptionTransitionCurlUp animations:^{
+            self.view.hidden = YES;
+        } completion:^(BOOL b){
+            [self.view removeFromSuperview];
+        }];
+        return;
+    }
+    // Custom v10 false-exit guard: guest process still alive and nobody
+    // asked to close it — keep the window, do not auto-restart.
+    if(!_isAppTerminationRequested && vc.isAppRunning) {
+        return;
+    }
+    // Custom: auto-restart toggles (unset means on) also skip the terminated
+    // screen so MultitaskRelaunchManager can relaunch the guest.
+    NSUserDefaults *sharedDefaults = NSUserDefaults.lcSharedDefaults;
+    BOOL autoRestartOn = ([sharedDefaults objectForKey:@"LCBackgroundAutoRestartEnabled"] == nil
+                            || [sharedDefaults boolForKey:@"LCBackgroundAutoRestartEnabled"])
+        || ([sharedDefaults objectForKey:@"LCCrashAutoReconnectEnabled"] == nil
+            || [sharedDefaults boolForKey:@"LCCrashAutoReconnectEnabled"]);
+    BOOL skipTerminationScreen = [sharedDefaults boolForKey:@"LCSkipTerminatedScreen"] || autoRestartOn;
     BOOL isManual = _isAppTerminationRequested;
+    // Custom v12: guest really exited — drop running dot and any
+    // per-window keep-alive request held by this window.
+    [LCRunningGuestRegistry.shared unregisterGuestWithDataUUID:self.dataUUID];
+    [LCWindowMenuFacade setWindowKeepAlive:NO windowId:self.dataUUID];
+    self.statusDotView.backgroundColor = UIColor.systemGrayColor;
     if(isManual || skipTerminationScreen) {
         
         MultitaskDockManager *dock = [MultitaskDockManager shared];
@@ -552,7 +716,7 @@
         }];
         
         if(skipTerminationScreen) {
-            [MultitaskRelaunchManager scheduleRelaunchIfNeededWithBundleId:self.appSceneVC.bundleId dataUUID:self.dataUUID isManualTermination:isManual];
+            [MultitaskRelaunchManager scheduleRelaunchIfNeededWithBundleId:self.appSceneVC.bundleId dataUUID:self.dataUUID isManualTermination:isManual pid:self.appSceneVC.pid];
         }
     } else {
         UILabel *label = [[UILabel alloc] initWithFrame:self.view.bounds];
@@ -577,6 +741,8 @@
             [self presentViewController:alert animated:YES completion:nil];
         } else {
             self.pid = vc.pid;
+            [LCRunningGuestRegistry.shared registerGuestWithDataUUID:self.dataUUID pid:vc.pid];
+            self.statusDotView.backgroundColor = UIColor.systemGreenColor;
             [self updateOriginalFrame];
             if (self.pidAvailableHandler) {
                 self.pidAvailableHandler(@(self.pid), nil);
@@ -761,7 +927,7 @@
     if(_isMaximized) return;
     CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
     // save origin as normalized coordinates
-    self.originalFrame = CGRectMake((self.view.frame.origin.x - maxFrame.origin.x) / maxFrame.size.width, (self.view.frame.origin.y - maxFrame.origin.y) / maxFrame.size.height, self.view.frame.size.width, self.view.frame.size.height);
+    self.originalFrame = CGRectMake(self.view.frame.origin.x / maxFrame.size.width, self.view.frame.origin.y / maxFrame.size.height, self.view.frame.size.width, self.view.frame.size.height);
 }
 
 @end

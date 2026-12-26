@@ -15,6 +15,7 @@ API_AVAILABLE(ios(16.0))
 @property(nonatomic, strong) AVPictureInPictureVideoCallViewController *pipVideoCallViewController;
 @property(nonatomic, strong) AVPictureInPictureController *pipController;
 @property(nonatomic) AppSceneViewController* displayingVC;
+@property(nonatomic) BOOL observingPiPBounds;
 @end
 
 
@@ -29,7 +30,10 @@ static PiPManager* sharedInstance = nil;
 }
 
 - (DecoratedAppSceneViewController *)displayingDecoratedVC {
-    return (id)self.displayingVC.delegate;
+    // Custom v13: in native-window mode the delegate is not a decorated
+    // VC; messaging it as one would crash. Return nil there.
+    id delegate = self.displayingVC.delegate;
+    return [delegate isKindOfClass:[DecoratedAppSceneViewController class]] ? delegate : nil;
 }
 
 - (BOOL)isPiP {
@@ -45,9 +49,23 @@ static PiPManager* sharedInstance = nil;
 }
 
 - (instancetype)init {
-    NSError* error = nil;
-    [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&error];
-    [[AVAudioSession sharedInstance] setActive:YES withOptions:1 error:&error];
+    self = [super init];
+    if(self) {
+        NSError* error = nil;
+        [[AVAudioSession sharedInstance] setCategory:AVAudioSessionCategoryPlayback error:&error];
+        [[AVAudioSession sharedInstance] setActive:YES withOptions:1 error:&error];
+        // Custom v10/v11: no auto-PiP of our own (duplicated LC built-in,
+        // device-verified). PiP is manual via the title-bar button.
+        // Custom v12 root-cause fix: built-in 自动结束画中画模式
+        // (LCAutoEndPiP) only nils the controller in DidStop — nothing
+        // ever stopped PiP when returning to LC, so PiP stayed floating
+        // (device finding 2026-12-15). Stop it on foreground return,
+        // governed by that same built-in setting; no duplicate toggle.
+        [[NSNotificationCenter defaultCenter] addObserver:self
+                                                 selector:@selector(hostDidBecomeActive)
+                                                     name:UIApplicationDidBecomeActiveNotification
+                                                   object:nil];
+    }
     return self;
 }
 
@@ -72,9 +90,8 @@ static PiPManager* sharedInstance = nil;
         }
         AVPictureInPictureControllerContentSource* contentSource =  [[AVPictureInPictureControllerContentSource alloc] initWithActiveVideoCallSourceView:vc.view contentViewController:self.pipVideoCallViewController];
         self.pipController = [[AVPictureInPictureController alloc] initWithContentSource:contentSource];
-        // V21: PiP is manual-only. The only entry points are the title-bar
-        // PiP button and the title menu (both call startPiPWithVC: from a
-        // user tap). Never auto-start when the app backgrounds.
+        // V31: manual PiP only (standing rule) — title-bar button/menu are
+        // the sole triggers, never auto-start on background.
         self.pipController.canStartPictureInPictureAutomaticallyFromInline = NO;
         self.pipController.delegate = self;
         [self.pipController setValue:@1 forKey:@"controlsStyle"];
@@ -89,6 +106,12 @@ static PiPManager* sharedInstance = nil;
     [self.pipController stopPictureInPicture];
 }
 
+- (void)hostDidBecomeActive {
+    if ([NSUserDefaults.lcSharedDefaults boolForKey:@"LCAutoEndPiP"] && self.pipController.isPictureInPictureActive) {
+        [self stopPiP];
+    }
+}
+
 // PIP delegate
 - (void)pictureInPictureControllerWillStartPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
     [self.displayingDecoratedVC minimizeWindowPiP];
@@ -100,20 +123,19 @@ static PiPManager* sharedInstance = nil;
         self.displayingVC.contentView.frame = CGRectMake(0, 0, self.displayingVC.view.bounds.size.width, self.displayingVC.view.bounds.size.height);
     }
     [self.pipVideoCallViewController.view addSubview:self.pipVideoCallContentView];
-    [self.pipVideoCallViewController.view.layer addObserver:self
-                                forKeyPath:@"bounds"
-                                   options:NSKeyValueObservingOptionNew
-                                   context:NULL];
+    if (!self.observingPiPBounds) {
+        self.observingPiPBounds = YES;
+        [self.pipVideoCallViewController.view.layer addObserver:self
+                                    forKeyPath:@"bounds"
+                                       options:NSKeyValueObservingOptionNew
+                                       context:NULL];
+    }
     self.pipVideoCallViewController.preferredContentSize = self.displayingVC.view.bounds.size;
     [self.displayingVC setBackgroundNotificationEnabled:false];
     self.displayingVC.shouldIgnoreSceneUpdates = YES;
 }
 
 
-
-- (void)pictureInPictureControllerDidStartPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
-    
-}
 
 - (void)pictureInPictureControllerWillStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
     self.displayingVC.shouldIgnoreSceneUpdates = NO;
@@ -122,11 +144,19 @@ static PiPManager* sharedInstance = nil;
 
 - (void)pictureInPictureControllerDidStopPictureInPicture:(AVPictureInPictureController *)pictureInPictureController {
     [self.displayingVC.view insertSubview:self.displayingVC.contentView atIndex:0];
+    // Custom v10: restore guest window geometry/visibility so it does not
+    // come back black or hidden after PiP ends.
+    self.displayingVC.contentView.frame = self.displayingVC.view.bounds;
+    self.displayingVC.contentView.alpha = 1;
+    self.displayingVC.contentView.hidden = NO;
+    [self.displayingDecoratedVC unminimizeWindowPiP];
     [self.displayingVC setBackgroundNotificationEnabled:true];
     // resize if needed (eg orientation differs)
     [self.displayingDecoratedVC updateVerticalConstraints];
     
     self.pipVideoCallContentView.transform = CGAffineTransformIdentity;
+    [self removePiPBoundsObserver];
+    self.displayingVC = nil;
     if([NSUserDefaults.lcSharedDefaults boolForKey:@"LCAutoEndPiP"]) {
         self.pipController = nil;
         self.pipVideoCallViewController = nil;
@@ -136,6 +166,36 @@ static PiPManager* sharedInstance = nil;
 
 - (void)pictureInPictureController:(AVPictureInPictureController *)pictureInPictureController failedToStartPictureInPictureWithError:(NSError *)error {
     NSLog(@"%@", error.description);
+    // V31: a failed start must not leave the guest window hidden.
+    [self removePiPBoundsObserver];
+    if (self.displayingVC) {
+        [self.displayingVC.view insertSubview:self.displayingVC.contentView atIndex:0];
+        self.displayingVC.contentView.frame = self.displayingVC.view.bounds;
+        self.displayingVC.shouldIgnoreSceneUpdates = NO;
+        [self.displayingVC setBackgroundNotificationEnabled:true];
+    }
+    [self.displayingDecoratedVC unminimizeWindowPiP];
+    self.displayingVC = nil;
+}
+
+// V31: PiP return — tapping the PiP window / restore button brings the
+// host forward and un-minimizes the guest window (was missing, so
+// return did nothing).
+- (void)pictureInPictureController:(AVPictureInPictureController *)pictureInPictureController
+    restoreUserInterfaceForPictureInPictureStopWithCompletionHandler:(void (^)(BOOL restored))completionHandler {
+    [self.displayingDecoratedVC unminimizeWindowPiP];
+    UIView *windowView = self.displayingDecoratedVC.view;
+    [windowView.superview bringSubviewToFront:windowView];
+    if (completionHandler) completionHandler(YES);
+}
+
+- (void)removePiPBoundsObserver {
+    if (self.observingPiPBounds && self.pipVideoCallViewController) {
+        @try {
+            [self.pipVideoCallViewController.view.layer removeObserver:self forKeyPath:@"bounds"];
+        } @catch (__unused NSException *e) {}
+    }
+    self.observingPiPBounds = NO;
 }
 
 - (void)observeValueForKeyPath:(NSString*)keyPath ofObject:(NSObject*)object change:(NSDictionary<NSString *,id> *) change context:(void *) context {
