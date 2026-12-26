@@ -35,10 +35,6 @@ struct LCHostSignSettingsSection: View {
                 Button("退出登录", role: .destructive) { sign.signOut() }
             }
 
-                Spacer()
-                Text("未配对").font(.footnote).foregroundStyle(.secondary)
-            }
-
             // Anisette 节点：只公共节点，自动换活
             Button { showNodes = true } label: {
                 HStack {
@@ -51,11 +47,6 @@ struct LCHostSignSettingsSection: View {
                     Image(systemName: "chevron.right")
                         .font(.footnote).foregroundStyle(.secondary)
                 }
-            }
-
-                Spacer()
-                Image(systemName: "chevron.right")
-                    .font(.footnote).foregroundStyle(.secondary)
             }
 
             // 自动续签阈值
