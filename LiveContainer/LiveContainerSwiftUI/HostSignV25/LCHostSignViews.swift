@@ -35,13 +35,6 @@ struct LCHostSignSettingsSection: View {
                 Button("退出登录", role: .destructive) { sign.signOut() }
             }
 
-            // 设备配对凭证（状态位，合并时接现有配对逻辑）
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("设备配对凭证")
-                    Text("端内直装、同步与内置 JIT 必需")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
                 Spacer()
                 Text("未配对").font(.footnote).foregroundStyle(.secondary)
             }
@@ -60,13 +53,6 @@ struct LCHostSignSettingsSection: View {
                 }
             }
 
-            // 本机通道（状态位）
-            HStack {
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("本机通道")
-                    Text("Wi-Fi / 热点自动免 VPN 直连，纯蜂窝回退回环")
-                        .font(.footnote).foregroundStyle(.secondary)
-                }
                 Spacer()
                 Image(systemName: "chevron.right")
                     .font(.footnote).foregroundStyle(.secondary)

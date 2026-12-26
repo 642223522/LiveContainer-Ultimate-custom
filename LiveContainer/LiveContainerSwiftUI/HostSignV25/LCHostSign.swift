@@ -82,7 +82,7 @@ final class LCHostSignManager: ObservableObject {
         didSet { UserDefaults.standard.set(threshold.rawValue, forKey: Self.thresholdKey) }
     }
 
-    var backend: LCHostSignAuthBackend = LCUnwiredAuthBackend()
+    var backend: LCHostSignAuthBackend = LCGSAAuthBackend()
 
     private static let sessionAccount = "host.session"
     private static let seenKey = "LCV25HostSign.seenInstall"
