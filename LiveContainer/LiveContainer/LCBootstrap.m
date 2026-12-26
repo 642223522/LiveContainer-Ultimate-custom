@@ -86,9 +86,6 @@ static BOOL checkJITEnabled() {
 #if TARGET_OS_MACCATALYST || TARGET_OS_SIMULATOR
     return YES;
 #else
-    if([lcUserDefaults boolForKey:@"LCIgnoreJITOnLaunch"]) {
-        return NO;
-    }
     // check if jailbroken
     if (access("/usr/lib/systemhook.dylib", R_OK) == 0) {
         return YES;

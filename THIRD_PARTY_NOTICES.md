@@ -1,4 +1,4 @@
-# Third-Party Notices — 缝合怪 V30
+# Third-Party Notices — 缝合怪 V33
 
 本仓库（缝合怪）以 GNU AGPL-3.0 发布，见 [LICENSE](./LICENSE)。
 V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保留在各源文件头，
@@ -15,6 +15,9 @@ V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保�
   - `LoopbackVPNManager.swift`（裁剪为通道探针）、`NetworkInterface.swift`、
     `CellularNetworkChecker.swift`（裁剪为 isNoWiFi）
   - `ProcessInfo.gnoixHasTXM`（抽自 GnoixContainerManager.swift）
+  - V33 `HostSignV25/LCOnDevicePairing.swift`（本机远程配对，借鉴/抽取自
+    `AutoSign/Services/OnDevicePairingService.swift`，去掉其账号/签名依赖，
+    成功后自动导入远程配对槽）
 - 未搬：ID 登录/签名账号、AFC 安装、misagent 描述文件、Gnoix 官方 Anisette 节点。
 
 ## idevice (jkcoxson) — MIT

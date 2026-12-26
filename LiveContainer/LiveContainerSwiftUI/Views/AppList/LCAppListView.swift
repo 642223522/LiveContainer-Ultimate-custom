@@ -464,7 +464,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 LCV22WallpaperBackground()
                 VStack(spacing: 10) {
                     LCV22ContainerHeaderView(
-                        totalCount: sortedApps.count,
                         query: $searchContext.query,
                         onWallpaper: wallpaper.hasWallpaper
                     )

@@ -482,11 +482,11 @@ enum LCV22ContainerScope: String, CaseIterable, Identifiable {
     }
 }
 
-/// Gnoix-style header: 容器 title + app count, search field, and
-/// 全部 / 共享 / 本地 chips. Content-area UI only; navigation-bar
-/// actions stay system ToolbarItems at the call site.
+/// Container header: search field only (V33: big 容器 title + count
+/// deleted — nav bar already says 容器, footer already shows count).
+/// Content-area UI only; navigation-bar actions stay system
+/// ToolbarItems at the call site.
 struct LCV22ContainerHeaderView: View {
-    let totalCount: Int
     @Binding var query: String
     /// True when a wallpaper sits behind the header; switches text and
     /// field fills to light-on-dark variants for legibility.
@@ -494,18 +494,6 @@ struct LCV22ContainerHeaderView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 2) {
-                Text(LCV23T("容器", "容器", "Container"))
-                    .font(.largeTitle.bold())
-                    .foregroundColor(onWallpaper ? .white : .primary)
-                    .lineLimit(1)
-                Text(LCV23T("共 \(totalCount) 个应用", "共 \(totalCount) 個應用程式", "\(totalCount) apps"))
-                    .font(.subheadline)
-                    .foregroundColor(onWallpaper ? Color.white.opacity(0.85) : .secondary)
-                    .lineLimit(1)
-            }
-            .accessibilityElement(children: .combine)
-
             searchField
             // V24: 全部/共享/本地 chips live only in the sort row
             // below (chipsRow) — the duplicated row here is deleted.

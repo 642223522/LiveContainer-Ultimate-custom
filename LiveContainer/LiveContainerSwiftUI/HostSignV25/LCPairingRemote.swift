@@ -622,6 +622,8 @@ struct LCPairingSection: View {
     @ObservedObject private var pairing = LCPairingManager.shared
     @State private var importTarget: LCPairingChannel?
     @State private var deleteTarget: LCPairingChannel?
+    /// V33: 双槽导出（用户点击才生成临时文件走系统分享/存文件）。
+    @State private var exportURL: URL?
 
     var body: some View {
         Section {
@@ -670,6 +672,39 @@ struct LCPairingSection: View {
             Text("只删这一槽，另一份不受影响。原始文件会从钥匙串删掉，之后要用需重新导入。")
         }
         // V31: 双通道检测只留 ⚡️ 页，设置/脚本页不再重复。
+        .sheet(isPresented: Binding(get: { exportURL != nil },
+                                     set: { if !$0 { exportURL = nil } })) {
+            if let exportURL {
+                ActivityViewController(activityItems: [exportURL])
+            }
+        }
+    }
+
+    /// V33: 导出原始配对文件。只在用户点击时从钥匙串取出写临时文件，
+    /// 文件名照原名；内容不进日志、不上传，分享去向由用户在系统面板定。
+    private func exportPairing(_ channel: LCPairingChannel) {
+        guard let data = pairing.rawPairingData(for: channel) else {
+            pairing.lastError = "\(channel.label)没有可导出的配对文件"
+            return
+        }
+        let rawName = pairing.slot(channel)?.fileName ?? ""
+        let safeName = (rawName as NSString).lastPathComponent
+        let fileName = safeName.isEmpty || safeName == "（旧版导入）"
+            ? (channel == .remote ? "rp_pairing_file.plist" : "classic_pairing.plist")
+            : safeName
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("lc-pairing-export", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(
+                at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent(fileName)
+            try data.write(to: url, options: .atomic)
+            exportURL = url
+            LCV22LogWrite("配对文件已导出（\(channel.label)，\(data.count) 字节）",
+                          category: .pairing)
+        } catch {
+            pairing.lastError = "导出失败：\(error.localizedDescription)"
+        }
     }
 
     @ViewBuilder
@@ -698,6 +733,8 @@ struct LCPairingSection: View {
                 .buttonStyle(.borderless)
                 Spacer()
                 if state != nil {
+                    Button("导出") { exportPairing(channel) }
+                        .buttonStyle(.borderless)
                     Button("删除", role: .destructive) { deleteTarget = channel }
                         .buttonStyle(.borderless)
                 }
@@ -729,6 +766,7 @@ struct LCPairingView: View {
     var body: some View {
         Form {
             LCPairingSection()
+            LCOnDevicePairingSection()
         }
         .navigationTitle("设备配对")
         .navigationBarTitleDisplayMode(.inline)
