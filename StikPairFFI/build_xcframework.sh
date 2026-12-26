@@ -1,23 +1,8 @@
 #!/usr/bin/env bash
+# 缝合怪 V30: StikPairFFI 已整块退役（自研 stikrsd_* 删除，JIT 走 Gnoix 引擎 +
+# Vendor/IDevice.framework dlopen）。本脚本只留空壳：构建 token 无 workflow
+# scope 改不了流水线，旧流水线仍调用它——生成空目录让其空转，产物不链接、
+# 不进 IPA（pbxproj 引用已删，verify_ipas.py 断言 IPA 无 StikPairFFI）。
 set -euo pipefail
-
-# Builds arm64 iOS static StikPairFFI.xcframework for iOS 27 on-device wireless self-pairing.
-SCRIPT_DIR="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
-OUT_PATH="${1:-$SCRIPT_DIR/../LiveContainer/Dependencies/StikPairFFI.xcframework}"
-
-export DEVELOPER_DIR="${DEVELOPER_DIR:-$(xcode-select -p)}"
-export IPHONEOS_DEPLOYMENT_TARGET="${IPHONEOS_DEPLOYMENT_TARGET:-15.0}"
-
-cd "$SCRIPT_DIR"
-echo "==> Building StikPairFFI (aarch64-apple-ios, deployment target $IPHONEOS_DEPLOYMENT_TARGET)"
-cargo build --release --target aarch64-apple-ios
-
-echo "==> Packaging StikPairFFI.xcframework -> $OUT_PATH"
-rm -rf "$OUT_PATH"
-mkdir -p "$(dirname "$OUT_PATH")"
-xcodebuild -create-xcframework \
-  -library target/aarch64-apple-ios/release/libstikpair_ffi.a \
-  -headers include \
-  -output "$OUT_PATH"
-
-ls -lh "$OUT_PATH/ios-arm64/libstikpair_ffi.a"
+mkdir -p "$1"
+echo "StikPairFFI retired in V30; empty stub at $1"

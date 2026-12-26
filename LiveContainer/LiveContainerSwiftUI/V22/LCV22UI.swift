@@ -691,7 +691,7 @@ struct LCV22BoltIcon: View {
     var isReachable: Bool = false
     @ObservedObject private var pairing = LCPairingManager.shared
     @ObservedObject private var rsd = LCRSDJITManager.shared
-    private var glow: Bool { pairing.isChannelLive || rsd.isConnected }
+    private var glow: Bool { rsd.isConnected } // V30: 发光只认隧道真连上，探口不算
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
@@ -709,11 +709,7 @@ struct LCV22BoltIcon: View {
             .opacity(glow ? 1 : 0.55)
         }
         .accessibilityLabel(glow ? "JIT，通道已通" : "JIT，通道未通")
-        .onAppear {
-            // V29: 只探回环口（纯 socket），绝不自动连 RSD 隧道——
-            // V28 图标出现自动连 FFI 崩宿主。照 Gnoix 按需连接。
-            Task { await pairing.refreshChannelsIfStale() }
-        }
+        // V30: 图标出现零检测零连接（探口也不做）；发光只读隧道真连状态。
     }
 }
 

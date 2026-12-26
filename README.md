@@ -111,3 +111,15 @@
 - [LCAnimeTheme](https://github.com/123huaiyy/LCAnimeTheme) & [LCModHub](https://github.com/123huaiyy/LCModHub)
 
 > **隐私与安全声明**：本仓库不包含任何个人 Apple ID 凭据、证书、配对文件或设备敏感信息。所有配对文件与证书均仅保存在用户设备本地沙盒中。本项目遵循上游 [**GNU Affero General Public License v3.0 (AGPL-3.0)**](./LICENSE) 开源协议。
+
+---
+
+## 缝合怪 V30（本分支）
+
+原版 LiveContainer 3.8.16 干净底 + Gnoix JIT 块移植（AGPL-3.0，见
+[THIRD_PARTY_NOTICES.md](./THIRD_PARTY_NOTICES.md)）：隧道（RemotePairing /
+CoreDeviceProxy 双路由、动态端口发现、双心跳、子服务自愈）、DDI
+（Cryptex/Personalized 运行时下载挂载）、enableJIT、TXM 常驻调试器。
+自研 StikPairFFI 已删除，单 idevice 副本（`Vendor/IDevice.framework`，
+MIT，dlopen）。无 SideStore/StikDebug/DDI 本体/皮肤/ModHub/QuickSwitcher，
+ID 登录已删，无 Gnoix 官方 Anisette 节点。未签名 IPA，免费额度构建。

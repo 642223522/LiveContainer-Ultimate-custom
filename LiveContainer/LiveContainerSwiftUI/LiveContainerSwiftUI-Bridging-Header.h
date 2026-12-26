@@ -16,5 +16,6 @@
 #include "MultitaskSupport/PiPManager.h"
 #include "MultitaskSupport/VirtualWindowsHostView.h"
 #include "../LiveContainer/FoundationPrivate.h"
+#include "GnoixJIT/SideFFITypes.h" // 缝合怪 V30: Gnoix JIT FFI 类型
 
 #endif /* LiveContainerSwiftUI_Bridging_Header_h_h */

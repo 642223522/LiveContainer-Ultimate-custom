@@ -109,6 +109,7 @@
 		<string>_airdrop._tcp</string>
 		<string>_apple-mobdev2._tcp</string>
 		<string>_remotepairing._tcp</string>
+		<string>_remoted._tcp</string>
 		<string>_googlecast._tcp</string>
 		<string>_spotify-connect._tcp</string>
 		<string>_sonos._tcp</string>

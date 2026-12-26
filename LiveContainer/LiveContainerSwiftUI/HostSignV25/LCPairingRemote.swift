@@ -5,8 +5,8 @@
 //    凭证值不进日志。双通道检测：经典免 VPN 直连优先，不通自动
 //    回退 VPN 回环 10.7.0.1:62078，结论分开、生效通道标明；
 //    ⚡️ 发光唯一依据 isChannelLive（有经典凭证 + 任一口真通）。
-// 诚实边界：本文件只存配对凭证、探回环口；不建立 RSD 隧道，
-// 不验证配对凭证是否真能装机——那要等通道本体合并后真机验。
+// V30：隧道本体在 GnoixJIT/（Gnoix 引擎），双槽在此合并供其使用；
+// 本文件仍只存凭证、探经典回环口。
 // （原远程 Anisette/刷新服务器区只服务 ID 登录，已随 ID 登录整块删除。）
 
 import Foundation
@@ -58,7 +58,7 @@ struct LCChannelProbe: Equatable {
 }
 
 /// 当前真正生效的经典回环路由（优先级：免 VPN 直连 > VPN 回环）。
-/// 远程配对走 RSD 隧道，本文件未建隧道，永远不算「生效」——不装通。
+/// 远程配对走 RSD 隧道（GnoixJIT 引擎），本文件的经典探口不算它生效。
 enum LCEffectiveChannel: Equatable {
     case classicDirect       // 经典配对 + 免 VPN 直连口通
     case classicVPNLoopback  // 经典配对 + 直连不通、VPN 回环口通
@@ -351,7 +351,7 @@ final class LCPairingManager: ObservableObject {
     // MARK: 双通道检测（直连优先，VPN 回环回退，结论分开）
 
     /// 当前生效通道：必须有经典凭证 + 对应口真通；直连优先于 VPN 回环。
-    /// 光口通没凭证、或只有远程凭证（RSD 隧道未建），都不算生效。
+    /// 光口通没凭证、或只有远程凭证（走隧道不在此判定），都不算经典生效。
     var effectiveChannel: LCEffectiveChannel {
         guard slots[.classic] != nil else { return .none }
         if directProbe.state == .reachable { return .classicDirect }
@@ -476,8 +476,8 @@ final class LCPairingManager: ObservableObject {
             break
         }
         if slots[.classic] == nil, slots[.remote] != nil {
-            return "只有远程配对：它走 RSD 隧道、不走经典回环，本页只存凭证、未建隧道，"
-                + "所以通道不算通、⚡️ 不亮。导入经典配对后走直连/VPN 回环检测。"
+            return "只有远程配对：它走 RSD 隧道、不走经典回环，本页的双通道检测测不了它；"
+                + "去 ⚡️ 页点「连接隧道」实测，⚡️ 只在隧道真连上时亮。"
         }
         if slots[.classic] == nil {
             if directProbe.state == .reachable || vpnProbe.state == .reachable {
@@ -536,12 +536,10 @@ struct LCChannelCheckSection: View {
             Text("回环双通道检测")
         } footer: {
             Text("⚡️ 只在通道真通时发光：有经典配对凭证 + 直连或 VPN 回环任一口通。"
-                + "没配对、没检测、只有远程配对（RSD 隧道未建）都不亮。"
+                + "没配对、没检测都不亮；远程配对走隧道，⚡️ 只认隧道真连上。"
                 + "探测只证明口有监听，不证明配对一定能装机/续签。")
         }
-        .onAppear {
-            Task { await pairing.refreshChannelsIfStale() }
-        }
+        // V30: 进页不自动探口，点「检测双通道」才测。
     }
 
     @ViewBuilder
@@ -610,7 +608,7 @@ struct LCPairingSection: View {
             Text("设备配对（双槽：经典 + 远程）")
         } footer: {
             Text("经典与远程两份同时保存、互不覆盖，各自导入/删除。"
-                + "经典走回环（直连优先、VPN 回环回退）；远程走 RSD 隧道（本页只存凭证、未建隧道）。"
+                + "经典走回环（直连优先、VPN 回环回退）；远程走 RSD 隧道。V30 内置 JIT 双槽合并自动选路由。"
                 + "原始文件只存钥匙串，界面只显示键名，凭证内容不进日志。")
         }
         .fileImporter(
