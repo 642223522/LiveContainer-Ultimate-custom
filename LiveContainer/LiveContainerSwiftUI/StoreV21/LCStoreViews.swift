@@ -266,6 +266,8 @@ struct LCStoreAppDetailView: View {
     @State private var errorMessage: String?
     @State private var savedFileURL: URL?
     @State private var showingShareSheet = false
+    // V35: 源里扩展附件覆盖确认（已下载文件暂存）
+    @State private var pendingExtensionReplace: (fileURL: URL, name: String)?
 
     private var version: LCStoreVersion? {
         selectedVersion ?? app.latestVersion
@@ -295,10 +297,12 @@ struct LCStoreAppDetailView: View {
             isPresented: $showingDownloadOptions,
             titleVisibility: .visible
         ) {
-            Button(LCStoreDownloadAction.installToContainer.displayName) {
+            Button(version?.isExtension == true
+                   ? "安装扩展"
+                   : LCStoreDownloadAction.installToContainer.displayName) {
                 Task { await perform(.installToContainer) }
             }
-            .disabled(version?.isIPA != true)
+            .disabled(version?.isIPA != true && version?.isExtension != true)
             Button(LCStoreDownloadAction.saveLocally.displayName) {
                 Task { await perform(.saveLocally) }
             }
@@ -311,6 +315,21 @@ struct LCStoreAppDetailView: View {
             Button(LCStoreL10n("lc.store.ok", "好"), role: .cancel) {}
         } message: {
             Text(errorMessage ?? "")
+        }
+        .confirmationDialog(
+            pendingExtensionReplace.map { "扩展「\($0.name)」已安装，覆盖更新？" } ?? "",
+            isPresented: Binding(
+                get: { pendingExtensionReplace != nil },
+                set: { if !$0 { pendingExtensionReplace = nil } }),
+            titleVisibility: .visible
+        ) {
+            Button("覆盖更新", role: .destructive) {
+                if let pending = pendingExtensionReplace {
+                    pendingExtensionReplace = nil
+                    installExtensionFile(pending.fileURL, replace: true)
+                }
+            }
+            Button("取消", role: .cancel) { pendingExtensionReplace = nil }
         }
         .sheet(isPresented: $showingShareSheet) {
             if let savedFileURL {
@@ -439,20 +458,28 @@ struct LCStoreAppDetailView: View {
 
     private func assetRow(_ asset: LCStoreAsset, version v: LCStoreVersion) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: asset.isIPA ? "app.badge" : "doc")
+            Image(systemName: asset.isIPA ? "app.badge"
+                  : (asset.isExtension ? "puzzlepiece.extension" : "doc"))
                 .foregroundColor(.secondary)
             VStack(alignment: .leading, spacing: 1) {
                 Text(asset.name)
                     .font(.subheadline)
                     .lineLimit(2)
-                if let size = asset.size {
-                    Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
-                        .font(.caption2)
-                        .foregroundColor(.secondary)
+                HStack(spacing: 4) {
+                    if asset.isExtension {
+                        Text("扩展")
+                            .font(.caption2)
+                            .foregroundColor(.accentColor)
+                    }
+                    if let size = asset.size {
+                        Text(ByteCountFormatter.string(fromByteCount: size, countStyle: .file))
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                    }
                 }
             }
             Spacer()
-            if asset.isIPA {
+            if asset.isIPA || asset.isMaybeExtension {
                 Button("安装") {
                     Task { await perform(.installToContainer, asset: asset, version: v) }
                 }
@@ -549,6 +576,7 @@ struct LCStoreAppDetailView: View {
     private func perform(_ action: LCStoreDownloadAction) async {
         guard let version else { return }
         let asset = assets(of: version).first(where: { $0.isIPA })
+            ?? assets(of: version).first(where: { $0.isExtension })
             ?? assets(of: version).first
         guard let asset else {
             errorMessage = "这个版本没有可下载的附件。"
@@ -564,8 +592,8 @@ struct LCStoreAppDetailView: View {
             errorMessage = LCStoreError.p12NotInThisBatch.errorDescription
             return
         }
-        if action == .installToContainer, !asset.isIPA {
-            errorMessage = "只有 .ipa 附件能安装到容器，其它文件请保存。"
+        if action == .installToContainer, !asset.isIPA, !asset.isMaybeExtension {
+            errorMessage = "只有 .ipa 附件能安装到容器、扩展附件能装进扩展系统，其它文件请保存。"
             return
         }
         working = true
@@ -578,6 +606,9 @@ struct LCStoreAppDetailView: View {
                 fileURL: fileURL, expectedSHA256: asset.sha256)
 
             switch action {
+            case .installToContainer where asset.isMaybeExtension && !asset.isIPA:
+                // V35: 扩展附件装进扩展系统，不是客人 App
+                installExtensionFile(fileURL, replace: false)
             case .installToContainer:
                 guard let installer else { throw LCStoreError.installerNotWired }
                 try await installer(fileURL, app, version)
@@ -593,6 +624,20 @@ struct LCStoreAppDetailView: View {
             }
         }
         downloader.reset()
+    }
+
+    /// V35: 下载好的扩展文件走扩展导入流程；重复 id 弹覆盖确认。
+    private func installExtensionFile(_ fileURL: URL, replace: Bool) {
+        do {
+            let record = try LCExtensionStore.shared.importPlugin(from: fileURL, replace: replace)
+            if case .failed(let reason) = record.loadState {
+                errorMessage = "扩展已导入但加载失败：\(reason)"
+            }
+        } catch LCExtensionError.alreadyExists(_, let name) {
+            pendingExtensionReplace = (fileURL, name)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
     }
 
     /// 存到沙盒 Documents/LCStoreDownloads，再弹分享面板让用户存到「文件」/隔空投送。

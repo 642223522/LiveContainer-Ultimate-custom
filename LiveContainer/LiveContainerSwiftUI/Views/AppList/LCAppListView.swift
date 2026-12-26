@@ -90,6 +90,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var showSources = false
     @State private var showPatches = false
     @State private var showJIT = false
+    @State private var showExtensions = false
     @State private var uninstallTarget: LCAppModel?
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
     @State private var jitReachable = false
@@ -492,6 +493,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 availableMemoryGB = bytes > 0 ? Double(bytes) / 1_000_000_000.0 : nil
                 if !didAppear {
                     onAppear()
+                    // V35: 宿主启动加载已启用扩展（只跑一次，
+                    // 不触发任何 JIT 检测/连接）
+                    LCExtensionStore.shared.loadEnabledIfNeeded()
                 }
             }
             .navigationTitle("容器")
@@ -504,6 +508,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     HStack(spacing: 18) {
                         Button { showJIT = true } label: { LCV22BoltIcon(isReachable: jitReachable).frame(width: 22, height: 22) }
                             .accessibilityLabel("JIT")
+                        // V35: 扩展入口在 ⚡️ 和补丁模块中间
+                        Button { showExtensions = true } label: {
+                            Label("扩展", systemImage: "puzzlepiece.extension").labelStyle(.iconOnly)
+                        }
+                        .accessibilityLabel("扩展")
                         Button { showPatches = true } label: {
                             Label("补丁", systemImage: "wrench.and.screwdriver").labelStyle(.iconOnly)
                         }
@@ -716,6 +725,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             })
         }
         .sheet(isPresented: $showPatches) { LCTweaksView() }
+        .sheet(isPresented: $showExtensions) { LCExtensionsView() }
         .sheet(isPresented: $categoryManagePresent) { LCCategoryManageView() }
         .sheet(isPresented: $showJIT, onDismiss: { updateJITReachable() }) { NavigationView { LCV22JITPageView() } }
 

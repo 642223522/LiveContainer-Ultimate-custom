@@ -194,6 +194,9 @@ struct LCStoreVersion: Identifiable, Equatable, Hashable {
     var assets: [LCStoreAsset] = []
 
     var isIPA: Bool { fileName.lowercased().hasSuffix(".ipa") }
+    /// V35: 宿主扩展附件（.gnoixplugin/.fhgplugin，zip 内含扩展
+    /// 下载后由扩展导入流程判定）。
+    var isExtension: Bool { LCStoreAsset.isExtensionFileName(fileName) }
 }
 
 /// One downloadable attachment of a version.
@@ -205,6 +208,15 @@ struct LCStoreAsset: Identifiable, Equatable, Hashable {
 
     var id: String { downloadURL.absoluteString }
     var isIPA: Bool { name.lowercased().hasSuffix(".ipa") }
+    var isExtension: Bool { Self.isExtensionFileName(name) }
+    /// zip 可能是内含扩展的包，给安装动作、导入时判定，
+    /// 不是扩展会明确报错，不装成客人 App。
+    var isMaybeExtension: Bool { isExtension || name.lowercased().hasSuffix(".zip") }
+
+    static func isExtensionFileName(_ name: String) -> Bool {
+        let lower = name.lowercased()
+        return lower.hasSuffix(".gnoixplugin") || lower.hasSuffix(".fhgplugin")
+    }
 }
 
 // MARK: - 下载动作（详情页的选项）

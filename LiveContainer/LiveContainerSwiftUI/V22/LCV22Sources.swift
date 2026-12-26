@@ -33,6 +33,7 @@ enum LCV22SourceFormat: String, Equatable {
     case featherESign     // Feather / ESign / 同类签名源 JSON
     case trollStore       // TrollStore 源 JSON（.tipa 为主）
     case altStoreLike     // 带 versions 数组的 AltStore 形 JSON（兜底兼容）
+    case pluginIndex      // V35 插件聚合索引 JSON（plugins 数组/单插件元数据）
     case unknown
 
     var displayName: String {
@@ -42,6 +43,7 @@ enum LCV22SourceFormat: String, Equatable {
         case .featherESign:   return LCStoreL10n("lc.v22.format.feather", "Feather/ESign 源")
         case .trollStore:     return LCStoreL10n("lc.v22.format.troll", "TrollStore 源")
         case .altStoreLike:   return LCStoreL10n("lc.v22.format.altstore", "AltStore 形源")
+        case .pluginIndex:    return LCStoreL10n("lc.v22.format.plugin", "扩展索引源")
         case .unknown:        return LCStoreL10n("lc.v22.format.unknown", "未知格式")
         }
     }
@@ -79,7 +81,7 @@ struct LCV22ParsedApp: Identifiable, Equatable, Hashable {
     var fileName: String {
         let last = downloadURL.lastPathComponent
         let ext = (last as NSString).pathExtension.lowercased()
-        if ["ipa", "tipa", "deb"].contains(ext), last.count > ext.count + 1 {
+        if ["ipa", "tipa", "deb", "gnoixplugin", "fhgplugin", "zip"].contains(ext), last.count > ext.count + 1 {
             return last
         }
         return LCStoreParsingUtil.fileName(from: downloadURL, fallback: name)
@@ -609,7 +611,7 @@ extension LCV22SourceParser {
         } else if let dict = object as? [String: Any] {
             sourceName = stringValue(dict, ["name", "title", "sourceName"])
             sourceIconRaw = stringValue(dict, ["iconURL", "icon", "image", "logo"])
-            for key in ["apps", "app", "data", "list", "items", "results"] {
+            for key in ["plugins", "apps", "app", "data", "list", "items", "results"] {
                 if let array = dict[key] as? [Any] {
                     rawApps = array.compactMap { $0 as? [String: Any] }
                     if !rawApps.isEmpty { break }
@@ -627,7 +629,15 @@ extension LCV22SourceParser {
         // 格式判定：versions 数组 → AltStore 形；.tipa / URL 提示 → TrollStore；
         // 其余扁平 apps 数组一律 Feather/ESign 家族。
         let format: LCV22SourceFormat
-        if let forcedFormat {
+        if forcedFormat == nil,
+           (object as? [String: Any])?["plugins"] is [Any]
+            || rawApps.contains(where: {
+                let dl = (downloadRawValue($0) ?? "").lowercased()
+                return dl.contains(".gnoixplugin") || dl.contains(".fhgplugin")
+            }) {
+            // V35: 插件聚合索引 / 单插件元数据 / 下载是扩展包的条目
+            format = .pluginIndex
+        } else if let forcedFormat {
             format = forcedFormat
         } else if rawApps.contains(where: { ($0["versions"] as? [Any])?.isEmpty == false }) {
             format = .altStoreLike
@@ -659,11 +669,12 @@ extension LCV22SourceParser {
     /// 一个 JSON app 对象 → 一条或多条（versions 数组展开）。
     private static func parsedApps(fromJSONApp raw: [String: Any], base: URL?,
                                    format: LCV22SourceFormat) -> [LCV22ParsedApp] {
-        guard let name = stringValue(raw, ["name", "title", "appName"]), !name.isEmpty else {
+        guard let name = stringValue(raw, ["name", "title", "appName", "id"]),
+              !name.isEmpty else {
             return []
         }
         let bundleId = stringValue(raw, ["bundleIdentifier", "bundleId", "bundleID",
-                                         "bundle_id", "bid", "packageId", "package"])
+                                         "bundle_id", "bid", "packageId", "package", "id"])
         let iconURL = stringValue(raw, ["iconURL", "icon", "image", "logo", "appIcon"])
             .flatMap { httpURL($0, base: base) }
         let description = stringValue(raw, ["localizedDescription", "description",
@@ -672,6 +683,7 @@ extension LCV22SourceParser {
                                           "maintainer", "publisher"])
         let subtitle = stringValue(raw, ["subtitle", "subTitle"])
         let category = stringValue(raw, ["category", "section", "type"])
+            ?? (format == .pluginIndex ? "扩展" : nil)
         let screenshots = screenshotURLs(from: raw, base: base)
 
         func makeApp(version: String, download: URL, size: Int64?, sha256: String?,
@@ -737,12 +749,14 @@ extension LCV22SourceParser {
     private static func downloadRawValue(_ dict: [String: Any]) -> String? {
         if let direct = stringValue(dict, ["downloadURL", "downloadUrl", "download",
                                            "down", "ipaURL", "ipaUrl", "ipa",
-                                           "fileURL", "fileUrl", "tipaURL"]) {
+                                           "fileURL", "fileUrl", "tipaURL",
+                                           "pluginURL", "pluginUrl", "extensionURL"]) {
             return direct
         }
         if let generic = stringValue(dict, ["url", "link"]) {
             let lower = generic.lowercased()
-            if lower.contains(".ipa") || lower.contains(".tipa") || lower.contains(".deb") {
+            if lower.contains(".ipa") || lower.contains(".tipa") || lower.contains(".deb")
+                || lower.contains(".gnoixplugin") || lower.contains(".fhgplugin") {
                 return generic
             }
         }

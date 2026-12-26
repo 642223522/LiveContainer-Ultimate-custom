@@ -1,0 +1,11 @@
+{
+  "id": "com.example.hello-extension",
+  "name": "Hello 扩展",
+  "version": "1.0.0",
+  "apiVersion": 1,
+  "entryClass": "HelloExtensionEntry",
+  "binaryPath": "HelloExtension",
+  "author": "缝合怪",
+  "details": "最小测试扩展：验证本地导入、加载、打开模块界面。",
+  "format": "fhg"
+}

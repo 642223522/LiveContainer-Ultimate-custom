@@ -73,6 +73,7 @@ enum LCV22LogCategory: String, CaseIterable, Codable {
     case keepAlive // 后台保活
     case source    // 源/安装
     case pairing   // 配对/远程服务器
+    case `extension` // V35 宿主扩展
 
     var displayName: String {
         switch self {
@@ -85,6 +86,7 @@ enum LCV22LogCategory: String, CaseIterable, Codable {
         case .keepAlive: return "保活"
         case .source: return "源/安装"
         case .pairing: return "配对"
+        case .extension: return "扩展"
         }
     }
 }
@@ -97,6 +99,7 @@ enum LCV22LogFilter: String, CaseIterable, Identifiable {
     case keepAlive
     case source
     case pairing
+    case `extension`
     case signing
     case sandbox
     case warningsAndErrors
@@ -112,6 +115,7 @@ enum LCV22LogFilter: String, CaseIterable, Identifiable {
         case .keepAlive: return "保活"
         case .source: return "源/安装"
         case .pairing: return "配对"
+        case .extension: return "扩展"
         case .signing: return "自签"
         case .sandbox: return "沙盒"
         case .warningsAndErrors: return "警告与错误"
@@ -127,6 +131,7 @@ enum LCV22LogFilter: String, CaseIterable, Identifiable {
         case .keepAlive: return entry.category == .keepAlive
         case .source: return entry.category == .source
         case .pairing: return entry.category == .pairing
+        case .extension: return entry.category == .extension
         case .signing: return entry.category == .signing
         case .sandbox: return entry.category == .sandbox
         case .warningsAndErrors: return entry.level.isWarningOrError

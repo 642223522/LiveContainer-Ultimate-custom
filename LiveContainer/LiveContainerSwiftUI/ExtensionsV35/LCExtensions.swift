@@ -1,0 +1,773 @@
+//
+//  LCExtensions.swift
+//  缝合怪 V35 — 宿主扩展系统（本地导入，无源/商店）
+//
+//  双格式共用加载器：
+//  - .gnoixplugin：manifest.json + 动态库，入口 @objc 类实现
+//    GnoixPluginEntryPoint.register()，注册进 ModuleRegistry。
+//    契约层为同名 GnoixPluginKit.framework（PluginKit MIT，见
+//    LiveContainer/GnoixPluginKit 与 THIRD_PARTY_NOTICES）。
+//  - .fhgplugin：咱们自己的格式，同一清单结构与入口契约，
+//    可带 format 字段区分，缺省兼容。
+//  - .framework（Info.plist 带 GnoixPlugin* 键或内含 manifest.json）
+//    与内含上述任一的 .zip 同样可导入。
+//  加载流程借鉴 Gnoix ModulePluginLoader（AGPL-3.0，归属见
+//  THIRD_PARTY_NOTICES，源码随包交付）：apiVersion 闸门、
+//  私有依赖预载、dlopen、入口类解析、注册校验。
+//  与客人 tweak 模块（补丁模块页，dylib 注入客人）完全分开。
+//
+
+import SwiftUI
+import UIKit
+import UniformTypeIdentifiers
+import Darwin
+import GnoixPluginKit
+
+// MARK: - 清单
+
+struct LCExtensionManifest: Codable, Equatable {
+    var id: String
+    var name: String
+    var version: String
+    var apiVersion: Int
+    var entryClass: String
+    var binaryPath: String?
+    var author: String?
+    var details: String?
+    var updateURL: String?   // 只存不查：不要源/在线更新
+    var minIOSVersion: String?
+    var format: String?      // .fhgplugin 可写 "fhg"，缺省兼容
+}
+
+enum LCExtensionError: LocalizedError {
+    case noPluginFound(String)
+    case badManifest(String)
+    case alreadyExists(id: String, name: String)
+    case copyFailed(String)
+
+    var errorDescription: String? {
+        switch self {
+        case .noPluginFound(let s):
+            return "没找到扩展（.gnoixplugin/.fhgplugin/.framework 或内含扩展的 zip）：\(s)"
+        case .badManifest(let s):
+            return "扩展清单不正确：\(s)"
+        case .alreadyExists(_, let name):
+            return "扩展「\(name)」已安装，确认覆盖更新？"
+        case .copyFailed(let s):
+            return "导入失败：\(s)"
+        }
+    }
+}
+
+struct LCExtensionRecord: Identifiable, Equatable {
+    var manifest: LCExtensionManifest
+    var directory: URL
+    var enabled: Bool
+    var loadState: LoadState
+
+    var id: String { manifest.id }
+
+    enum LoadState: Equatable {
+        case notLoaded
+        case loaded
+        case skipped(String)
+        case failed(String)
+
+        var text: String {
+            switch self {
+            case .notLoaded: return "未加载"
+            case .loaded: return "已加载"
+            case .skipped(let r): return "已跳过：\(r)"
+            case .failed(let r): return "加载失败：\(r)"
+            }
+        }
+    }
+}
+
+// MARK: - 存储与加载
+
+@MainActor
+final class LCExtensionStore: ObservableObject {
+    static let shared = LCExtensionStore()
+    static let apiVersion = 1
+
+    @Published private(set) var records: [LCExtensionRecord] = []
+
+    private var loadedHandles: [String: UnsafeMutableRawPointer] = [:]
+    private var loadedDependencyNames: Set<String> = []
+    private var didLoadEnabled = false
+
+    private let rootDirectory: URL
+    private let disabledKey = "LCExtensionsDisabledIDs"
+
+    private init() {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        rootDirectory = documents.appendingPathComponent("LCExtensions", isDirectory: true)
+        try? FileManager.default.createDirectory(at: rootDirectory, withIntermediateDirectories: true)
+        refresh()
+    }
+
+    private var disabledIDs: Set<String> {
+        get { Set(UserDefaults.standard.stringArray(forKey: disabledKey) ?? []) }
+        set { UserDefaults.standard.set(Array(newValue), forKey: disabledKey) }
+    }
+
+    func refresh() {
+        let fm = FileManager.default
+        let entries = (try? fm.contentsOfDirectory(at: rootDirectory,
+                                                   includingPropertiesForKeys: nil)) ?? []
+        var found: [LCExtensionRecord] = []
+        for entry in entries {
+            guard let manifest = Self.readManifest(in: entry) else { continue }
+            let previous = records.first(where: { $0.id == manifest.id })
+            found.append(LCExtensionRecord(
+                manifest: manifest,
+                directory: entry,
+                enabled: !disabledIDs.contains(manifest.id),
+                loadState: previous?.loadState
+                    ?? (loadedHandles[manifest.id] != nil ? .loaded : .notLoaded)))
+        }
+        records = found.sorted { $0.manifest.name.localizedStandardCompare($1.manifest.name) == .orderedAscending }
+    }
+
+    /// 宿主启动/进扩展页时加载已启用扩展，只跑一次；
+    /// 新导入/重新启用的在导入与启用动作里即时加载。
+    func loadEnabledIfNeeded() {
+        guard !didLoadEnabled else { return }
+        didLoadEnabled = true
+        for record in records where record.enabled {
+            load(id: record.id)
+        }
+    }
+
+    // MARK: 导入
+
+    /// 本地导入：.gnoixplugin/.fhgplugin/.framework 目录或内含扩展的 zip。
+    /// 重复 id 且 replace=false 时抛 alreadyExists，由 UI 确认后 replace=true 重调。
+    @discardableResult
+    func importPlugin(from url: URL, replace: Bool = false) throws -> LCExtensionRecord {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+
+        let fm = FileManager.default
+        var cleanupTemp: URL?
+        defer { if let cleanupTemp { try? fm.removeItem(at: cleanupTemp) } }
+
+        var sourceDirectory = url
+        if url.pathExtension.lowercased() == "zip" {
+            let temp = fm.temporaryDirectory
+                .appendingPathComponent("LCExtensionImport-\(UUID().uuidString)", isDirectory: true)
+            try fm.createDirectory(at: temp, withIntermediateDirectories: true)
+            cleanupTemp = temp
+            let rc = extract(url.path, temp.path, Progress())
+            guard rc == 0 else {
+                throw LCExtensionError.copyFailed("zip 解压失败（\(rc)）")
+            }
+            guard let found = Self.findPluginDirectory(in: temp) else {
+                throw LCExtensionError.noPluginFound(url.lastPathComponent)
+            }
+            sourceDirectory = found
+        }
+
+        guard let manifest = Self.readManifest(in: sourceDirectory) else {
+            throw LCExtensionError.noPluginFound(url.lastPathComponent)
+        }
+        guard !manifest.id.isEmpty, !manifest.entryClass.isEmpty else {
+            throw LCExtensionError.badManifest("id/entryClass 为空")
+        }
+
+        let destination = rootDirectory.appendingPathComponent(
+            Self.safeDirectoryName(manifest.id), isDirectory: true)
+        if fm.fileExists(atPath: destination.path), !replace {
+            throw LCExtensionError.alreadyExists(id: manifest.id, name: manifest.name)
+        }
+        do {
+            if fm.fileExists(atPath: destination.path) {
+                try fm.removeItem(at: destination)
+            }
+            try fm.copyItem(at: sourceDirectory, to: destination)
+        } catch {
+            throw LCExtensionError.copyFailed(error.localizedDescription)
+        }
+
+        LCV22Log.shared.write("扩展导入：\(manifest.name)（\(manifest.id)）v\(manifest.version)",
+                              category: .extension)
+        refresh()
+        if !disabledIDs.contains(manifest.id) {
+            load(id: manifest.id)
+        }
+        guard let record = records.first(where: { $0.id == manifest.id }) else {
+            throw LCExtensionError.copyFailed("导入后未找到记录")
+        }
+        return record
+    }
+
+    func setEnabled(_ enabled: Bool, id: String) {
+        var disabled = disabledIDs
+        if enabled { disabled.remove(id) } else { disabled.insert(id) }
+        disabledIDs = disabled
+        refresh()
+        if enabled {
+            load(id: id)
+        }
+        // 停用：已加载的同进程无法真卸载，界面提示重启生效，
+        // 不假装已卸载；下次启动不加载。
+    }
+
+    func delete(id: String) {
+        guard let record = records.first(where: { $0.id == id }) else { return }
+        try? FileManager.default.removeItem(at: record.directory)
+        var disabled = disabledIDs
+        disabled.remove(id)
+        disabledIDs = disabled
+        ModuleRegistry.shared.unregister(id: id)
+        LCV22Log.shared.write("扩展删除：\(record.manifest.name)（\(id)）", category: .extension)
+        refresh()
+    }
+
+    // MARK: 加载
+
+    func load(id: String) {
+        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        let record = records[index]
+        guard record.enabled else {
+            records[index].loadState = .skipped("已停用")
+            return
+        }
+        if loadedHandles[id] != nil {
+            records[index].loadState = .loaded
+            return
+        }
+        let manifest = record.manifest
+        func fail(_ reason: String) {
+            records[index].loadState = .failed(reason)
+            LCV22Log.shared.write("扩展加载失败：\(manifest.name)（\(id)）— \(reason)",
+                                  category: .extension, level: .error)
+        }
+
+        guard manifest.apiVersion == Self.apiVersion else {
+            records[index].loadState = .skipped(
+                "契约版本不匹配（扩展 v\(manifest.apiVersion)，宿主 v\(Self.apiVersion)）")
+            return
+        }
+        if let raw = manifest.minIOSVersion?.trimmingCharacters(in: .whitespaces),
+           !raw.isEmpty {
+            let parts = raw.split(separator: ".").map { Int($0) ?? 0 }
+            let required = OperatingSystemVersion(
+                majorVersion: parts.first ?? 0,
+                minorVersion: parts.count > 1 ? parts[1] : 0,
+                patchVersion: parts.count > 2 ? parts[2] : 0)
+            guard ProcessInfo.processInfo.isOperatingSystemAtLeast(required) else {
+                records[index].loadState = .skipped("需要 iOS \(raw) 或更高版本")
+                return
+            }
+        }
+        guard let binaryURL = Self.locateBinary(manifest: manifest, directory: record.directory) else {
+            fail("找不到动态库文件")
+            return
+        }
+
+        preloadBundledDependencies(directory: record.directory, binaryURL: binaryURL)
+
+        // 同步落盘：插件在宿主进程内运行，自身崩溃会带崩宿主，
+        // 崩前最后一步留得住。
+        LCV22Log.shared.writeSync("扩展加载中：\(manifest.name)（\(id)）\(binaryURL.lastPathComponent)",
+                                  category: .extension)
+        guard let handle = dlopen(binaryURL.path, RTLD_LAZY | RTLD_GLOBAL) else {
+            let detail = dlerror().map { String(cString: $0) } ?? "未知错误"
+            fail("dlopen 失败：\(detail)")
+            return
+        }
+        guard let cls = NSClassFromString(manifest.entryClass) else {
+            dlclose(handle)
+            fail("未找到入口类 \(manifest.entryClass)")
+            return
+        }
+        guard let entry = cls as? GnoixPluginEntryPoint.Type else {
+            dlclose(handle)
+            fail("入口类 \(manifest.entryClass) 未实现 GnoixPluginEntryPoint")
+            return
+        }
+        entry.register()
+        loadedHandles[id] = handle
+
+        if ModuleRegistry.shared.sortedModules.contains(where: { $0.id == id })
+            || GnoixPluginCapabilityRegistry.shared.hasCapability(id: id) {
+            records[index].loadState = .loaded
+            LCV22Log.shared.write("扩展已加载：\(manifest.name)（\(id)）", category: .extension)
+        } else {
+            fail("入口类执行了但模块未注册（\(id)）")
+        }
+    }
+
+    private func preloadBundledDependencies(directory: URL, binaryURL: URL) {
+        let fm = FileManager.default
+        let candidates = [
+            directory.appendingPathComponent("Frameworks", isDirectory: true),
+            binaryURL.deletingLastPathComponent().appendingPathComponent("Frameworks", isDirectory: true)
+        ]
+        for root in candidates {
+            guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            else { continue }
+            for item in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
+                let dep: URL?
+                if item.pathExtension == "framework" {
+                    dep = Self.frameworkExecutable(in: item)
+                } else if item.pathExtension == "dylib" {
+                    dep = item
+                } else {
+                    dep = nil
+                }
+                guard let dep, !loadedDependencyNames.contains(dep.lastPathComponent) else { continue }
+                if dlopen(dep.path, RTLD_LAZY | RTLD_GLOBAL) != nil {
+                    loadedDependencyNames.insert(dep.lastPathComponent)
+                } else {
+                    let detail = dlerror().map { String(cString: $0) } ?? "未知错误"
+                    LCV22Log.shared.write("扩展依赖预载失败：\(dep.lastPathComponent) — \(detail)",
+                                          category: .extension, level: .warning)
+                }
+            }
+        }
+    }
+
+    // MARK: 清单与定位（纯函数）
+
+    static func safeDirectoryName(_ id: String) -> String {
+        id.components(separatedBy: CharacterSet(charactersIn: "/\\:"))
+            .joined(separator: "-")
+    }
+
+    /// 任意插件目录读清单：manifest.json/plugin.json/Info.json 优先，
+    /// 其次目录本身或子目录 .framework 的 Info.plist（GnoixPlugin* 键）。
+    static func readManifest(in directory: URL) -> LCExtensionManifest? {
+        for name in ["manifest.json", "plugin.json", "Info.json"] {
+            let url = directory.appendingPathComponent(name)
+            if let data = try? Data(contentsOf: url),
+               let manifest = try? JSONDecoder().decode(LCExtensionManifest.self, from: data) {
+                return manifest
+            }
+        }
+        if directory.pathExtension == "framework",
+           let manifest = readFrameworkManifest(in: directory) {
+            return manifest
+        }
+        let items = (try? FileManager.default.contentsOfDirectory(
+            at: directory, includingPropertiesForKeys: nil)) ?? []
+        for item in items where item.pathExtension == "framework" {
+            if let manifest = readFrameworkManifest(in: item) {
+                return manifest
+            }
+            // .framework 内含 manifest.json 的形态
+            if let data = try? Data(contentsOf: item.appendingPathComponent("manifest.json")),
+               let manifest = try? JSONDecoder().decode(LCExtensionManifest.self, from: data) {
+                return manifest
+            }
+        }
+        return nil
+    }
+
+    private static func readFrameworkManifest(in frameworkURL: URL) -> LCExtensionManifest? {
+        let plistURL = frameworkURL.appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let plist = try? PropertyListSerialization.propertyList(
+                from: data, format: nil) as? [String: Any],
+              let id = plist["GnoixPluginID"] as? String,
+              let entry = plist["GnoixPluginEntryClass"] as? String else {
+            return nil
+        }
+        return LCExtensionManifest(
+            id: id,
+            name: plist["GnoixPluginName"] as? String ?? id,
+            version: plist["CFBundleShortVersionString"] as? String ?? "1.0.0",
+            apiVersion: plist["GnoixPluginAPIVersion"] as? Int ?? 0,
+            entryClass: entry,
+            binaryPath: nil,
+            author: plist["GnoixPluginAuthor"] as? String,
+            details: plist["GnoixPluginDetails"] as? String,
+            updateURL: plist["GnoixPluginUpdateURL"] as? String,
+            minIOSVersion: nil,
+            format: nil)
+    }
+
+    /// zip 解压后找插件目录：根目录本身，或递归找到的
+    /// .gnoixplugin/.fhgplugin/.framework/manifest.json 所在目录。
+    static func findPluginDirectory(in root: URL) -> URL? {
+        if readManifest(in: root) != nil { return root }
+        let fm = FileManager.default
+        guard let enumerator = fm.enumerator(at: root, includingPropertiesForKeys: nil) else {
+            return nil
+        }
+        var manifestDirs: [URL] = []
+        for case let url as URL in enumerator {
+            let ext = url.pathExtension.lowercased()
+            if ["gnoixplugin", "fhgplugin", "framework"].contains(ext),
+               readManifest(in: url) != nil {
+                return url
+            }
+            if url.lastPathComponent == "manifest.json" {
+                manifestDirs.append(url.deletingLastPathComponent())
+            }
+        }
+        return manifestDirs.first { readManifest(in: $0) != nil }
+    }
+
+    static func frameworkExecutable(in frameworkURL: URL) -> URL? {
+        let plistURL = frameworkURL.appendingPathComponent("Info.plist")
+        if let data = try? Data(contentsOf: plistURL),
+           let plist = try? PropertyListSerialization.propertyList(
+            from: data, format: nil) as? [String: Any],
+           let executable = plist["CFBundleExecutable"] as? String {
+            let url = frameworkURL.appendingPathComponent(executable)
+            if FileManager.default.fileExists(atPath: url.path) { return url }
+        }
+        let fallback = frameworkURL.appendingPathComponent(
+            frameworkURL.deletingPathExtension().lastPathComponent)
+        return FileManager.default.fileExists(atPath: fallback.path) ? fallback : nil
+    }
+
+    private static func locateBinary(manifest: LCExtensionManifest, directory: URL) -> URL? {
+        let fm = FileManager.default
+        if let relative = manifest.binaryPath {
+            let base = directory.standardizedFileURL.path
+            let url = directory.appendingPathComponent(relative).standardizedFileURL
+            if url.path.hasPrefix(base), fm.fileExists(atPath: url.path) {
+                return url
+            }
+        }
+        if directory.pathExtension == "framework",
+           let exe = frameworkExecutable(in: directory) {
+            return exe
+        }
+        let items = (try? fm.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)) ?? []
+        for item in items where item.pathExtension == "framework" {
+            if let exe = frameworkExecutable(in: item) { return exe }
+        }
+        for item in items where item.pathExtension == "dylib" {
+            return item
+        }
+        // 无扩展名动态库：与目录同名或清单 id 末段同名
+        for name in [directory.deletingPathExtension().lastPathComponent,
+                     manifest.id.split(separator: ".").last.map(String.init) ?? ""] {
+            let url = directory.appendingPathComponent(name)
+            var isDir: ObjCBool = false
+            if fm.fileExists(atPath: url.path, isDirectory: &isDir), !isDir.boolValue {
+                return url
+            }
+        }
+        return nil
+    }
+}
+
+// MARK: - 模块上下文服务（缝合怪外壳）
+
+private final class LCExtensionPreferences: GnoixPreferencesProviding {
+    private let prefix: String
+    init(moduleID: String) { prefix = "LCExtension.\(moduleID)." }
+    func bool(forKey key: String) -> Bool { UserDefaults.standard.bool(forKey: prefix + key) }
+    func integer(forKey key: String) -> Int { UserDefaults.standard.integer(forKey: prefix + key) }
+    func string(forKey key: String) -> String? { UserDefaults.standard.string(forKey: prefix + key) }
+    func object(forKey key: String) -> Any? { UserDefaults.standard.object(forKey: prefix + key) }
+    func set(_ value: Any?, forKey key: String) { UserDefaults.standard.set(value, forKey: prefix + key) }
+    func removeObject(forKey key: String) { UserDefaults.standard.removeObject(forKey: prefix + key) }
+}
+
+@MainActor
+private final class LCExtensionTheme: GnoixThemeProviding {
+    var accentColor: Color { .accentColor }
+    var cardCornerRadius: CGFloat { 12 }
+    var isDarkMode: Bool { UITraitCollection.current.userInterfaceStyle == .dark }
+}
+
+private final class LCExtensionStorage: GnoixStorageProviding {
+    let dataDirectory: URL
+    let cacheDirectory: URL
+    init(moduleID: String) {
+        let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
+            ?? FileManager.default.temporaryDirectory
+        let safe = LCExtensionStore.safeDirectoryName(moduleID)
+        dataDirectory = documents.appendingPathComponent("LCExtensionData/\(safe)", isDirectory: true)
+        cacheDirectory = caches.appendingPathComponent("LCExtensionData/\(safe)", isDirectory: true)
+        try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
+        try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+    }
+    func currentUsageBytes() -> Int64 {
+        var total: Int64 = 0
+        for root in [dataDirectory, cacheDirectory] {
+            guard let enumerator = FileManager.default.enumerator(
+                at: root, includingPropertiesForKeys: [.fileSizeKey]) else { continue }
+            for case let url as URL in enumerator {
+                total += Int64((try? url.resourceValues(forKeys: [.fileSizeKey]))?.fileSize ?? 0)
+            }
+        }
+        return total
+    }
+    func clearCache() throws {
+        try FileManager.default.removeItem(at: cacheDirectory)
+        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+    }
+}
+
+@MainActor
+private final class LCExtensionNetwork: GnoixNetworkMonitoring {
+    var isConnected: Bool { NetworkMonitor.shared.isConnected }
+    var isWiFi: Bool { NetworkMonitor.shared.isOnWiFi }
+}
+
+private final class LCExtensionLogger: GnoixLogging {
+    func log(_ message: String, level: GnoixLogLevel, tag: String) {
+        let mapped: LCV22LogLevel = level == .error ? .error : (level == .warn ? .warning : .info)
+        LCV22Log.shared.write("[\(tag)] \(message)", category: .extension, level: mapped)
+    }
+}
+
+@MainActor
+enum LCExtensionContextFactory {
+    static func make(moduleID: String) -> GnoixModuleContext {
+        GnoixModuleContext(
+            moduleID: moduleID,
+            preferences: LCExtensionPreferences(moduleID: moduleID),
+            theme: LCExtensionTheme(),
+            storage: LCExtensionStorage(moduleID: moduleID),
+            network: LCExtensionNetwork(),
+            logger: LCExtensionLogger())
+    }
+}
+
+// MARK: - 扩展页
+
+struct LCExtensionsView: View {
+    @ObservedObject private var store = LCExtensionStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var showingImporter = false
+    @State private var errorMessage: String?
+    @State private var pendingReplace: (url: URL, name: String)?
+    @State private var pendingDelete: LCExtensionRecord?
+
+    var body: some View {
+        NavigationView {
+            List {
+                Section {
+                    Button {
+                        showingImporter = true
+                    } label: {
+                        Label("本地导入扩展", systemImage: "square.and.arrow.down")
+                    }
+                } footer: {
+                    Text("支持 .gnoixplugin、.fhgplugin、.framework 和内含扩展的 zip。扩展在宿主进程内运行，扩展自身崩溃会带崩宿主；外部动态库加载受签名限制，共享证书签的宿主可能加载失败。")
+                }
+
+                if store.records.isEmpty {
+                    Section {
+                        Text("还没有扩展，点上面本地导入。")
+                            .foregroundColor(.secondary)
+                    }
+                } else {
+                    Section(header: Text("已安装扩展")) {
+                        ForEach(store.records) { record in
+                            NavigationLink {
+                                LCExtensionDetailView(recordID: record.id)
+                            } label: {
+                                row(record)
+                            }
+                        }
+                    }
+                }
+            }
+            .navigationTitle("扩展")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .topBarTrailing) {
+                    Button("完成") { dismiss() }
+                }
+            }
+            .onAppear {
+                store.refresh()
+                store.loadEnabledIfNeeded()
+            }
+            .fileImporter(
+                isPresented: $showingImporter,
+                allowedContentTypes: Self.importTypes,
+                allowsMultipleSelection: false
+            ) { result in
+                switch result {
+                case .success(let urls):
+                    if let url = urls.first { importPicked(url, replace: false) }
+                case .failure(let error):
+                    errorMessage = error.localizedDescription
+                }
+            }
+            .alert("出错了", isPresented: Binding(
+                get: { errorMessage != nil },
+                set: { if !$0 { errorMessage = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(errorMessage ?? "")
+            }
+            .confirmationDialog(
+                pendingReplace.map { "扩展「\($0.name)」已安装，覆盖更新？" } ?? "",
+                isPresented: Binding(
+                    get: { pendingReplace != nil },
+                    set: { if !$0 { pendingReplace = nil } }),
+                titleVisibility: .visible
+            ) {
+                Button("覆盖更新", role: .destructive) {
+                    if let pending = pendingReplace {
+                        pendingReplace = nil
+                        importPicked(pending.url, replace: true)
+                    }
+                }
+                Button("取消", role: .cancel) { pendingReplace = nil }
+            }
+        }
+        .navigationViewStyle(StackNavigationViewStyle())
+    }
+
+    private static var importTypes: [UTType] {
+        var types: [UTType] = [.zip, .item]
+        for ext in ["gnoixplugin", "fhgplugin", "framework"] {
+            if let type = UTType(filenameExtension: ext) { types.append(type) }
+        }
+        return types
+    }
+
+    private func row(_ record: LCExtensionRecord) -> some View {
+        VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(record.manifest.name)
+                Spacer()
+                Text("v\(record.manifest.version)")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            }
+            HStack(spacing: 6) {
+                if let author = record.manifest.author, !author.isEmpty {
+                    Text(author)
+                }
+                Text(record.enabled ? record.loadState.text : "已停用")
+                    .foregroundColor(record.loadState == .loaded && record.enabled ? .green : .secondary)
+            }
+            .font(.caption)
+            .foregroundColor(.secondary)
+        }
+        .padding(.vertical, 2)
+    }
+
+    private func importPicked(_ url: URL, replace: Bool) {
+        do {
+            _ = try store.importPlugin(from: url, replace: replace)
+        } catch LCExtensionError.alreadyExists(_, let name) {
+            pendingReplace = (url, name)
+        } catch {
+            errorMessage = error.localizedDescription
+        }
+    }
+}
+
+struct LCExtensionDetailView: View {
+    let recordID: String
+    @ObservedObject private var store = LCExtensionStore.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var showingDeleteConfirm = false
+
+    private var record: LCExtensionRecord? {
+        store.records.first(where: { $0.id == recordID })
+    }
+
+    var body: some View {
+        List {
+            if let record {
+                Section(header: Text("信息")) {
+                    metaRow("名称", record.manifest.name)
+                    metaRow("版本", record.manifest.version)
+                    if let author = record.manifest.author, !author.isEmpty {
+                        metaRow("作者", author)
+                    }
+                    metaRow("标识", record.manifest.id)
+                    metaRow("状态", record.enabled ? record.loadState.text : "已停用")
+                    if let details = record.manifest.details, !details.isEmpty {
+                        Text(details).font(.subheadline)
+                    }
+                }
+
+                if record.loadState == .loaded,
+                   let module = ModuleRegistry.shared.module(id: record.id) {
+                    Section {
+                        NavigationLink {
+                            LCExtensionModuleView(moduleID: record.id)
+                        } label: {
+                            Label("打开\(module.descriptor.title)", systemImage: module.descriptor.iconSystemName)
+                        }
+                    }
+                }
+
+                let settings = ModuleSettingsRegistry.shared.entries(for: record.id)
+                if !settings.isEmpty {
+                    Section(header: Text("扩展设置")) {
+                        ForEach(settings) { entry in
+                            NavigationLink {
+                                entry.destination()
+                            } label: {
+                                Label(entry.title, systemImage: entry.iconSystemName)
+                            }
+                        }
+                    }
+                }
+
+                Section {
+                    Toggle("启用", isOn: Binding(
+                        get: { record.enabled },
+                        set: { store.setEnabled($0, id: record.id) }))
+                    if !record.enabled, record.loadState == .loaded {
+                        Text("已加载的扩展停用后重启宿主才真正卸载。")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                    }
+                    Button("删除扩展", role: .destructive) {
+                        showingDeleteConfirm = true
+                    }
+                }
+            } else {
+                Text("扩展已删除。").foregroundColor(.secondary)
+            }
+        }
+        .navigationTitle(record?.manifest.name ?? "扩展")
+        .navigationBarTitleDisplayMode(.inline)
+        .confirmationDialog("删除这个扩展？文件和记录一起删。",
+                            isPresented: $showingDeleteConfirm,
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                store.delete(id: recordID)
+                dismiss()
+            }
+            Button("取消", role: .cancel) {}
+        }
+    }
+
+    private func metaRow(_ title: String, _ value: String) -> some View {
+        HStack {
+            Text(title).foregroundColor(.secondary)
+            Spacer()
+            Text(value).multilineTextAlignment(.trailing)
+        }
+        .font(.subheadline)
+    }
+}
+
+/// 打开已加载扩展的模块界面（缝合怪外壳注入上下文）。
+struct LCExtensionModuleView: View {
+    let moduleID: String
+
+    var body: some View {
+        Group {
+            if let instance = ModuleRegistry.shared.instance(for: moduleID) {
+                instance.makeRootView(context: LCExtensionContextFactory.make(moduleID: moduleID))
+            } else {
+                Text("模块未加载。").foregroundColor(.secondary)
+            }
+        }
+        .onAppear { ModuleRegistry.shared.notifyActivated(id: moduleID) }
+    }
+}

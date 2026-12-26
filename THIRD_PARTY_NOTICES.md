@@ -32,3 +32,19 @@ V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保�
 ## DeveloperDiskImage (doronz88) — 运行时下载，不打包
 - DDI 资源首次挂载时从 https://github.com/doronz88/DeveloperDiskImage 下载到本机缓存，
   IPA 内不含 DDI 本体。
+
+## Gnoix PluginKit — MIT（V35 宿主扩展契约层）
+- 上游：https://github.com/oilycn/Gnoix `PluginKit/`（MIT，版权归 Gnoix，
+  许可全文见 `LiveContainer/GnoixPluginKit/LICENSE-PluginKit.txt`）
+- 移植：`LiveContainer/GnoixPluginKit/Contract/` + `Plugin/` 整目录拷入，
+  作为同名 `GnoixPluginKit.framework` target 构建并嵌入 IPA `Frameworks/`，
+  使既有 .gnoixplugin 的 ABI 依赖可解析。构建设置对齐上游
+  （BUILD_LIBRARY_FOR_DISTRIBUTION=YES、Swift 5.0、iOS 16.0）。
+- V35 修改：去掉 Kingfisher 依赖两处（`AutoDecryptImageProcessor` 保留
+  类型/init/registerKey，入口改为 data 版 process；`StorageManager`
+  去掉 Kingfisher 缓存清理/统计）。引用 Kingfisher 处理器入口的插件
+  会加载失败并在扩展页显示原因。
+- 扩展加载流程（`LiveContainerSwiftUI/ExtensionsV35/LCExtensions.swift`）
+  借鉴 Gnoix `PluginHost/ModulePluginLoader.swift`（AGPL-3.0）：
+  apiVersion 闸门、私有依赖预载、dlopen、入口类解析、注册校验；
+  未搬插件源/商店/在线更新（扩展只本地导入，源里插件条目走现有源解析）。
