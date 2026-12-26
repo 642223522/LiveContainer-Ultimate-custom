@@ -136,6 +136,8 @@ final class LCDDIManager: ObservableObject {
         }
     }
 
+    func markMountedExternally() { state = .mounted }
+
     func deleteCache() {
         try? FileManager.default.removeItem(at: assetsDir)
         state = .notDownloaded

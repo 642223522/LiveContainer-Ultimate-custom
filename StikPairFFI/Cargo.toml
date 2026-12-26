@@ -16,8 +16,14 @@ idevice = { git = "https://github.com/jkcoxson/idevice.git", rev = "7bd551c16c6d
   "afc",
   "heartbeat",
   "installation_proxy",
+  "rsd",
+  "tunnel_tcp_stack",
+  "mobile_image_mounter",
+  "tss",
+  "debug_proxy",
 ] }
 
+reqwest = { version = "0.13", default-features = false, features = ["json", "rustls"] }
 tokio = { version = "1", features = ["rt-multi-thread", "net", "macros", "fs", "sync", "time"] }
 
 [profile.release]

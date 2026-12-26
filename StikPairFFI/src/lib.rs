@@ -638,3 +638,517 @@ pub unsafe extern "C" fn stikpair_string_free(s: *mut c_char) {
         drop(CString::from_raw(s));
     }
 }
+
+// ---------------------------------------------------------------------------
+// V28: persistent RSD tunnel session over RemotePairing (10.7.0.1:49152).
+// Flow copied from upstream idevice ffi/src/tunnel_provider.rs
+// (tunnel_create_rppairing / finish_tunnel), except pairing uses
+// attempt_pair_verify + validate_pairing only — never connect(), so an
+// already-paired credential is verified, never re-paired with a PIN.
+// The session owns the tokio runtime + adapter + handshake + optional
+// debugproxy client; every call is serialized through a Mutex and
+// block_on, so the tunnel (and the debugserver attach state) persists
+// across FFI calls. All functions block: call off the main thread.
+// ---------------------------------------------------------------------------
+
+use idevice::debug_proxy::{DebugProxyClient, DebugserverCommand};
+use idevice::mobile_image_mounter::ImageMounter;
+use idevice::remote_pairing::connect_tls_psk_tunnel_native;
+use idevice::rsd::RsdHandshake;
+use idevice::tcp::handle::AdapterHandle;
+use idevice::{IdeviceError, ReadWrite, RsdService};
+
+pub struct StikRsdSession {
+    rt: tokio::runtime::Runtime,
+    inner: Mutex<StikRsdInner>,
+}
+
+struct StikRsdInner {
+    adapter: AdapterHandle,
+    handshake: RsdHandshake,
+    rsd_port: u16,
+    debug: Option<DebugProxyClient<Box<dyn ReadWrite>>>,
+}
+
+fn rsd_services_string(handshake: &RsdHandshake) -> String {
+    let mut names: Vec<&str> = handshake.services.keys().map(|s| s.as_str()).collect();
+    names.sort_unstable();
+    names.join("\n")
+}
+
+async fn rsd_connect_inner(
+    host: &str,
+    port: u16,
+    pairing_bytes: &[u8],
+    hostname: &str,
+) -> Result<StikRsdInner, String> {
+    let ip: IpAddr = host
+        .parse()
+        .map_err(|e| format!("bad host {host}: {e}"))?;
+    let addr = SocketAddr::new(ip, port);
+    let mut rpf = RpPairingFile::from_bytes(pairing_bytes)
+        .map_err(|e| format!("remote pairing file parse failed: {e:?}"))?;
+
+    let stream = TcpStream::connect(addr)
+        .await
+        .map_err(|e| format!("connect {addr} failed: {e}"))?;
+    let conn = RpPairingSocket::new(stream);
+    let mut rpc = RemotePairingClient::new(conn, hostname);
+    rpc.attempt_pair_verify()
+        .await
+        .map_err(|e| format!("attemptPairVerify failed: {e:?}"))?;
+    rpc.validate_pairing(&mut rpf)
+        .await
+        .map_err(|e| format!("pair-verify failed (credential not accepted): {e:?}"))?;
+
+    // finish_tunnel (upstream): listener -> TLS-PSK -> adapter -> RSD.
+    let tunnel_port = rpc
+        .create_tcp_listener()
+        .await
+        .map_err(|e| format!("createListener failed: {e:?}"))?;
+    let tunnel_addr = SocketAddr::new(ip, tunnel_port);
+    let tunnel_stream = TcpStream::connect(tunnel_addr)
+        .await
+        .map_err(|e| format!("connect tunnel {tunnel_addr} failed: {e}"))?;
+    let tunnel = connect_tls_psk_tunnel_native(tunnel_stream, rpc.encryption_key())
+        .await
+        .map_err(|e| format!("TLS-PSK tunnel failed: {e:?}"))?;
+    let client_ip: IpAddr = tunnel
+        .info
+        .client_address
+        .parse()
+        .map_err(|e| format!("tunnel client_address parse: {e}"))?;
+    let server_ip: IpAddr = tunnel
+        .info
+        .server_address
+        .parse()
+        .map_err(|e| format!("tunnel server_address parse: {e}"))?;
+    let mtu = tunnel.info.mtu as usize;
+    let rsd_port = tunnel.info.server_rsd_port;
+    let raw = tunnel.into_inner();
+    let mut adapter = idevice::tcp::adapter::Adapter::new(Box::new(raw), client_ip, server_ip);
+    adapter.set_mss(mtu.saturating_sub(60));
+    let mut adapter = adapter.to_async_handle();
+    let rsd_stream = adapter
+        .connect(rsd_port)
+        .await
+        .map_err(|e| format!("RSD stream connect failed: {e}"))?;
+    let handshake = RsdHandshake::new(rsd_stream)
+        .await
+        .map_err(|e| format!("RSD handshake failed: {e:?}"))?;
+    Ok(StikRsdInner {
+        adapter,
+        handshake,
+        rsd_port,
+        debug: None,
+    })
+}
+
+/// Connect the RSD tunnel. pairing_bytes must be a plist with
+/// public_key/private_key (32-byte Data), identifier, optional alt_irk
+/// (Swift normalizes camelCase files before calling). On success returns
+/// the session and fills out_services (newline-joined RSD service names);
+/// on failure returns NULL and fills out_error.
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_connect(
+    host: *const c_char,
+    port: u16,
+    pairing_bytes: *const u8,
+    pairing_len: usize,
+    hostname: *const c_char,
+    out_services: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> *mut StikRsdSession {
+    let host = opt_str(host, "10.7.0.1");
+    let hostname = opt_str(hostname, "LiveContainer");
+    if pairing_bytes.is_null() || pairing_len == 0 {
+        set_error(out_error, "empty remote pairing data".to_string());
+        return ptr::null_mut();
+    }
+    let bytes = std::slice::from_raw_parts(pairing_bytes, pairing_len).to_vec();
+    let rt = match tokio::runtime::Builder::new_multi_thread()
+        .worker_threads(2)
+        .enable_all()
+        .build()
+    {
+        Ok(rt) => rt,
+        Err(e) => {
+            set_error(out_error, format!("runtime: {e}"));
+            return ptr::null_mut();
+        }
+    };
+    let result = rt.block_on(async {
+        match tokio::time::timeout(
+            std::time::Duration::from_secs(25),
+            rsd_connect_inner(&host, port, &bytes, &hostname),
+        )
+        .await
+        {
+            Ok(r) => r,
+            Err(_) => Err(format!(
+                "RSD tunnel connect timed out (25s) at {host}:{port}"
+            )),
+        }
+    });
+    match result {
+        Ok(inner) => {
+            if !out_services.is_null() {
+                *out_services = cstr(rsd_services_string(&inner.handshake));
+            }
+            Box::into_raw(Box::new(StikRsdSession {
+                rt,
+                inner: Mutex::new(inner),
+            }))
+        }
+        Err(e) => {
+            set_error(out_error, e);
+            ptr::null_mut()
+        }
+    }
+}
+
+/// Liveness check: lockdown.remote.trusted GetValue ProductVersion over
+/// the tunnel. 0 = tunnel truly up; fills out_services + out_version.
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_status(
+    session: *mut StikRsdSession,
+    out_services: *mut *mut c_char,
+    out_version: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    if session.is_null() {
+        set_error(out_error, "no RSD session".to_string());
+        return 1;
+    }
+    let session = &*session;
+    let mut guard = match session.inner.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            set_error(out_error, "RSD session lock poisoned".to_string());
+            return 1;
+        }
+    };
+    let services = rsd_services_string(&guard.handshake);
+    let inner = &mut *guard;
+    let result = session.rt.block_on(async {
+        let fut = async {
+            let mut lockdown =
+                idevice::lockdown::LockdownClient::connect_rsd(
+                    &mut inner.adapter,
+                    &mut inner.handshake,
+                )
+                .await
+                .map_err(|e| format!("lockdown.remote.trusted connect failed: {e:?}"))?;
+            let v = lockdown
+                .get_value(Some("ProductVersion"), None)
+                .await
+                .map_err(|e| format!("lockdown GetValue failed: {e:?}"))?;
+            Ok::<String, String>(
+                v.as_string().map(|s| s.to_string()).unwrap_or_else(|| format!("{v:?}")),
+            )
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(10), fut).await {
+            Ok(r) => r,
+            Err(_) => Err("RSD status timed out (10s)".to_string()),
+        }
+    });
+    match result {
+        Ok(version) => {
+            if !out_services.is_null() {
+                *out_services = cstr(services);
+            }
+            if !out_version.is_null() {
+                *out_version = cstr(version);
+            }
+            0
+        }
+        Err(e) => {
+            set_error(out_error, e);
+            1
+        }
+    }
+}
+
+/// Mount Personalized DDI from local files over the tunnel.
+/// Already-mounted (LookupImage hits) is success with out_info noting it.
+/// After a fresh mount the RSD handshake is redone so newly appeared
+/// services (debugproxy) show up. Returns 0 on mounted/already-mounted.
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_mount_ddi(
+    session: *mut StikRsdSession,
+    image_path: *const c_char,
+    trustcache_path: *const c_char,
+    manifest_path: *const c_char,
+    out_info: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    if session.is_null() {
+        set_error(out_error, "no RSD session".to_string());
+        return 1;
+    }
+    let image_path = opt_str(image_path, "");
+    let trustcache_path = opt_str(trustcache_path, "");
+    let manifest_path = opt_str(manifest_path, "");
+    let session = &*session;
+    let mut guard = match session.inner.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            set_error(out_error, "RSD session lock poisoned".to_string());
+            return 1;
+        }
+    };
+    let inner = &mut *guard;
+    let result = session.rt.block_on(async {
+        let fut = async {
+            let mut mounter = ImageMounter::connect_rsd(
+                &mut inner.adapter,
+                &mut inner.handshake,
+            )
+            .await
+            .map_err(|e| format!("mobile_image_mounter connect failed: {e:?}"))?;
+            match mounter.lookup_image("Personalized").await {
+                Ok(_) => return Ok::<String, String>("already mounted".to_string()),
+                Err(IdeviceError::NotFound) => {}
+                Err(e) => {
+                    return Err(format!("LookupImage(Personalized) failed: {e:?}"));
+                }
+            }
+            let image = tokio::fs::read(&image_path)
+                .await
+                .map_err(|e| format!("read Image.dmg failed: {e}"))?;
+            let trust_cache = tokio::fs::read(&trustcache_path)
+                .await
+                .map_err(|e| format!("read trustcache failed: {e}"))?;
+            let build_manifest = tokio::fs::read(&manifest_path)
+                .await
+                .map_err(|e| format!("read BuildManifest.plist failed: {e}"))?;
+            let mut lockdown =
+                idevice::lockdown::LockdownClient::connect_rsd(
+                    &mut inner.adapter,
+                    &mut inner.handshake,
+                )
+                .await
+                .map_err(|e| format!("lockdown connect for UniqueChipID failed: {e:?}"))?;
+            let chip = lockdown
+                .get_value(Some("UniqueChipID"), None)
+                .await
+                .map_err(|e| format!("GetValue UniqueChipID failed: {e:?}"))?;
+            let unique_chip_id = chip
+                .as_unsigned_integer()
+                .ok_or_else(|| format!("UniqueChipID not an unsigned integer: {chip:?}"))?;
+            mounter
+                .mount_personalized_rsd(
+                    &mut inner.adapter,
+                    &mut inner.handshake,
+                    image,
+                    trust_cache,
+                    &build_manifest,
+                    None,
+                    unique_chip_id,
+                )
+                .await
+                .map_err(|e| format!("mount_personalized_rsd failed: {e:?}"))?;
+            // Refresh handshake so post-mount services appear.
+            let rsd_stream = inner
+                .adapter
+                .connect(inner.rsd_port)
+                .await
+                .map_err(|e| format!("RSD re-handshake stream failed: {e}"))?;
+            inner.handshake = RsdHandshake::new(rsd_stream)
+                .await
+                .map_err(|e| format!("RSD re-handshake failed: {e:?}"))?;
+            inner.debug = None;
+            Ok::<String, String>("mounted".to_string())
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(240), fut).await {
+            Ok(r) => r,
+            Err(_) => Err("DDI mount timed out (240s)".to_string()),
+        }
+    });
+    match result {
+        Ok(info) => {
+            if !out_info.is_null() {
+                *out_info = cstr(info);
+            }
+            0
+        }
+        Err(e) => {
+            set_error(out_error, e);
+            1
+        }
+    }
+}
+
+async fn rsd_debug_client(
+    inner: &mut StikRsdInner,
+) -> Result<&mut DebugProxyClient<Box<dyn ReadWrite>>, String> {
+    if inner.debug.is_none() {
+        let client = DebugProxyClient::connect_rsd(&mut inner.adapter, &mut inner.handshake)
+            .await
+            .map_err(|e| {
+                format!(
+                    "debugproxy connect failed (DDI mounted?): {e:?}"
+                )
+            })?;
+        inner.debug = Some(client);
+    }
+    Ok(inner.debug.as_mut().unwrap())
+}
+
+/// Send one whole GDB-remote command (argv empty, packet built by
+/// idevice). Response string (may be empty) in out_response.
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_debug_send(
+    session: *mut StikRsdSession,
+    command: *const c_char,
+    out_response: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    if session.is_null() {
+        set_error(out_error, "no RSD session".to_string());
+        return 1;
+    }
+    let command = opt_str(command, "");
+    if command.is_empty() {
+        set_error(out_error, "empty debug command".to_string());
+        return 1;
+    }
+    let session = &*session;
+    let mut guard = match session.inner.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            set_error(out_error, "RSD session lock poisoned".to_string());
+            return 1;
+        }
+    };
+    let inner = &mut *guard;
+    let result = session.rt.block_on(async {
+        let fut = async {
+            let client = rsd_debug_client(inner).await?;
+            let resp = client
+                .send_command(DebugserverCommand::new(command, vec![]))
+                .await
+                .map_err(|e| format!("debugproxy send_command failed: {e:?}"))?;
+            Ok::<String, String>(resp.unwrap_or_default())
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(30), fut).await {
+            Ok(r) => r,
+            Err(_) => Err("debugproxy command timed out (30s)".to_string()),
+        }
+    });
+    match result {
+        Ok(resp) => {
+            if !out_response.is_null() {
+                *out_response = cstr(resp);
+            }
+            0
+        }
+        Err(e) => {
+            // A failed/timed-out command likely desyncs the packet
+            // stream; drop the client so the next call reconnects.
+            inner.debug = None;
+            set_error(out_error, e);
+            1
+        }
+    }
+}
+
+fn gdb_packet(payload: &str) -> Vec<u8> {
+    let checksum = payload.bytes().fold(0u8, |acc, b| acc.wrapping_add(b));
+    format!("${payload}#{checksum:02x}").into_bytes()
+}
+
+/// prepare_memory_region(addr, size): write 0x69 ('i') at the start of
+/// every 16 KiB page in [addr, addr+size) via batched M packets, the
+/// same trick StikDebug's JS host uses to fault JIT pages in.
+/// Tries QStartNoAckMode first; falls back to ack mode per packet.
+/// Returns the last packet response in out_response.
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_prepare_memory(
+    session: *mut StikRsdSession,
+    addr: u64,
+    size: u64,
+    out_response: *mut *mut c_char,
+    out_error: *mut *mut c_char,
+) -> i32 {
+    if session.is_null() {
+        set_error(out_error, "no RSD session".to_string());
+        return 1;
+    }
+    let session = &*session;
+    let mut guard = match session.inner.lock() {
+        Ok(g) => g,
+        Err(_) => {
+            set_error(out_error, "RSD session lock poisoned".to_string());
+            return 1;
+        }
+    };
+    let inner = &mut *guard;
+    let result = session.rt.block_on(async {
+        let fut = async {
+            let client = rsd_debug_client(inner).await?;
+            // Best-effort no-ack mode for the batch.
+            if !client.noack_mode {
+                if let Ok(Some(resp)) = client
+                    .send_command(DebugserverCommand::new(
+                        "QStartNoAckMode".to_string(),
+                        vec![],
+                    ))
+                    .await
+                {
+                    if resp == "OK" {
+                        client.set_ack_mode(false);
+                    }
+                }
+            }
+            let page: u64 = 0x4000;
+            let start = addr & !(page - 1);
+            let end = addr.saturating_add(size.max(1));
+            let mut last = String::new();
+            let mut p = start;
+            while p < end {
+                let payload = format!("M{p:x},1:69");
+                client
+                    .send_raw(&gdb_packet(&payload))
+                    .await
+                    .map_err(|e| format!("prepare_memory write {payload} failed: {e:?}"))?;
+                let resp = client
+                    .read_response()
+                    .await
+                    .map_err(|e| format!("prepare_memory read failed: {e:?}"))?;
+                last = resp.unwrap_or_default();
+                if last.starts_with('E') {
+                    return Err(format!(
+                        "prepare_memory {payload} rejected: {last}"
+                    ));
+                }
+                p = p.saturating_add(page);
+            }
+            Ok::<String, String>(last)
+        };
+        match tokio::time::timeout(std::time::Duration::from_secs(60), fut).await {
+            Ok(r) => r,
+            Err(_) => Err("prepare_memory timed out (60s)".to_string()),
+        }
+    });
+    match result {
+        Ok(resp) => {
+            if !out_response.is_null() {
+                *out_response = cstr(resp);
+            }
+            0
+        }
+        Err(e) => {
+            inner.debug = None;
+            set_error(out_error, e);
+            1
+        }
+    }
+}
+
+#[no_mangle]
+pub unsafe extern "C" fn stikrsd_close(session: *mut StikRsdSession) {
+    if !session.is_null() {
+        drop(Box::from_raw(session));
+    }
+}

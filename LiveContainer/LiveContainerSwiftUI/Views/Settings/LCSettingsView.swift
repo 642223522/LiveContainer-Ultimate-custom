@@ -202,8 +202,7 @@ struct LCSettingsView: View {
                     }
                 }
                 
-                LCHostSignSettingsSection()
-                LCPairingRemoteSection()
+                LCPairingSection()
                 Section {
                     NavigationLink { LCV22LanguageView() } label: { Text(LCV23T("语言设置","語言設定","Language")) }
                     NavigationLink { LCV22WallpaperSettingsView() } label: { Text(LCV23T("容器壁纸","容器桌布","Container Wallpaper")) }

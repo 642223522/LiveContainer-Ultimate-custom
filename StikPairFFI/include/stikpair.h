@@ -78,6 +78,40 @@ int32_t stikpair_direct_install(const char *host_ipv4,
 void stikpair_string_free(char *s);
 
 
+
+/* V28: persistent RSD tunnel session over RemotePairing.
+   All calls block; call off the main thread. Strings returned via
+   out_* are freed with stikpair_string_free. */
+typedef struct StikRsdSession StikRsdSession;
+
+StikRsdSession *stikrsd_connect(const char *host,
+                                uint16_t port,
+                                const uint8_t *pairing_bytes,
+                                size_t pairing_len,
+                                const char *hostname,
+                                char **out_services,
+                                char **out_error);
+int32_t stikrsd_status(StikRsdSession *session,
+                       char **out_services,
+                       char **out_version,
+                       char **out_error);
+int32_t stikrsd_mount_ddi(StikRsdSession *session,
+                          const char *image_path,
+                          const char *trustcache_path,
+                          const char *manifest_path,
+                          char **out_info,
+                          char **out_error);
+int32_t stikrsd_debug_send(StikRsdSession *session,
+                           const char *command,
+                           char **out_response,
+                           char **out_error);
+int32_t stikrsd_prepare_memory(StikRsdSession *session,
+                               uint64_t addr,
+                               uint64_t size,
+                               char **out_response,
+                               char **out_error);
+void stikrsd_close(StikRsdSession *session);
+
 #ifdef __cplusplus
 }
 #endif

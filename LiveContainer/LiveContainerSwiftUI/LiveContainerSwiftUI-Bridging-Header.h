@@ -16,5 +16,8 @@
 #include "MultitaskSupport/PiPManager.h"
 #include "MultitaskSupport/VirtualWindowsHostView.h"
 #include "../LiveContainer/FoundationPrivate.h"
+// V28: RSD tunnel / DDI / debugproxy FFI (static xcframework copied
+// into Dependencies by CI before archive; linked in Frameworks phase).
+#include "../Dependencies/StikPairFFI.xcframework/ios-arm64/Headers/stikpair.h"
 
 #endif /* LiveContainerSwiftUI_Bridging_Header_h_h */

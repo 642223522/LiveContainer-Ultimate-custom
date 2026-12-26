@@ -690,7 +690,8 @@ struct LCV22BoltIcon: View {
     /// check (>30s) so the icon reflects reality without manual taps.
     var isReachable: Bool = false
     @ObservedObject private var pairing = LCPairingManager.shared
-    private var glow: Bool { pairing.isChannelLive }
+    @ObservedObject private var rsd = LCRSDJITManager.shared
+    private var glow: Bool { pairing.isChannelLive || rsd.isConnected }
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
@@ -707,11 +708,12 @@ struct LCV22BoltIcon: View {
             .shadow(color: glow ? Color.orange.opacity(0.8) : Color.clear, radius: glow ? 6 : 0, x: 0, y: 1)
             .opacity(glow ? 1 : 0.55)
         }
-        .accessibilityLabel(pairing.isChannelLive
-            ? "JIT，通道已通（\(pairing.effectiveChannel.label)）"
-            : "JIT，通道未通")
+        .accessibilityLabel(glow ? "JIT，通道已通" : "JIT，通道未通")
         .onAppear {
-            Task { await pairing.refreshChannelsIfStale() }
+            Task {
+                await pairing.refreshChannelsIfStale()
+                await rsd.refreshIfStale()
+            }
         }
     }
 }
@@ -744,6 +746,7 @@ struct LCV22JITPageView: View {
             // V24: patches do NOT live in the ⚡️ page — they are
             // the top-toolbar module next to ⚡️.
             // V25: DDI pull-to-local lives in ⚡️.
+            LCRSDSection()
             LCChannelCheckSection()
             LCDDISection()
         }

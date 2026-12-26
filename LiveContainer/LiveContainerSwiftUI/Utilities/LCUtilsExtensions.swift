@@ -363,6 +363,17 @@ extension LCUtils {
             let effectiveScript = (script?.isEmpty == false)
                 ? (script ?? "")
                 : LCV24ResolvedJITScript(perAppID: nil, localBase64: nil).base64
+            // V28: 内置 JIT + 远程配对 = 宿主内 RSD attach 本进程
+            // （经典模式客人随后同 pid 接管），不跳外部 StikDebug。
+            if jitEnabler == .BuiltInScript,
+               await MainActor.run(body: { LCRSDJITManager.shared.hasRemotePairing }) {
+                onServerMessage?("内置 JIT：RSD 隧道连接/挂载 DDI/attach 中…")
+                let ok = await LCRSDJITManager.shared.attach(
+                    pid: Int(getpid()), scriptBase64: effectiveScript)
+                onServerMessage?(ok ? "JIT 已 attach，点右上角启动。"
+                                    : "JIT attach 失败，看 ⚡️ 页远程 JIT 状态。")
+                return ok
+            }
             var components = URLComponents()
             components.scheme = "stikjit"
             components.host = "enable-jit"

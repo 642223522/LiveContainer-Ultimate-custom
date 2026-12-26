@@ -1366,6 +1366,21 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 let effectiveScript = (script?.isEmpty == false)
                     ? (script ?? "")
                     : LCV24ResolvedJITScript(perAppID: nil, localBase64: nil).base64
+                // V28: 内置 JIT + 远程配对 = 宿主内 RSD attach 客人 pid。
+                if jitEnabler == .BuiltInScript,
+                   LCRSDJITManager.shared.hasRemotePairing {
+                    Task {
+                        let ok = await LCRSDJITManager.shared.attach(
+                            pid: pid, scriptBase64: effectiveScript)
+                        if !ok {
+                            await MainActor.run {
+                                errorInfo = "JIT attach 失败：\(LCRSDJITManager.shared.state.label)"
+                                errorShow = true
+                            }
+                        }
+                    }
+                    return
+                }
                 var components = URLComponents()
                 components.scheme = "stikjit"
                 components.host = "enable-jit"
