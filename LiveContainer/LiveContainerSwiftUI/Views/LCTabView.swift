@@ -21,10 +21,13 @@ struct LCTabView: View {
     @State var shouldToggleMainWindowOpen = false
     @Environment(\.scenePhase) var scenePhase
     @StateObject var downloadHelper = DownloadHelper()
+    // V39: 扩展正在播放外壳状态（迷你条/全屏承载全局挂载）
+    @ObservedObject var extensionShellState = LCExtensionShellState.shared
 
     let pub = NotificationCenter.default.publisher(for: UIScene.didDisconnectNotification)
     
     var body: some View {
+        ZStack {
         TabView(selection: $sharedModel.selectedTab) {
             LCAppListView()
                 .tabItem {
@@ -36,6 +39,22 @@ struct LCTabView: View {
                     Label("lc.tabView.settings".loc, systemImage: "gearshape.fill")
                 }
                 .tag(LCTabIdentifier.settings)
+        }
+        // V39: 照 Gnoix ContentView 全局挂载正在播放承载：
+        // 全屏播放器 presenter 常驻，迷你条有曲目时悬浮底栏上方。
+        // tick 变化（模块打开后 refresh）触发重读注册表。
+        if extensionShellState.tick >= 0,
+           let nowPlaying = LCExtensionShellState.shared.nowPlayingProvider {
+            LCExtensionEnvironmentRoot { nowPlaying.makeFullPlayerPresenter() }
+            if extensionShellState.hasTrack {
+                VStack {
+                    Spacer()
+                    LCExtensionEnvironmentRoot { nowPlaying.makeMiniPlayerView() }
+                        .padding(.bottom, 50)
+                }
+                .ignoresSafeArea(.keyboard)
+            }
+        }
         }
         .downloadAlert(helper: downloadHelper)
         .environmentObject(downloadHelper)

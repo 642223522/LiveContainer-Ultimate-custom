@@ -25,6 +25,7 @@
 		F70000000000000000000011 /* Kingfisher.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F70000000000000000000002 /* Kingfisher.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		F80000000000000000000011 /* ZIPFoundation.framework in Embed Frameworks */ = {isa = PBXBuildFile; fileRef = F80000000000000000000002 /* ZIPFoundation.framework */; settings = {ATTRIBUTES = (CodeSignOnCopy, RemoveHeadersOnCopy, ); }; };
 		F60000000000000000000012 /* GnoixPluginKit.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F60000000000000000000002 /* GnoixPluginKit.framework */; };
+		F60000000000000000000015 /* Kingfisher.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F70000000000000000000002 /* Kingfisher.framework */; };
 		F70000000000000000000012 /* Kingfisher.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F70000000000000000000002 /* Kingfisher.framework */; };
 		F80000000000000000000012 /* ZIPFoundation.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = F80000000000000000000002 /* ZIPFoundation.framework */; };
 		E1292C052DCA3EF00065E12D /* LiveContainerShared.framework in Frameworks */ = {isa = PBXBuildFile; fileRef = E1292BD62DCA3B660065E12D /* LiveContainerShared.framework */; };
@@ -396,6 +397,7 @@
 			isa = PBXFrameworksBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				F60000000000000000000015 /* Kingfisher.framework in Frameworks */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -778,6 +780,7 @@
 			buildRules = (
 			);
 			dependencies = (
+				F60000000000000000000016 /* PBXTargetDependency */,
 			);
 			fileSystemSynchronizedGroups = (
 				F60000000000000000000003 /* GnoixPluginKit */,
@@ -1192,6 +1195,12 @@
 			name = ZIPFoundation;
 			target = F80000000000000000000001 /* ZIPFoundation */;
 			targetProxy = F80000000000000000000014 /* PBXContainerItemProxy */;
+		};
+		F60000000000000000000016 /* PBXTargetDependency */ = {
+			isa = PBXTargetDependency;
+			name = Kingfisher;
+			target = F70000000000000000000001 /* Kingfisher */;
+			targetProxy = F70000000000000000000014 /* PBXContainerItemProxy */;
 		};
 /* End PBXTargetDependency section */
 

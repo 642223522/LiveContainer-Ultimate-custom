@@ -1,5 +1,6 @@
 import Foundation
 import SwiftUI
+import Kingfisher
 import Darwin
 
 // MARK: - 存储分类定义
@@ -360,6 +361,10 @@ public final class StorageManager: ObservableObject {
         
         await withCheckedContinuation { continuation in
             DispatchQueue.global(qos: .userInitiated).async {
+                // 1. 清理 Kingfisher 磁盘与内存缓存
+                ImageCache.default.clearDiskCache()
+                ImageCache.default.clearMemoryCache()
+                
                 // 2. 清理 URLCache
                 URLCache.shared.removeAllCachedResponses()
                 
@@ -781,6 +786,12 @@ public final class StorageManager: ObservableObject {
     private nonisolated static func calculateMediaCaches() -> (size: Int64, count: Int) {
         var total: Int64 = 0
         var count: Int = 0
+        
+        // 1. Kingfisher 磁盘缓存大小
+        if let kfSize = try? ImageCache.default.diskStorage.totalSize() {
+            total += Int64(kfSize)
+            count += 1
+        }
         
         // 2. URLCache 大小
         let urlCacheUsage = Int64(URLCache.shared.currentDiskUsage)

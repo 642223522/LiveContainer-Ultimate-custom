@@ -2,10 +2,11 @@ import Foundation
 import UIKit
 import ImageIO
 import CommonCrypto
+import Kingfisher
 
 /// 自动解密图片处理器 (支持 AES-128-CBC 等加密图源，并支持解密后安全下采样)
 /// 当图片为加密数据时自动识别并解密，正常图片直接透传或按需安全下采样，确保零报错与高帧率
-public struct AutoDecryptImageProcessor { // V35: Kingfisher conformance dropped (host has no Kingfisher); type/init/registerKey kept
+public struct AutoDecryptImageProcessor: ImageProcessor {
     public static let `default` = AutoDecryptImageProcessor()
     public static let poster = AutoDecryptImageProcessor(maxPixelSize: 640)
     public static let banner = AutoDecryptImageProcessor(maxPixelSize: 1200)
@@ -54,21 +55,38 @@ public struct AutoDecryptImageProcessor { // V35: Kingfisher conformance dropped
         }
     }
     
-    /// V35: data-based equivalent of the Kingfisher ImageProcessor entry.
-    public func process(data: Data, scale: CGFloat = 1) -> UIImage? {
-        let resolvedData: Data
-        if isRecognizedImageFormat(data) {
-            resolvedData = data
-        } else if let decrypted = tryDecryptImageData(data) {
-            resolvedData = decrypted
-        } else {
-            resolvedData = data
+    public func process(item: ImageProcessItem, options: KingfisherParsedOptionsInfo) -> KFCrossPlatformImage? {
+        let createOptions = ImageCreatingOptions(
+            scale: options.scaleFactor,
+            duration: 0.0,
+            preloadAll: options.preloadAllAnimationData,
+            onlyFirstFrame: options.onlyLoadFirstFrame
+        )
+        switch item {
+        case .image(let image):
+            return image.kf.scaled(to: options.scaleFactor)
+            
+        case .data(let data):
+            // 1. 解析出可读的图片二进制（标准图片直通；非标准尝试 AES 解密）
+            let resolvedData: Data
+            if isRecognizedImageFormat(data) {
+                resolvedData = data
+            } else if let decrypted = tryDecryptImageData(data) {
+                resolvedData = decrypted
+            } else {
+                resolvedData = data
+            }
+
+            // 2. 仅对标准静态大图按需安全下采样，避免 CGImageSourceCreateThumbnailAtIndex 报错刷屏
+            if let maxPixelSize,
+               isRecognizedImageFormat(resolvedData),
+               let downsampled = safeDownsample(data: resolvedData, maxPixelSize: maxPixelSize, scale: options.scaleFactor) {
+                return downsampled
+            }
+
+            // 3. 常规解码兜底
+            return KingfisherWrapper.image(data: resolvedData, options: createOptions)
         }
-        if let maxPixelSize, isRecognizedImageFormat(resolvedData),
-           let downsampled = safeDownsample(data: resolvedData, maxPixelSize: maxPixelSize, scale: scale) {
-            return downsampled
-        }
-        return UIImage(data: resolvedData, scale: scale)
     }
 
     private func tryDecryptImageData(_ data: Data) -> Data? {

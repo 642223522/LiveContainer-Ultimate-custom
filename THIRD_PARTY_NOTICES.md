@@ -40,10 +40,9 @@ V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保�
   作为同名 `GnoixPluginKit.framework` target 构建并嵌入 IPA `Frameworks/`，
   使既有 .gnoixplugin 的 ABI 依赖可解析。构建设置对齐上游
   （BUILD_LIBRARY_FOR_DISTRIBUTION=YES、Swift 5.0、iOS 16.0）。
-- V35 修改：去掉 Kingfisher 依赖两处（`AutoDecryptImageProcessor` 保留
-  类型/init/registerKey，入口改为 data 版 process；`StorageManager`
-  去掉 Kingfisher 缓存清理/统计）。V38 起宿主内嵌 Kingfisher（见下），
-  插件的 Kingfisher 依赖可解析；PluginKit 两处剥离保持兼容不恢复。
+- V35 修改：去掉 Kingfisher 依赖两处。V39 起宿主内嵌 Kingfisher，
+  两处恢复上游原版并给 GnoixPluginKit target 链接 Kingfisher
+  （照 Gnoix Podfile），契约层与上游逐文件一致（仅许可文件名不同）。
 - 扩展加载流程（`LiveContainerSwiftUI/ExtensionsV35/LCExtensions.swift`）
   借鉴 Gnoix `PluginHost/ModulePluginLoader.swift`（AGPL-3.0）：
   apiVersion 闸门、私有依赖预载、dlopen、入口类解析、注册校验；
@@ -82,8 +81,13 @@ V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保�
 
 ## V39 外壳装配（Gnoix AGPL-3.0 语义借鉴）
 - 扩展模块视图/设置页环境注入（ThemeManager/UserPreferencesManager/
-  aggregatedEnvironmentObjects）、模块弹层挂载、路由
-  （搜索/历史转弹层、设置切页签）与 WKWebView 网页播放面，
-  照 Gnoix `SceneDelegate`/`ContentView`/`ModuleEnvironmentRoot`/
-  `ShellModuleRouter`/`WebPlayerSurfaceProvider` 的装配语义
-  自行实现于 `ExtensionsV35/LCExtensions.swift`，未整文件搬运。
+  aggregatedEnvironmentObjects + locale/强调色/配色）、模块弹层
+  挂载、路由（搜索/历史转弹层、设置切页签）、WKWebView 网页
+  播放面、正在播放迷你条/全屏承载全局挂载、生命周期激活/挂起、
+  方向仲裁、内存警告广播、Kingfisher 全局配置（缓存上限/超时/
+  自签图源放行/自动解密处理器）、模块备份导出导入、上下文服务
+  对齐（偏好前缀/存储路径/主题/日志），照 Gnoix
+  `SceneDelegate`/`ContentView`/`ModuleEnvironmentRoot`/
+  `ShellModuleRouter`/`ShellServices`/`WebPlayerSurfaceProvider`/
+  `AppDelegate` 的装配语义自行实现于
+  `ExtensionsV35/LCExtensions.swift` 等，未整文件搬运。

@@ -28,6 +28,8 @@ import UIKit
 import UniformTypeIdentifiers
 import Darwin
 import WebKit
+import Combine
+import Kingfisher
 import GnoixPluginKit
 
 // MARK: - 清单
@@ -489,28 +491,32 @@ final class LCExtensionStore: ObservableObject {
         }
     }
 
-    /// Frameworks 私有依赖二进制（插件目录与主框架目录下两处）。
+    /// 私有依赖二进制（V39 递归）：插件目录下任意层级的
+    /// .framework 可执行文件与 .dylib（SnapKit/SwiftSoup/Kanna/
+    /// FeedKit/SQLite 等随包私有依赖，含嵌套 Frameworks/），
+    /// 预载与重签都覆盖；主二进制除外（调用方单独加）。
     nonisolated static func bundledDependencyBinaries(directory: URL, binaryURL: URL) -> [URL] {
         let fm = FileManager.default
         var result: [URL] = []
-        for root in [directory.appendingPathComponent("Frameworks", isDirectory: true),
-                     binaryURL.deletingLastPathComponent()
-                        .appendingPathComponent("Frameworks", isDirectory: true)] {
-            guard let items = try? fm.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
-            else { continue }
-            for item in items.sorted(by: { $0.lastPathComponent < $1.lastPathComponent }) {
-                let dep: URL?
-                if item.pathExtension == "framework" {
-                    dep = frameworkExecutable(in: item)
-                } else if item.pathExtension == "dylib" {
-                    dep = item
-                } else {
-                    dep = nil
-                }
-                if let dep, !result.contains(dep) { result.append(dep) }
+        let mainPath = binaryURL.standardizedFileURL.path
+        guard let enumerator = fm.enumerator(
+            at: directory, includingPropertiesForKeys: nil,
+            options: [.skipsHiddenFiles]) else { return result }
+        for case let item as URL in enumerator {
+            let dep: URL?
+            if item.pathExtension == "framework" {
+                dep = frameworkExecutable(in: item)
+            } else if item.pathExtension == "dylib" {
+                dep = item
+            } else {
+                dep = nil
+            }
+            if let dep, dep.standardizedFileURL.path != mainPath,
+               !result.contains(dep) {
+                result.append(dep)
             }
         }
-        return result
+        return result.sorted { $0.path < $1.path }
     }
 
     private func preloadBundledDependencies(directory: URL, binaryURL: URL) {
@@ -667,43 +673,60 @@ final class LCExtensionStore: ObservableObject {
     }
 }
 
-// MARK: - 模块上下文服务（缝合怪外壳）
+// MARK: - 模块上下文服务（缝合怪外壳，V39 对齐 Gnoix ShellServices）
 
 private final class LCExtensionPreferences: GnoixPreferencesProviding {
     private let prefix: String
-    init(moduleID: String) { prefix = "LCExtension.\(moduleID)." }
+    // 与 Gnoix ShellPreferencesService 同前缀 module.<id>.
+    init(moduleID: String) { prefix = "module.\(moduleID)." }
     func bool(forKey key: String) -> Bool { UserDefaults.standard.bool(forKey: prefix + key) }
     func integer(forKey key: String) -> Int { UserDefaults.standard.integer(forKey: prefix + key) }
     func string(forKey key: String) -> String? { UserDefaults.standard.string(forKey: prefix + key) }
     func object(forKey key: String) -> Any? { UserDefaults.standard.object(forKey: prefix + key) }
-    func set(_ value: Any?, forKey key: String) { UserDefaults.standard.set(value, forKey: prefix + key) }
+    func set(_ value: Any?, forKey key: String) {
+        if let value {
+            UserDefaults.standard.set(value, forKey: prefix + key)
+        } else {
+            UserDefaults.standard.removeObject(forKey: prefix + key)
+        }
+    }
     func removeObject(forKey key: String) { UserDefaults.standard.removeObject(forKey: prefix + key) }
 }
 
 @MainActor
 private final class LCExtensionTheme: GnoixThemeProviding {
     var accentColor: Color { .accentColor }
-    var cardCornerRadius: CGFloat { 12 }
-    var isDarkMode: Bool { UITraitCollection.current.userInterfaceStyle == .dark }
+    // GnoixLayout.cardCornerRadius = 14
+    var cardCornerRadius: CGFloat { 14 }
+    var isDarkMode: Bool {
+        switch ThemeManager.shared.currentTheme {
+        case .dark: return true
+        case .light: return false
+        default: return UITraitCollection.current.userInterfaceStyle == .dark
+        }
+    }
 }
 
 private final class LCExtensionStorage: GnoixStorageProviding {
     let dataDirectory: URL
     let cacheDirectory: URL
     init(moduleID: String) {
+        // 与 Gnoix ShellStorageService 同路径：
+        // Documents/Modules/<moduleID>/{,Cache}
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
             ?? FileManager.default.temporaryDirectory
-        let caches = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first
-            ?? FileManager.default.temporaryDirectory
         let safe = LCExtensionStore.safeDirectoryName(moduleID)
-        dataDirectory = documents.appendingPathComponent("LCExtensionData/\(safe)", isDirectory: true)
-        cacheDirectory = caches.appendingPathComponent("LCExtensionData/\(safe)", isDirectory: true)
+        dataDirectory = documents
+            .appendingPathComponent("Modules", isDirectory: true)
+            .appendingPathComponent(safe, isDirectory: true)
+        cacheDirectory = dataDirectory.appendingPathComponent("Cache", isDirectory: true)
         try? FileManager.default.createDirectory(at: dataDirectory, withIntermediateDirectories: true)
         try? FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
     }
     func currentUsageBytes() -> Int64 {
+        // 与 Gnoix 一致只统计缓存目录
         var total: Int64 = 0
-        for root in [dataDirectory, cacheDirectory] {
+        for root in [cacheDirectory] {
             guard let enumerator = FileManager.default.enumerator(
                 at: root, includingPropertiesForKeys: [.fileSizeKey]) else { continue }
             for case let url as URL in enumerator {
@@ -713,8 +736,10 @@ private final class LCExtensionStorage: GnoixStorageProviding {
         return total
     }
     func clearCache() throws {
-        try FileManager.default.removeItem(at: cacheDirectory)
-        try FileManager.default.createDirectory(at: cacheDirectory, withIntermediateDirectories: true)
+        let fm = FileManager.default
+        for url in try fm.contentsOfDirectory(at: cacheDirectory, includingPropertiesForKeys: nil) {
+            try? fm.removeItem(at: url)
+        }
     }
 }
 
@@ -725,22 +750,38 @@ private final class LCExtensionNetwork: GnoixNetworkMonitoring {
 }
 
 private final class LCExtensionLogger: GnoixLogging {
+    private let moduleTag: String
+    init(moduleID: String) { moduleTag = moduleID.capitalized }
     func log(_ message: String, level: GnoixLogLevel, tag: String) {
+        // 与 Gnoix ShellLogService 一致过滤高频生命周期日志
+        if level == .info,
+           tag == "Lifecycle" || message.contains("模块已激活") || message.contains("模块已挂起") {
+            return
+        }
         let mapped: LCV22LogLevel = level == .error ? .error : (level == .warn ? .warning : .info)
-        LCV22Log.shared.write("[\(tag)] \(message)", category: .extension, level: mapped)
+        LCV22Log.shared.write("[\(moduleTag)/\(tag)] \(message)", category: .extension, level: mapped)
+        let hostLevel: SystemLogLevel = level == .error ? .error : (level == .warn ? .warn : .info)
+        SystemLogManager.shared.log(message, level: hostLevel, tag: "\(moduleTag)/\(tag)")
     }
 }
 
 @MainActor
 enum LCExtensionContextFactory {
+    // 与 Gnoix ShellModuleContextStore 一致按模块缓存，
+    // 服务实例稳定不每次重建。
+    private static var cache: [String: GnoixModuleContext] = [:]
+
     static func make(moduleID: String) -> GnoixModuleContext {
-        GnoixModuleContext(
+        if let existing = cache[moduleID] { return existing }
+        let context = GnoixModuleContext(
             moduleID: moduleID,
             preferences: LCExtensionPreferences(moduleID: moduleID),
             theme: LCExtensionTheme(),
             storage: LCExtensionStorage(moduleID: moduleID),
             network: LCExtensionNetwork(),
-            logger: LCExtensionLogger())
+            logger: LCExtensionLogger(moduleID: moduleID))
+        cache[moduleID] = context
+        return context
     }
 }
 
@@ -754,6 +795,9 @@ struct LCExtensionsView: View {
     @State private var restartNotice: String?
     @State private var pendingReplace: (url: URL, name: String)?
     @State private var pendingDelete: LCExtensionRecord?
+    @State private var importingBackup = false
+    @State private var backupShareURL: URL?
+    @State private var backupMessage: String?
 
     var body: some View {
         NavigationView {
@@ -765,7 +809,23 @@ struct LCExtensionsView: View {
                         Label("本地导入扩展", systemImage: "square.and.arrow.down")
                     }
                 } footer: {
-                    Text("支持 .gnoixplugin、.fhgplugin、.framework 和内含扩展的 zip。扩展在宿主进程内运行，扩展自身崩溃会带崩宿主；外部动态库加载受签名限制，共享证书签的宿主可能加载失败。")
+                    Text("支持 .gnoixplugin、.fhgplugin、.framework 和内含扩展的 zip。扩展在宿主进程内运行，扩展自身崩溃会带崩宿主；外部动态库加载受签名限制，共享证书签的宿主可能加载失败。已启用已加载的扩展会出现在容器页搜索栏下方直达行，导入/启停/删除后彻底退出重启生效。")
+                }
+
+                // V39: 模块备份（ModuleBackupRegistry，照 Gnoix
+                // 备份格式 modulePayloads；只含已打开过的扩展）
+                Section(header: Text("扩展备份")) {
+                    Button {
+                        exportBackup()
+                    } label: {
+                        Label("导出扩展备份", systemImage: "square.and.arrow.up")
+                    }
+                    Button {
+                        importingBackup = true
+                        showingImporter = true
+                    } label: {
+                        Label("导入扩展备份", systemImage: "square.and.arrow.down.on.square")
+                    }
                 }
 
                 if store.records.isEmpty {
@@ -808,6 +868,20 @@ struct LCExtensionsView: View {
             } message: {
                 Text(restartNotice ?? "")
             }
+            .alert("扩展备份", isPresented: Binding(
+                get: { backupMessage != nil },
+                set: { if !$0 { backupMessage = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(backupMessage ?? "")
+            }
+            .sheet(isPresented: Binding(
+                get: { backupShareURL != nil },
+                set: { if !$0 { backupShareURL = nil } })) {
+                if let backupShareURL {
+                    ActivityViewController(activityItems: [backupShareURL])
+                }
+            }
             .fileImporter(
                 isPresented: $showingImporter,
                 allowedContentTypes: Self.importTypes,
@@ -815,7 +889,14 @@ struct LCExtensionsView: View {
             ) { result in
                 switch result {
                 case .success(let urls):
-                    if let url = urls.first { importPicked(url, replace: false) }
+                    if let url = urls.first {
+                        if importingBackup {
+                            importingBackup = false
+                            importBackup(url)
+                        } else {
+                            importPicked(url, replace: false)
+                        }
+                    }
                 case .failure(let error):
                     errorMessage = error.localizedDescription
                 }
@@ -847,7 +928,7 @@ struct LCExtensionsView: View {
     }
 
     private static var importTypes: [UTType] {
-        var types: [UTType] = [.zip, .item]
+        var types: [UTType] = [.zip, .json, .item]
         for ext in ["gnoixplugin", "fhgplugin", "framework"] {
             if let type = UTType(filenameExtension: ext) { types.append(type) }
         }
@@ -875,6 +956,51 @@ struct LCExtensionsView: View {
             .foregroundColor(.secondary)
         }
         .padding(.vertical, 2)
+    }
+
+    private func exportBackup() {
+        let payloads = ModuleBackupRegistry.shared.exportAll()
+        guard !payloads.isEmpty else {
+            backupMessage = "没有可备份的扩展数据。先打开一次对应扩展（让它注册备份），再回来导出。"
+            return
+        }
+        let root: [String: Any] = [
+            "version": 1,
+            "exportedAt": ISO8601DateFormatter().string(from: Date()),
+            "modulePayloads": payloads
+        ]
+        guard let data = try? JSONSerialization.data(
+            withJSONObject: root, options: [.prettyPrinted, .sortedKeys]) else {
+            backupMessage = "备份生成失败。"
+            return
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("缝合怪扩展备份.json")
+        do {
+            try data.write(to: url)
+            backupShareURL = url
+        } catch {
+            backupMessage = "备份写入失败：\(error.localizedDescription)"
+        }
+    }
+
+    private func importBackup(_ url: URL) {
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        guard let data = try? Data(contentsOf: url) else {
+            backupMessage = "备份文件读不了。"
+            return
+        }
+        var payloads: [String: String] = [:]
+        if let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+           let raw = root["modulePayloads"] as? [String: String] {
+            payloads = raw
+        }
+        let messages = ModuleBackupRegistry.shared.restore(
+            payloads: payloads, rawBackup: data, merge: true)
+        backupMessage = messages.isEmpty
+            ? "没有扩展认领这份备份。先打开一次对应扩展再导入，或确认备份文件没选错。"
+            : messages.joined(separator: "\n")
     }
 
     private func importPicked(_ url: URL, replace: Bool) {
@@ -1044,13 +1170,44 @@ enum LCExtensionShell {
     static let restartNotice =
         "已即时加载的扩展现在就能在扩展页打开；容器页的扩展直达行以彻底退出重启软件后为准，重启后生效。"
 
+    private static var didWarmUp = false
+
     /// 路由/播放面注入契约层访问点（weak，单例保活），幂等。
+    /// 另照 Gnoix AppDelegate 做契约单例预热与 Kingfisher 配置。
     static func installIfNeeded() {
         if GnoixRouterAccess.router == nil {
             GnoixRouterAccess.router = LCExtensionShellRouter.shared
         }
         if GnoixPlayerSurfaceRegistry.provider == nil {
             GnoixPlayerSurfaceRegistry.provider = LCExtensionWebPlayerSurface.shared
+        }
+        guard !didWarmUp else { return }
+        didWarmUp = true
+        _ = LanguageManager.shared
+        _ = SystemLogManager.shared
+        _ = NetworkMonitor.shared
+        // 主题与偏好同步（照 GnoixApp：启动以偏好为准）
+        let savedTheme = UserPreferencesManager.shared.preferences.theme
+        if ThemeManager.shared.selectedTheme != savedTheme {
+            ThemeManager.shared.setTheme(savedTheme)
+        }
+        // Kingfisher 全局配置（照 Gnoix setupKingfisher）：
+        // 缓存上限、下载超时、自签图源放行、自动解密处理器。
+        ImageCache.default.memoryStorage.config.totalCostLimit = 100 * 1024 * 1024
+        ImageCache.default.diskStorage.config.sizeLimit = 500 * 1024 * 1024
+        ImageDownloader.default.downloadTimeout = 10.0
+        ImageDownloader.default.authenticationChallengeResponder =
+            LCExtensionPermissiveImageResponder.shared
+        KingfisherManager.shared.defaultOptions = [
+            .processor(AutoDecryptImageProcessor.default)
+        ]
+        // 内存警告广播给模块（照 Gnoix AppDelegate）
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didReceiveMemoryWarningNotification,
+            object: nil, queue: .main) { _ in
+            ImageCache.default.clearMemoryCache()
+            URLCache.shared.removeAllCachedResponses()
+            ShellMemoryPressureCenter.shared.broadcast()
         }
     }
 
@@ -1106,6 +1263,72 @@ final class LCExtensionShellRouter: GnoixHostRouting {
     }
 }
 
+/// 图片下载自签/代理图源放行（照 Gnoix PermissiveImageAuthenticationChallengeResponder）。
+final class LCExtensionPermissiveImageResponder: AuthenticationChallengeResponsible {
+    static let shared = LCExtensionPermissiveImageResponder()
+
+    func downloader(
+        _ downloader: ImageDownloader,
+        didReceive challenge: URLAuthenticationChallenge
+    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        Self.disposition(for: challenge)
+    }
+
+    func downloader(
+        _ downloader: ImageDownloader,
+        task: URLSessionTask,
+        didReceive challenge: URLAuthenticationChallenge
+    ) async -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        Self.disposition(for: challenge)
+    }
+
+    private static func disposition(
+        for challenge: URLAuthenticationChallenge
+    ) -> (URLSession.AuthChallengeDisposition, URLCredential?) {
+        guard challenge.protectionSpace.authenticationMethod == NSURLAuthenticationMethodServerTrust,
+              let serverTrust = challenge.protectionSpace.serverTrust else {
+            return (.performDefaultHandling, nil)
+        }
+        SecTrustSetPolicies(serverTrust, SecPolicyCreateBasicX509())
+        return (.useCredential, URLCredential(trust: serverTrust))
+    }
+}
+
+/// 正在播放外壳状态（照 Gnoix ContentView：迷你条 + 全屏承载
+/// 全局挂载，曲目变化订阅驱动显隐）。注册表非 Observable，
+/// 模块打开后 refresh() 触发根视图重读 nowPlaying。
+@MainActor
+final class LCExtensionShellState: ObservableObject {
+    static let shared = LCExtensionShellState()
+    @Published private(set) var hasTrack = false
+    @Published private(set) var tick = 0
+    private var cancellable: AnyCancellable?
+    private weak var subscribedProvider: AnyObject?
+
+    private init() {}
+
+    var nowPlayingProvider: GnoixNowPlayingProviding? {
+        ModuleRegistry.shared.nowPlaying
+    }
+
+    func refresh() {
+        tick += 1
+        guard let nowPlaying = ModuleRegistry.shared.nowPlaying else {
+            hasTrack = false
+            return
+        }
+        if subscribedProvider !== nowPlaying {
+            subscribedProvider = nowPlaying
+            cancellable = nowPlaying.trackChangedPublisher
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] hasTrack in
+                    self?.hasTrack = hasTrack
+                }
+        }
+        hasTrack = nowPlaying.hasTrack
+    }
+}
+
 /// 网页播放面（照 Gnoix WebPlayerSurfaceProvider：WKWebView）。
 @MainActor
 final class LCExtensionWebPlayerSurface: GnoixPlayerSurfaceProviding {
@@ -1142,6 +1365,8 @@ private struct LCExtensionWebPlayerView: UIViewRepresentable {
 struct LCExtensionEnvironmentRoot<Content: View>: View {
     private let content: Content
     private let mountOverlays: Bool
+    @ObservedObject private var themeManager = ThemeManager.shared
+    @ObservedObject private var languageManager = LanguageManager.shared
 
     init(mountOverlays: Bool = false, @ViewBuilder content: () -> Content) {
         self.mountOverlays = mountOverlays
@@ -1164,6 +1389,10 @@ struct LCExtensionEnvironmentRoot<Content: View>: View {
                 }
             }
         }
+        // 照 Gnoix 根视图：语言 locale、主题强调色与配色方案
+        .environment(\.locale, languageManager.currentLocale)
+        .accentColor(themeManager.getAccentColor())
+        .preferredColorScheme(themeManager.currentTheme)
     }
 }
 
@@ -1180,6 +1409,10 @@ struct LCExtensionModuleView: View {
             .onAppear {
                 LCExtensionShell.logOpenStep("激活", moduleID: moduleID)
                 ModuleRegistry.shared.notifyActivated(id: moduleID)
+                LCExtensionShellState.shared.refresh()
+            }
+            .onDisappear {
+                ModuleRegistry.shared.notifyDeactivated(id: moduleID)
             }
     }
 

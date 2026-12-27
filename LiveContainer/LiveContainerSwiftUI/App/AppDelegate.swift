@@ -1,6 +1,7 @@
 import UIKit
 import SwiftUI
 import Intents
+import GnoixPluginKit
 
 @objc class AppDelegate: UIResponder, UIApplicationDelegate {
         
@@ -41,6 +42,19 @@ import Intents
         return true
     }
     
+    // V39: 扩展方向仲裁（照 Gnoix AppDelegate）：模块声明的
+    // 方向诉求优先（如视频全屏锁横屏），无诉求保持原有策略。
+    func application(_ application: UIApplication, supportedInterfaceOrientationsFor window: UIWindow?) -> UIInterfaceOrientationMask {
+        if let moduleMask = ShellOrientationArbiter.shared.resolvedOrientation(),
+           moduleMask != .portrait {
+            return moduleMask
+        }
+        if UIDevice.current.userInterfaceIdiom == .pad {
+            return .all
+        }
+        return .allButUpsideDown
+    }
+
     func application(_ application: UIApplication, configurationForConnecting connectingSceneSession: UISceneSession, options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: nil, sessionRole: connectingSceneSession.role)
         configuration.delegateClass = SceneDelegate.self
