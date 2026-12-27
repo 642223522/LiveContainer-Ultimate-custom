@@ -48,7 +48,6 @@ struct LCHostSignView: View {
     @ObservedObject private var pool = LCAnisetteNodePool.shared
     @State private var email = ""
     @State private var password = ""
-    @State private var code = ""
 
     var body: some View {
         List {
@@ -90,6 +89,16 @@ struct LCHostSignView: View {
         }
         .navigationTitle("Apple ID")
         .navigationBarTitleDisplayMode(.inline)
+        // V42: 2FA 弹窗（先选发送方式，选完发码，弹窗内输码）。
+        .sheet(item: Binding(
+            get: { sign.twoFactorPrompt.map { LCTwoFactorSheetItem(prompt: $0) } },
+            set: { if $0 == nil { sign.respondTwoFactor(.abort) } }
+        )) { item in
+            LCTwoFactorSheet(prompt: item.prompt) { response in
+                sign.respondTwoFactor(response)
+            }
+            .interactiveDismissDisabled(true)
+        }
     }
 
     private var currentNodeLabel: String {
@@ -115,21 +124,6 @@ struct LCHostSignView: View {
                 .disableAutocorrection(true)
             SecureField("密码（只进 SRP，不保存）", text: $password)
                 .textContentType(.password)
-            if sign.awaitingTwoFactor {
-                HStack {
-                    TextField("6 位验证码", text: $code)
-                        .keyboardType(.numberPad)
-                        .textContentType(.oneTimeCode)
-                    Button("提交验证码") {
-                        sign.submitTwoFactorCode(code)
-                        code = ""
-                    }
-                    .disabled(code.filter(\.isNumber).count != 6)
-                }
-                Button("取消登录", role: .cancel) {
-                    sign.submitTwoFactorCode(nil)
-                }
-            }
             if password.isEmpty, !sign.busy {
                 Text("先输入密码才能登录。").font(.caption).foregroundColor(.secondary)
             }
@@ -285,5 +279,112 @@ struct LCAnisetteNodeListView: View {
         .task { await pool.checkHealth() }
         .navigationTitle("Anisette 节点")
         .navigationBarTitleDisplayMode(.inline)
+    }
+}
+
+
+/// sheet(item:) 包装：prompt 内容变了（发码/报错）要换新弹窗状态。
+private struct LCTwoFactorSheetItem: Identifiable {
+    let prompt: LCTwoFactorPrompt
+    var id: String {
+        "\(prompt.sentDescription ?? "-")|\(prompt.lastError ?? "-")|\(prompt.numbers.map(\.id))"
+    }
+}
+
+/// V42 2FA 弹窗，照 SideStore/SideInstaller 形态：先选验证码发到
+/// 哪里（受信任设备 / 受信任电话短信 / 语音），选完才发码；发了
+/// 之后弹窗内输 6 位码提交，可重发/换方式/取消。验证码只进内存。
+private struct LCTwoFactorSheet: View {
+    let prompt: LCTwoFactorPrompt
+    let respond: (LCTwoFactorResponse) -> Void
+    @State private var code = ""
+    @FocusState private var codeFocused: Bool
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if let error = prompt.lastError {
+                    Section {
+                        Text(error).font(.subheadline).foregroundColor(.red)
+                    }
+                }
+                if let sent = prompt.sentDescription {
+                    Section {
+                        Text("验证码已发送到\(sent)，输入 6 位验证码。")
+                            .font(.subheadline)
+                        TextField("6 位验证码", text: $code)
+                            .keyboardType(.numberPad)
+                            .textContentType(.oneTimeCode)
+                            .font(.title3.monospacedDigit())
+                            .focused($codeFocused)
+                            .onChange(of: code) { newValue in
+                                code = String(newValue.filter(\.isNumber).prefix(6))
+                            }
+                        Button("提交验证码") {
+                            respond(.submitCode(code))
+                            code = ""
+                        }
+                        .disabled(code.count != 6)
+                        Button("没收到，重新发送") { respond(.resend) }
+                    } header: {
+                        Text("输入验证码")
+                    }
+                    Section {
+                        methodButtons
+                    } header: {
+                        Text("换个方式发送")
+                    }
+                } else {
+                    Section {
+                        methodButtons
+                    } header: {
+                        Text("验证码发到哪里")
+                    } footer: {
+                        Text("选完才发送。受信任设备会弹出 Apple 的验证码窗口；短信/语音发到账号的受信任电话。")
+                    }
+                }
+                Section {
+                    Button("取消登录", role: .destructive) { respond(.abort) }
+                }
+            }
+            .navigationTitle("双重认证")
+            .navigationBarTitleDisplayMode(.inline)
+            .onAppear { if prompt.sentDescription != nil { codeFocused = true } }
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    @ViewBuilder
+    private var methodButtons: some View {
+        Button {
+            respond(.sendToDevices)
+        } label: {
+            Label("发送到受信任设备", systemImage: "iphone.and.arrow.forward")
+        }
+        ForEach(prompt.numbers) { number in
+            if number.pushMode == "voice" {
+                Button {
+                    respond(.callNumber(numberID: number.id))
+                } label: {
+                    Label("语音播报到 \(number.label)", systemImage: "phone.arrow.up.right")
+                }
+            } else {
+                Button {
+                    respond(.sendSMS(numberID: number.id))
+                } label: {
+                    Label("短信发送到 \(number.label)", systemImage: "message")
+                }
+                Button {
+                    respond(.callNumber(numberID: number.id))
+                } label: {
+                    Label("语音播报到 \(number.label)", systemImage: "phone.arrow.up.right")
+                }
+            }
+        }
+        if prompt.numbers.isEmpty {
+            Text("没拿到受信任电话列表，只能发到受信任设备。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
     }
 }

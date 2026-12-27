@@ -33,12 +33,37 @@ enum LCHostSignError: LocalizedError {
     }
 }
 
+/// V42 照 SideInstaller/isideload 上游 2FA 形态：需要验证码时先弹窗
+/// 让用户选发送方式（受信任设备 / 受信任电话短信或语音），选完才发码，
+/// 弹窗内输码提交；可重发/换方式/取消。回调每步调一次，带当前状态。
+struct LCTrustedNumber: Identifiable, Equatable {
+    let id: Int
+    let label: String        // Apple 返回的打码号码，如 ••• ••• 1234
+    let pushMode: String     // sms / voice（座机为 voice）
+}
+
+struct LCTwoFactorPrompt: Equatable {
+    var numbers: [LCTrustedNumber] = []
+    /// 码已发到哪里（nil = 还没发，先选方式）。
+    var sentDescription: String?
+    var lastError: String?
+}
+
+enum LCTwoFactorResponse {
+    case submitCode(String)
+    case sendToDevices
+    case sendSMS(numberID: Int)
+    case callNumber(numberID: Int)
+    case resend
+    case abort
+}
+
 /// GSA 登录/续签后端接缝。实现方负责 SRP、2FA、证书/App ID 门户调用，
-/// Anisette 头由调用方备好传入。2FA 回调：自动选首选方式后向 UI 要码。
+/// Anisette 头由调用方备好传入。
 protocol LCHostSignAuthBackend {
     func signIn(email: String, password: String,
                 anisette: LCAnisetteHeaders,
-                twoFactorCode: @escaping () async -> String?) async throws -> LCHostSession
+                twoFactorPrompt: @escaping (LCTwoFactorPrompt) async -> LCTwoFactorResponse) async throws -> LCHostSession
     /// 用已有票据续签宿主自身（刷新签名），返回新到期时间。
     func refresh(session: LCHostSession,
                  anisette: LCAnisetteHeaders) async throws -> Date
@@ -47,7 +72,7 @@ protocol LCHostSignAuthBackend {
 /// 占位后端：合并前明确报错，不假装登录成功。
 struct LCUnwiredAuthBackend: LCHostSignAuthBackend {
     func signIn(email: String, password: String, anisette: LCAnisetteHeaders,
-                twoFactorCode: @escaping () async -> String?) async throws -> LCHostSession {
+                twoFactorPrompt: @escaping (LCTwoFactorPrompt) async -> LCTwoFactorResponse) async throws -> LCHostSession {
         throw LCHostSignError.backendNotWired
     }
     func refresh(session: LCHostSession, anisette: LCAnisetteHeaders) async throws -> Date {
@@ -83,10 +108,11 @@ final class LCHostSignManager: ObservableObject {
     @Published var lastError: String?
     /// V39: 登录/刷新过程可见状态（界面不跳回，逐步显示）。
     @Published private(set) var statusText: String?
-    @Published private(set) var awaitingTwoFactor = false
+    /// V42: 非 nil 时 ID 页弹 2FA 窗口（选发送方式/输码）。
+    @Published private(set) var twoFactorPrompt: LCTwoFactorPrompt?
     private var cancelRequested = false
-    func cancelSignIn() { cancelRequested = true; submitTwoFactorCode(nil) }
-    private var twoFactorContinuation: CheckedContinuation<String?, Never>?
+    func cancelSignIn() { cancelRequested = true; respondTwoFactor(.abort) }
+    private var twoFactorContinuation: CheckedContinuation<LCTwoFactorResponse, Never>?
     /// 重装后 Keychain 残留的旧票据：首次启动提示用户选继续/清除（修 V20）。
     @Published var hasStaleSessionPrompt = false
     @Published var threshold: LCRefreshThreshold {
@@ -158,8 +184,8 @@ final class LCHostSignManager: ObservableObject {
                             statusText = "正在验证账号（\(node.name)，身份 \(identity)/20）…"
                             let newSession = try await backend.signIn(
                                 email: email, password: password, anisette: anisette,
-                                twoFactorCode: { [weak self] in
-                                    await self?.requestTwoFactorCode()
+                                twoFactorPrompt: { [weak self] prompt in
+                                    await self?.presentTwoFactorPrompt(prompt) ?? .abort
                                 })
                             persist(newSession)
                             hasStaleSessionPrompt = false
@@ -208,20 +234,22 @@ final class LCHostSignManager: ObservableObject {
         // password 是值类型参数，函数返回即释放；全程不落盘、不上传
     }
 
-    private func requestTwoFactorCode() async -> String? {
-        statusText = "验证码已发送到受信任设备，请输入 6 位验证码"
-        awaitingTwoFactor = true
-        let code = await withCheckedContinuation { continuation in
+    private func presentTwoFactorPrompt(_ prompt: LCTwoFactorPrompt) async -> LCTwoFactorResponse {
+        statusText = prompt.sentDescription.map { "验证码已发送到\($0)，在弹窗里输入" }
+            ?? "需要双重认证，在弹窗里选验证码发到哪里"
+        twoFactorPrompt = prompt
+        let response = await withCheckedContinuation { continuation in
             twoFactorContinuation = continuation
         }
-        awaitingTwoFactor = false
-        statusText = "正在校验验证码…"
-        return code
+        twoFactorPrompt = nil
+        statusText = "处理双重认证…"
+        return response
     }
 
-    func submitTwoFactorCode(_ code: String?) {
-        twoFactorContinuation?.resume(returning: code)
+    func respondTwoFactor(_ response: LCTwoFactorResponse) {
+        twoFactorContinuation?.resume(returning: response)
         twoFactorContinuation = nil
+        twoFactorPrompt = nil
     }
 
     /// 登出：删全部会话票据含钥匙串 adi.pb 身份（V39 规格）。

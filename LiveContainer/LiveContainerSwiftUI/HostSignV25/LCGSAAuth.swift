@@ -12,7 +12,10 @@
 //   corecrypto 约定：x 不含用户名 x = H(salt ‖ H(":" ‖ P))，M1 含 H(用户名)，
 //   N/g/A/B/S 全部 PAD 到 256 字节，salt 按服务器原样字节哈希（不经整数往返）；
 //   spd 用 HMAC-SHA256(K, "extra data key:" / "extra data iv:") 派生 AES-256-CBC 解密；
-//   2FA：GET /auth/verify/trusteddevice 推送，GET GsService2/validate 带 security-code 头校验。
+//   2FA（V42 全形态）：GET /auth 读受信任号码，弹窗先选发送方式；
+//   设备码 GET /auth/verify/trusteddevice + GET GsService2/validate 带
+//   security-code 头；电话码 PUT /auth/verify/phone + POST
+//   /auth/verify/phone/securitycode（mode sms/voice）。
 // 红线：密码不落盘、不进日志；本文件不写 Keychain（会话由 LCHostSignManager 存）。
 // 未接：开发者门户（team / 证书 / App ID）——refresh() 明说未接，不假装续签成功。
 // 未真机验证：modpow 优先 SecKey RSA raw（失败回退自写 BigUInt），cpd/请求头细节、
@@ -36,7 +39,7 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
 
     func signIn(email: String, password: String,
                 anisette: LCAnisetteHeaders,
-                twoFactorCode: @escaping () async -> String?) async throws -> LCHostSession {
+                twoFactorPrompt: @escaping (LCTwoFactorPrompt) async -> LCTwoFactorResponse) async throws -> LCHostSession {
         // V41 照上游 isideload：邮箱原样用（只去空白，不小写化）——
         // u 字段与 M1 里的 H(用户名) 都按用户输入的大小写，上游不做
         // lowercase，咱们也不做，免得和服务器登记口径不一致。
@@ -48,34 +51,111 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
         let first = try await performSRP(account: account, password: password, anisette: anisette)
         guard first.needsTwoFactor else { return first.session }
 
-        // secondaryAuth = 短信二次验证，本版只接了受信任设备，明说不假装。
-        if first.au == "secondaryAuth" {
-            throw LCHostSignError.server("账号要求短信二次验证，当前未接（仅支持受信任设备验证码）")
+        // V42 照上游状态机 + 用户要求先选后发：弹窗选发送方式
+        // （受信任设备/受信任电话短信/语音），选完才发码，弹窗输码；
+        // 码错/没收到可重发或换方式，每步都是一次弹窗回调，上限 30 步。
+        // au 口径照上游 state_after_proof：trustedDeviceSecondaryAuth=
+        // 设备码，secondaryAuth=短信（不指号码），hsc 409 无 au=Apple
+        // 已推送设备码（直接输码），其余 au=未知方式让用户选。
+        var numbers = await loadTrustedNumbers(session: first.session, fallback: anisette)
+        var prompt = LCTwoFactorPrompt(numbers: numbers)
+        if first.au == nil {
+            // hsc 409：码已在路上，不用再发，直接输码（也可换方式重发）。
+            prompt.sentDescription = "受信任设备"
         }
-
-        // Anisette OTP 约 60 秒有效，用户输码期间会过期，每步尽量换新头，换不到用旧的。
-        let pushAnisette = await freshAnisette(fallback: anisette)
-        try await requestTrustedDeviceCode(session: first.session, anisette: pushAnisette)
-
-        guard let rawCode = await twoFactorCode() else { throw LCHostSignError.cancelled }
-        let code = rawCode.filter { ("0"..."9").contains($0) }
-        guard code.count == 6 else {
-            throw LCHostSignError.server("验证码应为 6 位数字")
+        var sentMethod: LCTwoFactorMethod?
+        var lastAnisette = anisette
+        var steps = 0
+        while true {
+            steps += 1
+            guard steps <= 30 else {
+                throw LCHostSignError.server("双重认证尝试次数太多，已停止，请重新登录")
+            }
+            let response = await twoFactorPrompt(prompt)
+            prompt.lastError = nil
+            switch response {
+            case .abort:
+                throw LCHostSignError.cancelled
+            case .submitCode(let rawCode):
+                let code = rawCode.filter { ("0"..."9").contains($0) }
+                guard code.count == 6, let method = sentMethod ?? (first.au == nil ? .device : nil) else {
+                    prompt.lastError = "先选验证码发到哪里，收到 6 位码再提交"
+                    continue
+                }
+                lastAnisette = await freshAnisette(fallback: lastAnisette)
+                do {
+                    try await verifyTwoFactorCode(code, method: method,
+                                                  session: first.session, anisette: lastAnisette)
+                } catch LCHostSignError.server(let message) where message.contains("ec=-21669") {
+                    // 码错/过期照上游留在输码步重试，不打回重登。
+                    prompt.lastError = "验证码不正确或已过期，重新输入或重发"
+                    LCV22LogWrite("ID 登录 2FA 阶段：码校验失败 ec=-21669，留在输码步", category: .signing, level: .warning)
+                    continue
+                }
+                LCV22LogWrite("ID 登录 2FA 阶段：码校验通过（\(method.logLabel)）", category: .signing)
+                // validate 成功后重跑 SRP 拿干净票据；失败退回原票据。
+                let reloginAnisette = await freshAnisette(fallback: lastAnisette)
+                if let second = try? await performSRP(account: account, password: password,
+                                                      anisette: reloginAnisette),
+                   !second.needsTwoFactor {
+                    return second.session
+                }
+                return first.session
+            case .sendToDevices, .resend where sentMethod == .device || sentMethod == nil:
+                lastAnisette = await freshAnisette(fallback: lastAnisette)
+                let outcome = try await sendDeviceCode(session: first.session, anisette: lastAnisette)
+                sentMethod = .device
+                prompt.sentDescription = "受信任设备"
+                if let outcome { prompt.lastError = outcome }
+            case .sendSMS(let numberID), .callNumber(let numberID):
+                let voice: Bool
+                if case .callNumber = response { voice = true } else { voice = false }
+                lastAnisette = await freshAnisette(fallback: lastAnisette)
+                let result = try await sendPhoneCode(numberID: numberID, voice: voice,
+                                                     session: first.session, anisette: lastAnisette)
+                switch result {
+                case .sent(let id):
+                    sentMethod = voice ? .voice(id) : .sms(id)
+                    let label = numbers.first { $0.id == id }?.label ?? "受信任电话"
+                    prompt.sentDescription = voice ? "\(label)（语音播报）" : "\(label)（短信）"
+                case .refusedUseDevices(let message):
+                    // Apple 裸 403 拒发电话码，照上游改发受信任设备。
+                    prompt.lastError = message
+                    lastAnisette = await freshAnisette(fallback: lastAnisette)
+                    _ = try await sendDeviceCode(session: first.session, anisette: lastAnisette)
+                    sentMethod = .device
+                    prompt.sentDescription = "受信任设备"
+                case .chooseAgain(let message, let updatedNumbers):
+                    if !updatedNumbers.isEmpty { numbers = updatedNumbers; prompt.numbers = numbers }
+                    prompt.lastError = message
+                    prompt.sentDescription = nil
+                    sentMethod = nil
+                case .enterExistingCode(let id, let message):
+                    sentMethod = voice ? .voice(id) : .sms(id)
+                    prompt.sentDescription = numbers.first { $0.id == id }?.label ?? "受信任电话"
+                    prompt.lastError = message
+                }
+            case .resend:
+                // 已选电话方式时重发走同一号码。
+                guard let method = sentMethod else { continue }
+                switch method {
+                case .device:
+                    lastAnisette = await freshAnisette(fallback: lastAnisette)
+                    _ = try await sendDeviceCode(session: first.session, anisette: lastAnisette)
+                case .sms(let id), .voice(let id):
+                    let voice = method.isVoice
+                    lastAnisette = await freshAnisette(fallback: lastAnisette)
+                    let result = try await sendPhoneCode(numberID: id, voice: voice,
+                                                         session: first.session, anisette: lastAnisette)
+                    if case .chooseAgain(let message, let updated) = result {
+                        if !updated.isEmpty { numbers = updated; prompt.numbers = numbers }
+                        prompt.lastError = message
+                        prompt.sentDescription = nil
+                        sentMethod = nil
+                    }
+                }
+            }
         }
-
-        let validateAnisette = await freshAnisette(fallback: pushAnisette)
-        try await validateTwoFactorCode(code, session: first.session, anisette: validateAnisette)
-
-        // validate 成功后优先重跑一遍 SRP 拿干净票据（公开客户端有此口径）；
-        // 重登失败则退回 validate 前 spd 里的票据（另一公开口径认为它此时已可信），
-        // 不把已经验过码的登录打回去。
-        let reloginAnisette = await freshAnisette(fallback: validateAnisette)
-        if let second = try? await performSRP(account: account, password: password,
-                                              anisette: reloginAnisette),
-           !second.needsTwoFactor {
-            return second.session
-        }
-        return first.session
     }
 
     func refresh(session: LCHostSession, anisette: LCAnisetteHeaders) async throws -> Date {
@@ -250,57 +330,220 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
         return dict
     }
 
-    // MARK: - 2FA（受信任设备）
+    // MARK: - 2FA（V42 照上游 isideload：设备/短信/语音全形态）
+
+    private enum LCTwoFactorMethod: Equatable {
+        case device
+        case sms(Int)
+        case voice(Int)
+        var isVoice: Bool { if case .voice = self { return true }; return false }
+        var logLabel: String {
+            switch self {
+            case .device: return "受信任设备"
+            case .sms: return "短信"
+            case .voice: return "语音"
+            }
+        }
+    }
+
+    private enum PhoneSendResult {
+        case sent(Int)
+        case refusedUseDevices(String)
+        case chooseAgain(String, [LCTrustedNumber])
+        case enterExistingCode(Int, String)
+    }
 
     private func identityToken(_ session: LCHostSession) -> String {
         Data("\(session.dsid):\(session.authToken)".utf8).base64EncodedString()
     }
 
-    private func requestTrustedDeviceCode(session: LCHostSession,
-                                          anisette: LCAnisetteHeaders) async throws {
+    /// 上游 build_2fa_headers：Anisette 头全套（MD/MD-M/MD-LU/Device-Id/
+    /// RINFO）+ X-Apple-Identity-Token；base 头 client_info/UA/Xcode/
+    /// App-Info。旧版只带 client_info/UA+身份，比上游少一截。
+    private func apply2FAHeaders(_ request: inout URLRequest, session: LCHostSession,
+                                 anisette: LCAnisetteHeaders, json: Bool) {
+        applyHeaders(&request, anisette: anisette)
+        request.setValue("14.2 (14C18)", forHTTPHeaderField: "X-Xcode-Version")
+        request.setValue("com.apple.gs.xcode.auth", forHTTPHeaderField: "X-Apple-App-Info")
+        if json {
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("application/json", forHTTPHeaderField: "Accept")
+        }
+        for (key, value) in anisette.values where key.hasPrefix("X-Apple") || key.hasPrefix("X-Mme") {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        request.setValue(identityToken(session), forHTTPHeaderField: "X-Apple-Identity-Token")
+    }
+
+    /// 上游 get_trusted_numbers：GET gsa.apple.com/auth 读
+    /// trustedPhoneNumbers。失败不致命（设备码不用号码），返回空。
+    private func loadTrustedNumbers(session: LCHostSession,
+                                    fallback: LCAnisetteHeaders) async -> [LCTrustedNumber] {
+        let anisette = await freshAnisette(fallback: fallback)
+        guard let url = URL(string: "https://gsa.apple.com/auth") else { return [] }
+        var request = URLRequest(url: url)
+        request.httpMethod = "GET"
+        request.timeoutInterval = 30
+        apply2FAHeaders(&request, session: session, anisette: anisette, json: true)
+        guard let (data, http) = try? await send(request),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let raw = json["trustedPhoneNumbers"] as? [[String: Any]] else {
+            LCV22LogWrite("ID 登录 2FA 阶段：受信任号码列表没拿到（只剩设备码可选）", category: .signing, level: .warning)
+            return []
+        }
+        let numbers = raw.compactMap { item -> LCTrustedNumber? in
+            guard let id = intValue(item["id"]) else { return nil }
+            return LCTrustedNumber(
+                id: id,
+                label: (item["numberWithDialCode"] as? String) ?? "受信任电话",
+                pushMode: (item["pushMode"] as? String) ?? "sms")
+        }
+        LCV22LogWrite("ID 登录 2FA 阶段：拿到 \(numbers.count) 个受信任号码（HTTP \(http.statusCode)）", category: .signing)
+        return numbers
+    }
+
+    /// 上游 send_trusted_device_2fa：GET /auth/verify/trusteddevice。
+    /// 裸 403（无 serviceErrors）= Apple 拒这个客户端确认发送，但码
+    /// 可能已推送，照上游仍让用户输码并明说未确认。
+    /// 返回非 nil = 给弹窗的提示文案。
+    private func sendDeviceCode(session: LCHostSession,
+                                anisette: LCAnisetteHeaders) async throws -> String? {
         guard let url = URL(string: "https://gsa.apple.com/auth/verify/trusteddevice") else {
             throw LCHostSignError.server("GSA 地址无效")
         }
         var request = URLRequest(url: url)
         request.httpMethod = "GET"
         request.timeoutInterval = 30
-        applyHeaders(&request, anisette: anisette)
-        request.setValue(identityToken(session), forHTTPHeaderField: "X-Apple-Identity-Token")
-        // 公开客户端口径：只要拿到 HTTP 回复即视为推送已请求（状态码不一），
-        // 真没推送到时用户可取消；只有网络层失败才报错。
-        _ = try await send(request)
+        apply2FAHeaders(&request, session: session, anisette: anisette, json: false)
+        let (data, http) = try await send(request)
+        if http.statusCode == 403, parseServiceError(data) == nil {
+            LCV22LogWrite("ID 登录 2FA 阶段：设备码请求被裸 403 拒，仍让用户输码", category: .signing, level: .warning)
+            return "Apple 没确认已发送到受信任设备。收到码就输入；没收到换个方式。"
+        }
+        guard (200...299).contains(http.statusCode) else {
+            LCV22LogWrite("ID 登录 2FA 阶段：设备码请求失败 HTTP \(http.statusCode)", category: .signing, level: .warning)
+            return "发送到受信任设备没成功（HTTP \(http.statusCode)），可重试或换个方式。"
+        }
+        LCV22LogWrite("ID 登录 2FA 阶段：设备码已请求", category: .signing)
+        return nil
     }
 
-    private func validateTwoFactorCode(_ code: String, session: LCHostSession,
-                                       anisette: LCAnisetteHeaders) async throws {
-        guard let url = URL(string: "https://gsa.apple.com/grandslam/GsService2/validate") else {
+    /// 上游 send_sms_2fa：PUT /auth/verify/phone {phoneNumber:{id},mode}。
+    private func sendPhoneCode(numberID: Int, voice: Bool, session: LCHostSession,
+                               anisette: LCAnisetteHeaders) async throws -> PhoneSendResult {
+        guard let url = URL(string: "https://gsa.apple.com/auth/verify/phone") else {
             throw LCHostSignError.server("GSA 地址无效")
         }
         var request = URLRequest(url: url)
-        request.httpMethod = "GET"
+        request.httpMethod = "PUT"
         request.timeoutInterval = 30
-        applyHeaders(&request, anisette: anisette)
-        request.setValue(identityToken(session), forHTTPHeaderField: "X-Apple-Identity-Token")
-        request.setValue(code, forHTTPHeaderField: "security-code")
+        apply2FAHeaders(&request, session: session, anisette: anisette, json: true)
+        request.httpBody = try? JSONSerialization.data(withJSONObject: [
+            "phoneNumber": ["id": numberID],
+            "mode": voice ? "voice" : "sms",
+        ])
         let (data, http) = try await send(request)
+        if (200...299).contains(http.statusCode) {
+            LCV22LogWrite("ID 登录 2FA 阶段：电话码已请求（\(voice ? "语音" : "短信")）", category: .signing)
+            return .sent(numberID)
+        }
+        if http.statusCode == 403, parseServiceError(data) == nil {
+            LCV22LogWrite("ID 登录 2FA 阶段：电话码被裸 403 拒，改发受信任设备", category: .signing, level: .warning)
+            return .refusedUseDevices("Apple 不肯给这次登录发短信/语音码，已改发到你的 Apple 设备。")
+        }
+        if let serviceError = parseServiceError(data) {
+            LCV22LogWrite("ID 登录 2FA 阶段：电话码发送被拒 ec=\(serviceError.code)", category: .signing, level: .warning)
+            if serviceError.code == "-22979" || serviceError.code == "-22981" {
+                // 拒发新码但上一条还有效，照上游直接输已有码。
+                return .enterExistingCode(numberID, "\(serviceError.message)（ec=\(serviceError.code)），输入上一条码。")
+            }
+            return .chooseAgain("\(serviceError.message)（ec=\(serviceError.code)），换个方式试试。", [])
+        }
+        if http.statusCode == 412,
+           let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+           let challengeNumber = json["trustedPhoneNumber"] as? [String: Any],
+           let challengeID = intValue(challengeNumber["id"]) {
+            // Apple 已有进行中的挑战：是同一号码就直接输码，是别的
+            // 号码就把 Apple 的号码列表带回弹窗让用户重选（上游 #32）。
+            let raw = (json["trustedPhoneNumbers"] as? [[String: Any]]) ?? []
+            let numbers = raw.compactMap { item -> LCTrustedNumber? in
+                guard let id = intValue(item["id"]) else { return nil }
+                return LCTrustedNumber(id: id,
+                                       label: (item["numberWithDialCode"] as? String) ?? "受信任电话",
+                                       pushMode: (item["pushMode"] as? String) ?? "sms")
+            }
+            if challengeID == numberID {
+                return .enterExistingCode(numberID, "验证码已经在路上了，输入收到的 6 位码。")
+            }
+            return .chooseAgain("Apple 的验证码发到了另一个号码，重新选发送方式。", numbers)
+        }
+        LCV22LogWrite("ID 登录 2FA 阶段：电话码请求失败 HTTP \(http.statusCode)", category: .signing, level: .warning)
+        return .chooseAgain("发送验证码失败（HTTP \(http.statusCode)），换个方式试试。", [])
+    }
 
-        if let plist = (try? PropertyListSerialization.propertyList(
-                from: data, options: [], format: nil)) as? [String: Any] {
-            let response = (plist["Response"] as? [String: Any]) ?? plist
-            if let status = response["Status"] as? [String: Any],
-               let ec = intValue(status["ec"]), ec != 0 {
-                if ec == -21669 {
-                    throw LCHostSignError.server("验证码不正确或已过期（ec=-21669），请重新登录获取新码")
+    /// 设备码：GET GsService2/validate 带 security-code 头（上游
+    /// verify_trusted_device_2fa）。电话码：POST
+    /// /auth/verify/phone/securitycode {securityCode:{code},
+    /// phoneNumber:{id},mode}（上游 verify_sms_2fa）。
+    /// 码错 ec=-21669 抛带 ec 的 server 错误，调用方留在输码步。
+    private func verifyTwoFactorCode(_ code: String, method: LCTwoFactorMethod,
+                                     session: LCHostSession,
+                                     anisette: LCAnisetteHeaders) async throws {
+        switch method {
+        case .device:
+            guard let url = URL(string: "https://gsa.apple.com/grandslam/GsService2/validate") else {
+                throw LCHostSignError.server("GSA 地址无效")
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "GET"
+            request.timeoutInterval = 30
+            apply2FAHeaders(&request, session: session, anisette: anisette, json: false)
+            request.setValue(code, forHTTPHeaderField: "security-code")
+            let (data, http) = try await send(request)
+            if let plist = (try? PropertyListSerialization.propertyList(
+                    from: data, options: [], format: nil)) as? [String: Any] {
+                let response = (plist["Response"] as? [String: Any]) ?? plist
+                if let status = response["Status"] as? [String: Any],
+                   let ec = intValue(status["ec"]), ec != 0 {
+                    let em = status["em"] as? String
+                    throw LCHostSignError.server(
+                        em.map { "双重认证校验失败：\($0)（ec=\(ec)）" }
+                            ?? "双重认证校验失败（ec=\(ec)）")
                 }
-                let em = status["em"] as? String
-                throw LCHostSignError.server(
-                    em.map { "双重认证校验失败：\($0)（ec=\(ec)）" }
-                        ?? "双重认证校验失败（ec=\(ec)）")
+            }
+            guard (200...299).contains(http.statusCode) else {
+                throw LCHostSignError.server("双重认证校验失败（HTTP \(http.statusCode)）")
+            }
+        case .sms(let id), .voice(let id):
+            guard let url = URL(string: "https://gsa.apple.com/auth/verify/phone/securitycode") else {
+                throw LCHostSignError.server("GSA 地址无效")
+            }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 30
+            apply2FAHeaders(&request, session: session, anisette: anisette, json: true)
+            request.httpBody = try? JSONSerialization.data(withJSONObject: [
+                "securityCode": ["code": code],
+                "phoneNumber": ["id": id],
+                "mode": method.isVoice ? "voice" : "sms",
+            ])
+            let (data, http) = try await send(request)
+            guard (200...299).contains(http.statusCode) else {
+                if let serviceError = parseServiceError(data) {
+                    throw LCHostSignError.server(
+                        "双重认证校验失败：\(serviceError.message)（ec=\(serviceError.code)）")
+                }
+                throw LCHostSignError.server("双重认证校验失败（HTTP \(http.statusCode)）")
             }
         }
-        guard (200...299).contains(http.statusCode) else {
-            throw LCHostSignError.server("双重认证校验失败（HTTP \(http.statusCode)）")
-        }
+    }
+
+    private func parseServiceError(_ data: Data) -> (code: String, message: String)? {
+        guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              let first = (json["serviceErrors"] as? [[String: Any]])?.first else { return nil }
+        let code = (first["code"] as? String) ?? intValue(first["code"]).map(String.init) ?? "unknown"
+        let message = (first["message"] as? String) ?? (first["title"] as? String) ?? "Apple 拒绝了请求"
+        return (code, message)
     }
 
     // MARK: - HTTP / plist / 头
