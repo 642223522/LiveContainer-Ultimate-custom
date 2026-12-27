@@ -111,14 +111,6 @@ struct LCV23AppGridCell: View {
     @ObservedObject var model: LCAppModel
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
-    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
-
-    private var cardColor: Color {
-        guard dynamicColors,
-              let main = LCV23DynamicColor.mainColor(model: model, darkModeIcon: darkModeIcon)
-        else { return .clear }
-        return Color(uiColor: main).opacity(0.18)
-    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -169,7 +161,6 @@ struct LCV23AppGridCell: View {
             .frame(height: 30, alignment: .top)
         }
         .frame(maxWidth: .infinity)
-        .background(RoundedRectangle(cornerRadius: 16).fill(cardColor))
         .contentShape(Rectangle())
     }
 }
