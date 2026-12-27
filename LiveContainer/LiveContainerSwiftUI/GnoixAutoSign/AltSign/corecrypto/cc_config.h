@@ -110,7 +110,7 @@
 
 //this macro is used to turn on/off usage of transparent union in corecrypto
 //it should be commented out in corecrypto and be used only by the software that use corecrypto
-//#define CORECRYPTO_DONOT_USE_TRANSPARENT_UNION
+#define CORECRYPTO_DONOT_USE_TRANSPARENT_UNION 1 /* 缝合怪 V52: AltSign 按非 transparent union 写 */
 #if defined(__cplusplus)
 #define CORECRYPTO_USE_TRANSPARENT_UNION 0
 #elif defined(CORECRYPTO_DONOT_USE_TRANSPARENT_UNION)
