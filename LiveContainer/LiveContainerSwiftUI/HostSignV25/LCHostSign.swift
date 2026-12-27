@@ -137,10 +137,10 @@ final class LCHostSignManager: ObservableObject {
         certLimitNonce += 1
         LCV22LogWrite("证书已满（7460），跳证书页选吊销", category: .signing, level: .warning)
     }
-    /// V46: 门户已签应用（App IDs+描述文件合并），ID 页进入时拉。
-    @Published private(set) var portalSignedApps: [LCPortalSignedApp] = []
-    @Published private(set) var portalSignedAppsLoading = false
-    @Published private(set) var portalSignedAppsError: String?
+    /// V47: 本机已签应用（缝合怪自身 + ID 签名安装注册表），
+    /// ID 页显示，照 SideStore 刷新界面；门户团队列表在开发者
+    /// 门户页，不再混进这里。appex 并到主应用不单独占行。
+    @Published private(set) var localSignedApps: [LCPortalSignedApp] = []
     @Published private(set) var pipelineStage: String?
     @Published private(set) var pipelineOwner: LCOtaOwner = .hostSign
     private var pipelineTask: Task<Void, Never>?
@@ -419,43 +419,33 @@ final class LCHostSignManager: ObservableObject {
         (hostProvisionPlist()?["TeamIdentifier"] as? [String])?.first
     }
 
-    /// V46: 登录后从门户拉团队 App IDs + 描述文件列已签应用，
-    /// 与本机注册表合并（同 identifier 注册表名字/到期优先）。
-    /// 拉不到如实报错，不假空。
-    func loadPortalSignedApps() async {
-        guard let session, !portalSignedAppsLoading else { return }
-        portalSignedAppsLoading = true
-        defer { portalSignedAppsLoading = false }
-        do {
-            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
-            let portal = LCDeveloperPortal(session: session)
-            let teams = try await portal.listTeams(anisette: anisette)
-            guard let team = teams.first(where: { $0.id == session.teamID }) ?? teams.first else {
-                throw LCHostSignError.server("门户里没有团队，拉不到已签应用")
-            }
-            async let appIDsTask = portal.listAppIDs(teamID: team.id, anisette: anisette)
-            async let profilesTask = portal.listProfiles(teamID: team.id, anisette: anisette)
-            let appIDs = try await appIDsTask
-            let profiles = try await profilesTask
-            let registry = LCDesktopSignRegistry.load()
-            portalSignedApps = appIDs.map { appID in
-                let profile = profiles.first { $0.appIDID == appID.id && !appID.id.isEmpty }
-                let local = registry.first {
-                    $0.appIDIdentifier == appID.identifier || $0.bundleID == appID.identifier
-                }
-                return LCPortalSignedApp(
-                    name: local?.name ?? (appID.name.isEmpty ? appID.identifier : appID.name),
-                    identifier: appID.identifier,
-                    expiry: (local?.expiry ?? nil) ?? profile?.expiry ?? appID.expiry,
-                    isLocal: local != nil)
-            }.sorted { ($0.expiry ?? .distantFuture) < ($1.expiry ?? .distantFuture) }
-            portalSignedAppsError = nil
-            LCV22LogWrite("门户已签应用拉取完成：App ID \(appIDs.count) 个，描述文件 \(profiles.count) 个",
-                          category: .signing)
-        } catch {
-            portalSignedAppsError = "已签应用拉取失败：\(error.localizedDescription)"
-            LCV22LogWrite("门户已签应用拉取失败：\(error.localizedDescription)",
-                          category: .signing, level: .warning)
+    /// V47: 本机已签应用 = 缝合怪自身（读当前描述文件到期）
+    /// + ID 签名安装/手动刷新注册表。扩展 appex（bundleID 是
+    /// 另一行 bundleID 加后缀）并到主应用，不单独占行。
+    func reloadLocalSignedApps() {
+        let hostBundleID = Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer"
+        let hostName = (Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String)
+            ?? (Bundle.main.object(forInfoDictionaryKey: "CFBundleName") as? String)
+            ?? "缝合怪"
+        var rows: [LCPortalSignedApp] = [LCPortalSignedApp(
+            name: hostName, identifier: hostBundleID,
+            expiry: Self.hostProvisionExpiry(), isLocal: true)]
+        let registry = LCDesktopSignRegistry.load()
+        for entry in registry {
+            if entry.bundleID == hostBundleID
+                || entry.originalBundleID == "com.kdt.livecontainer" { continue }
+            // appex 行：bundleID 以另一注册行/宿主 bundleID 为前缀
+            let isAppex = registry.contains {
+                $0.bundleID != entry.bundleID
+                    && entry.bundleID.hasPrefix($0.bundleID + ".")
+            } || entry.bundleID.hasPrefix(hostBundleID + ".")
+            if isAppex { continue }
+            rows.append(LCPortalSignedApp(
+                name: entry.name, identifier: entry.bundleID,
+                expiry: entry.expiry, isLocal: true))
+        }
+        localSignedApps = rows.sorted {
+            ($0.expiry ?? .distantFuture) < ($1.expiry ?? .distantFuture)
         }
     }
 

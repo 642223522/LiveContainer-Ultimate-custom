@@ -175,7 +175,7 @@ struct LCHostSignView: View {
         )
         .onAppear {
             sign.idPageVisible = true
-            if sign.isLoggedIn { Task { await sign.loadPortalSignedApps() } }
+            sign.reloadLocalSignedApps()
             if sign.certLimitReached && sign.certLimitNonce != handledCertLimitNonce {
                 handledCertLimitNonce = sign.certLimitNonce
                 pushCertPage = true
@@ -282,25 +282,16 @@ struct LCHostSignView: View {
             }
         }
 
-        Section(header: Text("已签应用")) {
-            // V46: 登录后从门户拉团队 App IDs+描述文件列已签
-            // 应用，与本机注册表合并；拉不到如实报错不假空。
-            if sign.portalSignedAppsLoading {
-                HStack(spacing: 8) {
-                    ProgressView()
-                    Text("正在从门户拉已签应用…").font(.subheadline)
-                }
-            }
-            if let error = sign.portalSignedAppsError {
-                Text(error).font(.caption).foregroundColor(.red)
-            }
-            if sign.portalSignedApps.isEmpty && !sign.portalSignedAppsLoading
-                && sign.portalSignedAppsError == nil {
-                Text("门户里还没有 App ID。用容器页「+」里的「ID 签名安装」签一个，或点下面手动刷新。")
+        Section(header: Text("本机已签应用")) {
+            // V47: 签名安装到本机的应用（缝合怪自身 + ID 签名
+            // 安装装的），照 SideStore 刷新界面，每项剩几天；
+            // 门户团队 App ID/描述文件在开发者门户页。
+            if sign.localSignedApps.isEmpty {
+                Text("本机还没有签名安装的应用。用容器页「+」里的「ID 签名安装」签一个。")
                     .font(.caption)
                     .foregroundColor(.secondary)
             }
-            ForEach(sign.portalSignedApps) { app in
+            ForEach(sign.localSignedApps) { app in
                 HStack {
                     Image(systemName: "app.badge.checkmark")
                     VStack(alignment: .leading, spacing: 2) {
@@ -309,23 +300,19 @@ struct LCHostSignView: View {
                             .font(.caption)
                             .foregroundColor(.secondary)
                         Text(app.expiry.map {
-                            "到期 \($0.formatted(date: .abbreviated, time: .shortened))（剩 \(max(0, Int(ceil($0.timeIntervalSinceNow / 86_400)))) 天）"
-                        } ?? "到期未知（门户没给描述文件到期）")
+                            "到期 \($0.formatted(date: .abbreviated, time: .shortened))"
+                        } ?? "到期未知（读不到描述文件到期）")
                             .font(.caption)
                             .foregroundColor(.secondary)
                     }
-                    if app.isLocal {
-                        Spacer()
-                        Text("本机签过").font(.caption2).foregroundColor(.secondary)
+                    Spacer()
+                    if let expiry = app.expiry {
+                        Text("\(max(0, Int(ceil(expiry.timeIntervalSinceNow / 86_400)))) 天")
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
                     }
                 }
             }
-            Button {
-                Task { await sign.loadPortalSignedApps() }
-            } label: {
-                Label("重新拉取已签应用", systemImage: "arrow.clockwise")
-            }
-            .disabled(sign.portalSignedAppsLoading)
         }
 
         Section {
@@ -799,6 +786,45 @@ struct LCDeveloperPortalView: View {
         let inUseSerial = LCCurrentCertInfo().serial
         return List {
             LCDevTeamHeader(model: model)
+            // V47: 门户已签应用（团队 App IDs + 描述文件到期）
+            // 从 ID 页移到开发者门户，左滑删 App ID（确认后果）；
+            // 描述文件在下方一节也可删。
+            Section(header: Text("已签应用（门户，\(model.appIDs.count)）")) {
+                if model.appIDs.isEmpty {
+                    Text(model.hasLoaded && !model.busy
+                         ? "门户里还没有 App ID。"
+                         : "正在从门户拉 App IDs…")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                ForEach(Array(model.appIDs.enumerated()), id: \.offset) { _, appID in
+                    let profile = model.profiles.first {
+                        $0.appIDID == appID.id && !appID.id.isEmpty
+                    }
+                    let expiry = profile?.expiry ?? appID.expiry
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(appID.name.isEmpty ? appID.identifier : appID.name)
+                        Text(appID.identifier).font(.caption).foregroundColor(.secondary)
+                        Text(expiry.map {
+                            "到期 \($0.formatted(date: .abbreviated, time: .shortened))（剩 \(max(0, Int(ceil($0.timeIntervalSinceNow / 86_400)))) 天）"
+                        } ?? "到期未知（门户没给描述文件到期）")
+                            .font(.caption).foregroundColor(.secondary)
+                        if appID.id.isEmpty {
+                            Text("缺标识，不能删除").font(.caption).foregroundColor(.orange)
+                        }
+                    }
+                    .swipeActions {
+                        if !appID.id.isEmpty {
+                            Button("删除", role: .destructive) {
+                                pendingDelete = ("删除 App ID？",
+                                    "删掉 \(appID.identifier) 后，用它签的 App 刷新时要重新注册，免费账号每周 App ID 名额有限；已装的 App 不受影响直到签名过期。确定删除？",
+                                    { Task { await model.perform { portal, teamID, anisette in
+                                        try await portal.deleteAppID(teamID: teamID, appIDID: appID.id, anisette: anisette)
+                                    } } })
+                            }
+                        }
+                    }
+                }
+            }
             Section(header: Text("App Groups（\(model.groups.count)）")) {
                 ForEach(Array(model.groups.enumerated()), id: \.offset) { _, group in
                     VStack(alignment: .leading, spacing: 2) {
