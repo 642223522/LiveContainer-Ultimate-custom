@@ -1296,6 +1296,10 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = YES;
+				FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/../Vendor");
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/LiveContainerSwiftUI/GnoixAutoSign/**", "$(SRCROOT)/../Vendor/OpenSSL.framework/Headers", "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64/Headers");
+				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64");
+				OTHER_SWIFT_FLAGS = "$(inherited) -I $(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64/Headers";
 				DEVELOPMENT_TEAM = "";
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
@@ -1339,6 +1343,10 @@
 				CODE_SIGN_STYLE = Automatic;
 				CURRENT_PROJECT_VERSION = 1;
 				DEFINES_MODULE = YES;
+				FRAMEWORK_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/../Vendor");
+				HEADER_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/LiveContainerSwiftUI/GnoixAutoSign/**", "$(SRCROOT)/../Vendor/OpenSSL.framework/Headers", "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64/Headers");
+				LIBRARY_SEARCH_PATHS = ("$(inherited)", "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64");
+				OTHER_SWIFT_FLAGS = "$(inherited) -I $(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64/Headers";
 				DEVELOPMENT_TEAM = "";
 				DYLIB_COMPATIBILITY_VERSION = 1;
 				DYLIB_CURRENT_VERSION = 1;
