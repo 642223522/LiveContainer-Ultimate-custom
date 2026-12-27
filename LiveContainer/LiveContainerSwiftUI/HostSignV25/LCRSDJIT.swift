@@ -413,6 +413,12 @@ final class LCCellularGuide: ObservableObject {
         }
     }
 
+    /// 手动重检当前步（切网/回前台后状态没推进时点它；
+    /// 失败停在当前步可重试，不静默结束原任务）。
+    func recheck() {
+        Task { await advance() }
+    }
+
     func cancel() { finish(false) }
 
     private func finish(_ ok: Bool) {
@@ -428,18 +434,6 @@ final class LCCellularGuide: ObservableObject {
 
 struct LCCellularGuideSheet: View {
     @ObservedObject private var guide = LCCellularGuide.shared
-    // SideStore 快捷指令开关蜂窝数据那条（之前验通过）：名字可配，
-    // 默认开蜂窝/关蜂窝，与飞行模式手动切换两条路都给。
-    @AppStorage("LCV46.cellularShortcutOff") private var shortcutOff = "关蜂窝"
-    @AppStorage("LCV46.cellularShortcutOn") private var shortcutOn = "开蜂窝"
-
-    private func runShortcut(_ name: String) {
-        let trimmed = name.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard !trimmed.isEmpty,
-              let encoded = trimmed.addingPercentEncoding(withAllowedCharacters: .urlQueryAllowed),
-              let url = URL(string: "shortcuts://run-shortcut?name=\(encoded)") else { return }
-        UIApplication.shared.open(url)
-    }
 
     var body: some View {
         VStack(spacing: 16) {
@@ -452,26 +446,13 @@ struct LCCellularGuideSheet: View {
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
             ProgressView()
-            if guide.step == .airplaneOn {
-                Button("用快捷指令关蜂窝数据（\(shortcutOff)）") { runShortcut(shortcutOff) }
-                    .buttonStyle(.borderedProminent)
-                HStack {
-                    Text("关蜂窝快捷指令名").font(.caption).foregroundColor(.secondary)
-                    TextField("关蜂窝", text: $shortcutOff).textFieldStyle(.roundedBorder)
-                }
-            }
-            if guide.step == .airplaneOff {
-                Button("用快捷指令开蜂窝数据（\(shortcutOn)）") { runShortcut(shortcutOn) }
-                    .buttonStyle(.borderedProminent)
-                HStack {
-                    Text("开蜂窝快捷指令名").font(.caption).foregroundColor(.secondary)
-                    TextField("开蜂窝", text: $shortcutOn).textFieldStyle(.roundedBorder)
-                }
             }
             Text("隧道软件不限（Surge 回环 / LocalDevVPN 都行），以隧道真连通为准。")
                 .font(.caption)
                 .foregroundColor(.secondary)
                 .multilineTextAlignment(.center)
+            Button("我已操作，重新检测") { guide.recheck() }
+                .buttonStyle(.borderedProminent)
             Button("取消", role: .cancel) { guide.cancel() }
         }
         .padding(24)
@@ -481,11 +462,11 @@ struct LCCellularGuideSheet: View {
     private var stepText: String {
         switch guide.step {
         case .airplaneOn:
-            return "第 1 步：在控制中心打开飞行模式，或用下面快捷指令关蜂窝数据。蜂窝下系统不接受回环隧道新连接，先断开蜂窝隧道才能连上。检测到断开自动下一步。"
+            return "第 1 步：在控制中心手动打开飞行模式。蜂窝下系统不接受回环隧道新连接，先断开蜂窝隧道才能连上。检测到断开自动下一步，不用快捷指令。"
         case .tunnelUp:
             return "第 2 步：保持飞行模式，打开你的隧道软件（Surge 回环 / LocalDevVPN）连上，正在检测隧道…"
         case .airplaneOff:
-            return "第 3 步：隧道已连上。关闭飞行模式，或用下面快捷指令开蜂窝数据，检测到蜂窝回来就自动继续。"
+            return "第 3 步：隧道已连上。手动关闭飞行模式恢复蜂窝，检测到蜂窝回来就自动继续原任务。"
         }
     }
 }
