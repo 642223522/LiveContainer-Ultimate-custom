@@ -42,9 +42,41 @@ enum LCDesktopSignPipeline {
     // MARK: 入口
 
     /// ID 签名安装：选中的 IPA 用当前 ID 团队签名装到桌面。
+    struct IPAInspection {
+        let name: String
+        let bundleID: String
+        let extensions: [(name: String, bundleID: String)]
+    }
+
+    /// 选 IPA 后先看一眼（名字/扩展），给安装选项窗用。
+    static func inspectIPA(at sourceURL: URL) async throws -> IPAInspection {
+        let fm = FileManager.default
+        let workDir = try makeWorkDir()
+        defer { try? fm.removeItem(at: workDir) }
+        let scoped = sourceURL.startAccessingSecurityScopedResource()
+        defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
+        let ipaCopy = workDir.appendingPathComponent("input.ipa")
+        try fm.copyItem(at: sourceURL, to: ipaCopy)
+        let extractDir = workDir.appendingPathComponent("extract", isDirectory: true)
+        try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+        let rc = await Task.detached(priority: .userInitiated) {
+            extract(ipaCopy.path, extractDir.path,
+                    Progress.discreteProgress(totalUnitCount: 100))
+        }.value
+        guard rc == 0,
+              let appURL = try findApp(
+                in: extractDir.appendingPathComponent("Payload", isDirectory: true))
+        else { throw LCHostSignError.server("IPA 读不了，换个文件再试") }
+        let main = try readBundleInfo(at: appURL)
+        let exts = try readExtensions(of: appURL)
+        return IPAInspection(name: main.name, bundleID: main.bundleID,
+                             extensions: exts.map { ($0.name, $0.bundleID) })
+    }
+
     static func installIPA(at sourceURL: URL,
                            session: LCHostSession,
                            anisette: LCAnisetteHeaders,
+                           options: LCIDSignOptions = LCIDSignOptions(),
                            progress: @escaping LCStageProgress) async throws -> LCDesktopSignResult {
         let fm = FileManager.default
         let workDir = try makeWorkDir()
@@ -75,7 +107,8 @@ enum LCDesktopSignPipeline {
             return try await signAndInstall(
                 appURL: appURL, payloadDir: payloadDir, workDir: workDir,
                 session: session, anisette: anisette,
-                strategy: .appendTeamSuffix, owner: .appList, progress: progress)
+                strategy: .appendTeamSuffix, owner: .appList,
+                options: options, progress: progress)
         } catch {
             try? fm.removeItem(at: workDir)
             throw error
@@ -222,11 +255,28 @@ enum LCDesktopSignPipeline {
                                        anisette: LCAnisetteHeaders,
                                        strategy: LCDevEnsure.IdentifierStrategy,
                                        owner: LCOtaOwner,
+                                       options: LCIDSignOptions = LCIDSignOptions(),
                                        progress: @escaping LCStageProgress) async throws -> LCDesktopSignResult {
         let fm = FileManager.default
         await progress("正在读取应用信息…")
         let main = try readBundleInfo(at: appURL)
-        let extensions = try readExtensions(of: appURL)
+        var extensions = try readExtensions(of: appURL)
+        // V52 扩展保留选项真生效：移除全部/只留选中的，
+        // 被移除的 appex 目录直接删掉。
+        if strategy == .appendTeamSuffix {
+            let kept: [BundleInfo]
+            switch options.extensionMode {
+            case .keepShared: kept = extensions
+            case .keepSelected:
+                kept = extensions.filter { options.keptExtensionIDs.contains($0.bundleID) }
+            case .removeAll: kept = []
+            }
+            for ext in extensions where !kept.contains(where: { $0.bundleID == ext.bundleID }) {
+                try? fm.removeItem(at: ext.url)
+                LCV22LogWrite("ID 签名：按选项移除扩展 \(ext.bundleID)", category: .signing)
+            }
+            extensions = kept
+        }
         LCV22LogWrite("ID 签名：\(main.name)（\(main.bundleID) v\(main.version)），扩展 \(extensions.count) 个",
                       category: .signing)
 
@@ -241,11 +291,14 @@ enum LCDesktopSignPipeline {
             extensions: extensions.map {
                 LCDevEnsure.ExtensionRequest(originalBundleID: $0.bundleID, name: $0.name)
             },
-            strategy: strategy, progress: progress)
+            strategy: strategy,
+            sharedExtensionProfile: options.extensionMode == .keepShared,
+            progress: progress)
         try checkCancellation()
 
         await progress("正在改包（bundle ID / 描述文件）…")
-        try prepareBundle(appURL: appURL, main: main, extensions: extensions, ensured: ensured)
+        try prepareBundle(appURL: appURL, main: main, extensions: extensions,
+                          ensured: ensured, options: options)
 
         await progress("正在签名…")
         let (identifiers, entitlements) = try signingMaps(
@@ -382,9 +435,11 @@ enum LCDesktopSignPipeline {
     /// 删 Watch app（需独立 App ID，本链未接，留着会整包装不上）。
     private static func prepareBundle(appURL: URL, main: BundleInfo,
                                       extensions: [BundleInfo],
-                                      ensured: LCEnsuredApp) throws {
+                                      ensured: LCEnsuredApp,
+                                      options: LCIDSignOptions = LCIDSignOptions()) throws {
         let fm = FileManager.default
-        try rewriteBundleID(at: appURL, to: ensured.bundleID)
+        try rewriteBundleID(at: appURL, to: ensured.bundleID,
+                            customName: options.customName)
         try ensured.profile.data.write(
             to: appURL.appendingPathComponent("embedded.mobileprovision"))
         for ext in extensions {
@@ -396,7 +451,7 @@ enum LCDesktopSignPipeline {
                 to: ext.url.appendingPathComponent("embedded.mobileprovision"))
         }
         let watchDir = appURL.appendingPathComponent("Watch", isDirectory: true)
-        if fm.fileExists(atPath: watchDir.path) {
+        if options.removeWatchApp, fm.fileExists(atPath: watchDir.path) {
             try? fm.removeItem(at: watchDir)
             LCV22LogWrite("ID 签名：已移除 Watch app（本链未接手表 App ID）",
                           category: .signing, level: .warning)
@@ -409,7 +464,8 @@ enum LCDesktopSignPipeline {
         }
     }
 
-    private static func rewriteBundleID(at bundleURL: URL, to newID: String) throws {
+    private static func rewriteBundleID(at bundleURL: URL, to newID: String,
+                                        customName: String = "") throws {
         let plistURL = bundleURL.appendingPathComponent("Info.plist")
         let data = try Data(contentsOf: plistURL)
         guard var dict = try PropertyListSerialization.propertyList(
@@ -417,6 +473,10 @@ enum LCDesktopSignPipeline {
             throw LCHostSignError.server("\(bundleURL.lastPathComponent) 的 Info.plist 读不了")
         }
         dict["CFBundleIdentifier"] = newID
+        if !customName.isEmpty {
+            dict["CFBundleDisplayName"] = customName
+            dict["CFBundleName"] = customName
+        }
         let out = try PropertyListSerialization.data(
             fromPropertyList: dict, format: .binary, options: 0)
         try out.write(to: plistURL)

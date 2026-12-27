@@ -42,6 +42,15 @@ struct LCEnsuredApp {
     let identity: LCDevSigningIdentity
 }
 
+/// V52 ID 签名安装选项（居中窗选，真生效）。
+struct LCIDSignOptions {
+    var customName: String = ""
+    enum ExtensionMode { case keepShared, keepSelected, removeAll }
+    var extensionMode: ExtensionMode = .keepShared
+    var keptExtensionIDs: Set<String> = []
+    var removeWatchApp: Bool = true
+}
+
 enum LCDevEnsure {
 
     /// identifier 策略：
@@ -72,6 +81,7 @@ enum LCDevEnsure {
                        mainName: String,
                        extensions: [ExtensionRequest],
                        strategy: IdentifierStrategy,
+                       sharedExtensionProfile: Bool = false,
                        progress: @escaping LCStageProgress) async throws -> LCEnsuredApp {
         let portal = LCDeveloperPortal(session: session)
 
@@ -155,6 +165,13 @@ enum LCDevEnsure {
                 original: ext.originalBundleID,
                 mainOriginal: mainOriginalBundleID,
                 mainNew: mainBundleID, teamID: team.id, strategy: strategy)
+            if sharedExtensionProfile {
+                // 保留扩展共用主描述文件：不单独 ensure/拉取。
+                ensuredExtensions.append(LCEnsuredExtension(
+                    originalBundleID: ext.originalBundleID, bundleID: extBundleID,
+                    appID: mainAppID, profile: mainProfile))
+                continue
+            }
             await progress("正在确认扩展 App ID（\(extBundleID)）…")
             let extAppID = try await ensureAppID(portal: portal, teamID: team.id,
                                                  identifier: extBundleID, name: ext.name,

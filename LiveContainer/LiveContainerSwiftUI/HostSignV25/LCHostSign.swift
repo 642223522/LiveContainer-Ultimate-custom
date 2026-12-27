@@ -520,7 +520,7 @@ final class LCHostSignManager: ObservableObject {
     /// V43 ID 签名安装入口（容器页 + 菜单选 IPA 后调用）：同一
     /// 流水线，identifier 加团队后缀。进度走 pipelineStage
     /// （容器页进度窗），失败写 lastError 由调用方弹窗。
-    func installIPAForDesktop(at url: URL) {
+    func installIPAForDesktop(at url: URL, options: LCIDSignOptions = LCIDSignOptions()) {
         guard let session, !busy else { return }
         busy = true
         lastError = nil
@@ -547,7 +547,7 @@ final class LCHostSignManager: ObservableObject {
             do {
                 let anisette = try await LCAnisetteV3.shared.fetchHeaders()
                 let result = try await LCDesktopSignPipeline.installIPA(
-                    at: url, session: session, anisette: anisette,
+                    at: url, session: session, anisette: anisette, options: options,
                     progress: { [weak self] stage in
                         self?.statusText = stage
                         self?.pipelineStage = stage

@@ -51,6 +51,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var choosingIDSignIPA = false
     @State var idSignMessage: String? = nil
     @State var lastIDSignIPA: URL? = nil
+    // V52 ID 签名安装选项窗（居中卡片）。
+    @State var idSignOptionsIPA: URL? = nil
+    @State var idSignInspection: LCDesktopSignPipeline.IPAInspection? = nil
     // V43: ID 签名安装流水线状态/OTA 窗（owner 门控呈现）。
     @ObservedObject private var hostSign = LCHostSignManager.shared
     @ObservedObject private var otaInstaller = LCOtaInstaller.shared
@@ -689,12 +692,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // V43 ID 签名安装整链：门户 ensure → 改包 → 桌面签名
             // → 打包 → OTA 安装（LCDesktopSignPipeline）。进度窗
             // 看 pipelineStage，失败在下面 onChange 弹窗。
-            LCV22LogWrite("ID 签名安装：已选 \(fileUrls[0].lastPathComponent)，开始流水线", category: .signing)
-            // 等文件选择器关完再起流水线，免得进度窗呈现被吞。
             let picked = fileUrls[0]
             lastIDSignIPA = picked
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
-                hostSign.installIPAForDesktop(at: picked)
+            Task {
+                let inspection = try? await LCDesktopSignPipeline.inspectIPA(at: picked)
+                await MainActor.run {
+                    idSignInspection = inspection
+                    idSignOptionsIPA = picked
+                }
             }
         }, onDismiss: {
             choosingIDSignIPA = false
@@ -730,6 +735,28 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 LCOtaInstallSheet().smallWindowSheet()
             }
         )
+        .sheet(isPresented: Binding(
+            get: { idSignOptionsIPA != nil },
+            set: { if !$0 { idSignOptionsIPA = nil } }
+        )) {
+            if let picked = idSignOptionsIPA {
+                LCIDSignOptionsView(
+                    inspection: idSignInspection,
+                    fileName: picked.lastPathComponent,
+                    onDesktop: { options in
+                        idSignOptionsIPA = nil
+                        DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                            hostSign.installIPAForDesktop(at: picked, options: options)
+                        }
+                    },
+                    onContainer: {
+                        idSignOptionsIPA = nil
+                        Task { await startInstallApp(picked) }
+                    },
+                    onCancel: { idSignOptionsIPA = nil })
+                .smallWindowSheet()
+            }
+        }
         .background(EmptyView().cellularGuideSheet())
         .alert("ID 签名安装", isPresented: Binding(
             get: { idSignMessage != nil },
@@ -1740,4 +1767,80 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
 extension View {
     func apply<V: View>(@ViewBuilder _ block: (Self) -> V) -> V { block(self) }
+}
+
+/// V52 ID 签名安装选项窗（居中卡片，照 Gnoix/三合一旧版）：
+/// 安装方式（签名至主屏幕/装进容器）、应用名可改、高级选项、
+/// 含扩展时选保留方式。选项真生效（见 LCIDSignOptions）。
+struct LCIDSignOptionsView: View {
+    let inspection: LCDesktopSignPipeline.IPAInspection?
+    let fileName: String
+    let onDesktop: (LCIDSignOptions) -> Void
+    let onContainer: () -> Void
+    let onCancel: () -> Void
+    @State private var toDesktop = true
+    @State private var customName = ""
+    @State private var showAdvanced = false
+    @State private var extensionMode = 0 // 0 共用 1 选择保留 2 移除全部
+    @State private var keptIDs: Set<String> = []
+    @State private var removeWatch = true
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Text("ID 签名安装").font(.headline)
+            Text(inspection?.name ?? fileName)
+                .font(.subheadline).foregroundColor(.secondary)
+            Picker("安装方式", selection: $toDesktop) {
+                Text("签名至主屏幕").tag(true)
+                Text("装进容器").tag(false)
+            }.pickerStyle(.segmented)
+            TextField("应用名（可改，空=原名）", text: $customName)
+                .textFieldStyle(.roundedBorder)
+            if let exts = inspection?.extensions, !exts.isEmpty {
+                Picker("扩展", selection: $extensionMode) {
+                    Text("保留（共用主描述文件）").tag(0)
+                    Text("选择保留").tag(1)
+                    Text("移除全部").tag(2)
+                }
+                if extensionMode == 1 {
+                    ForEach(exts, id: \.bundleID) { ext in
+                        Toggle(ext.name, isOn: Binding(
+                            get: { keptIDs.contains(ext.bundleID) },
+                            set: { on in
+                                if on { keptIDs.insert(ext.bundleID) }
+                                else { keptIDs.remove(ext.bundleID) }
+                            }))
+                    }
+                }
+            }
+            DisclosureGroup("高级选项", isExpanded: $showAdvanced) {
+                Toggle("移除 Watch 应用", isOn: $removeWatch)
+            }
+            HStack {
+                Button("取消", role: .cancel) { onCancel() }
+                Spacer()
+                Button("开始安装") {
+                    if toDesktop {
+                        var options = LCIDSignOptions()
+                        options.customName = customName
+                            .trimmingCharacters(in: .whitespaces)
+                        options.extensionMode = extensionMode == 0
+                            ? .keepShared
+                            : (extensionMode == 1 ? .keepSelected : .removeAll)
+                        options.keptExtensionIDs = keptIDs
+                        options.removeWatchApp = removeWatch
+                        onDesktop(options)
+                    } else {
+                        onContainer()
+                    }
+                }.font(.headline)
+            }
+        }
+        .padding(20)
+        .onAppear {
+            if let exts = inspection?.extensions {
+                keptIDs = Set(exts.map(\.bundleID))
+            }
+        }
+    }
 }

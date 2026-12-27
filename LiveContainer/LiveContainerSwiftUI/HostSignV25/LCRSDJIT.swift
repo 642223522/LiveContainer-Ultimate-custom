@@ -1168,12 +1168,24 @@ extension View {
     func cellularGuideSheet() -> some View { modifier(LCCellularGuidePresenter()) }
 }
 
-/// V49：提示类弹窗小窗口（部署目标 iOS 15，detents 需
-/// availability 包一层；低版本保持原 sheet）。
+/// V52：弹窗居中卡片（照 Gnoix 屏幕中间窗口，不是底部
+/// 半屏）：整屏透明底 + 内容居中卡片。低版本退化为 sheet。
 struct LCSmallWindowSheet: ViewModifier {
     func body(content: Content) -> some View {
-        if #available(iOS 16.0, *) {
-            content.presentationDetents([.height(240)])
+        if #available(iOS 16.4, *) {
+            ZStack {
+                Color.black.opacity(0.35).ignoresSafeArea()
+                content
+                    .frame(maxWidth: 360)
+                    .background(Color(UIColor.systemBackground))
+                    .cornerRadius(20)
+                    .padding(.horizontal, 24)
+            }
+            .presentationDetents([.large])
+            .presentationDragIndicator(.hidden)
+            .presentationBackground(.clear)
+        } else if #available(iOS 16.0, *) {
+            content.presentationDetents([.medium])
                 .presentationDragIndicator(.visible)
         } else {
             content
