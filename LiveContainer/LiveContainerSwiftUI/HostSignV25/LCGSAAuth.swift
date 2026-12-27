@@ -17,8 +17,8 @@
 //   security-code 头；电话码 PUT /auth/verify/phone + POST
 //   /auth/verify/phone/securitycode（mode sms/voice）。
 // 红线：密码不落盘、不进日志；本文件不写 Keychain（会话由 LCHostSignManager 存）。
-// V42 门户已接（team/证书/App ID/设备/描述文件）；V43 refresh() 接同一
-// 桌面签名流水线（LCDesktopSignPipeline）重签宿主副本 + OTA 安装。
+// V42 门户已接（team/证书/App ID/设备/描述文件）；V52 刷新/签名安装
+// 全走 Gnoix AutoSign 原链，本文件只留登录。
 // 未接：assignApplicationGroup（端点不可考证，不猜，见门户段注释）。
 // 未真机验证：modpow 优先 SecKey RSA raw（失败回退自写 BigUInt），cpd/请求头细节、
 // au/hsc 位置、validate 后重登口径均按公开协议写，合并首测须对真服务器验。
@@ -170,16 +170,6 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
                 }
             }
         }
-    }
-
-    func refresh(session: LCHostSession, anisette: LCAnisetteHeaders,
-                 progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome {
-        // V43: 手动刷新接桌面签名流水线——门户 ensure（团队/设备/
-        // App ID/描述文件）→ 宿主 .app 副本重签 → OTA 安装。
-        // 返回新到期与团队（管理器回填 session.teamID，保留
-        // sessionKey/sessionCookie）。失败如实抛，不假装续签成功。
-        return try await LCDesktopSignPipeline.refreshHost(
-            session: session, anisette: anisette, progress: progress)
     }
 
     // MARK: - SRP init / complete

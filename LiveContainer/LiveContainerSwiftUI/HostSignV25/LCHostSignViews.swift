@@ -68,7 +68,6 @@ struct LCHostSignView: View {
     // V43: 门户/权限/证书三页共享一个模型，切团队三页同步，
     // 不再每页各建一份各拉各的。
     @StateObject private var portalModel = LCDevPortalModel()
-    @ObservedObject private var ota = LCOtaInstaller.shared
     @State private var email = ""
     @State private var password = ""
     @State private var pushCertPage = false
@@ -204,16 +203,6 @@ struct LCHostSignView: View {
             .interactiveDismissDisabled(true)
             .smallWindowSheet()
         }
-        // V43: 手动刷新 OTA 安装窗（owner 门控，容器页另有一份；
-        // 挂 background 节点避开与 2FA sheet 同 view 冲突）。
-        .background(
-            EmptyView().sheet(isPresented: Binding(
-                get: { ota.isPresenting && ota.owner == .hostSign },
-                set: { if !$0 { ota.finish() } }
-            )) {
-                LCOtaInstallSheet().smallWindowSheet()
-            }
-        )
     }
 
     private var currentNodeLabel: String {

@@ -2,9 +2,8 @@
 // 宿主 ID 登录/刷新状态机。Anisette 走 LCAnisetteV3（proven V3 协议），
 // GSA 后端 LCGSAAuthBackend。红线：密码不落盘；票据只进 Keychain；
 // 登出清全部票据与已导入证书；签名身份走证书页导入的 p12。
-// V43：手动刷新与 ID 签名安装接同一桌面签名流水线
-// （LCDesktopSignPipeline：门户 ensure → 重签 → OTA 安装）；
-// 失败原因写进 lastError，不假装成功。
+// V52：手动刷新与 ID 签名安装全走 Gnoix AutoSign 原链，
+// 咱们旧 ensure/OTA 桌面流水线已删；失败写 lastError。
 
 import Foundation
 
@@ -72,22 +71,12 @@ protocol LCHostSignAuthBackend {
     func signIn(email: String, password: String,
                 anisette: LCAnisetteHeaders,
                 twoFactorPrompt: @escaping (LCTwoFactorPrompt) async -> LCTwoFactorResponse) async throws -> LCHostSession
-    /// 用已有票据续签宿主自身（刷新签名）：门户 ensure → 宿主
-    /// 副本重签 → OTA 覆盖安装。progress 报阶段；返回新到期
-    /// 与实际团队（回填 session.teamID）。
-    func refresh(session: LCHostSession,
-                 anisette: LCAnisetteHeaders,
-                 progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome
 }
 
 /// 占位后端：合并前明确报错，不假装登录成功。
 struct LCUnwiredAuthBackend: LCHostSignAuthBackend {
     func signIn(email: String, password: String, anisette: LCAnisetteHeaders,
                 twoFactorPrompt: @escaping (LCTwoFactorPrompt) async -> LCTwoFactorResponse) async throws -> LCHostSession {
-        throw LCHostSignError.backendNotWired
-    }
-    func refresh(session: LCHostSession, anisette: LCAnisetteHeaders,
-                 progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome {
         throw LCHostSignError.backendNotWired
     }
 }
@@ -142,7 +131,6 @@ final class LCHostSignManager: ObservableObject {
     /// 门户页，不再混进这里。appex 并到主应用不单独占行。
     @Published private(set) var localSignedApps: [LCPortalSignedApp] = []
     @Published private(set) var pipelineStage: String?
-    @Published private(set) var pipelineOwner: LCOtaOwner = .hostSign
     private var pipelineTask: Task<Void, Never>?
     func cancelPipeline() { pipelineTask?.cancel() }
     private var twoFactorContinuation: CheckedContinuation<LCTwoFactorResponse, Never>?
@@ -427,7 +415,7 @@ final class LCHostSignManager: ObservableObject {
                      UserDefaults.standard.object(forKey: "LCRefreshedProfileExpiry") as? Date,
                      session?.certExpiry].compactMap { $0 }.max(),
             isLocal: true,
-            iconData: LCDesktopSignPipeline.appIconData(at: Bundle.main.bundleURL))]
+            iconData: nil)]
         let registry = LCDesktopSignRegistry.load()
         for entry in registry {
             if entry.bundleID == hostBundleID
@@ -480,30 +468,30 @@ final class LCHostSignManager: ObservableObject {
         guard let session, !busy, force || needsRefresh else { return }
         busy = true
         lastError = nil
-        pipelineOwner = .hostSign
         statusText = "正在刷新签名…"
         pipelineStage = statusText
         defer { busy = false; statusText = nil; pipelineStage = nil }
         do {
-            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
-            let outcome = try await backend.refresh(
-                session: session, anisette: anisette,
-                progress: { [weak self] stage in
-                    self?.statusText = stage
-                    self?.pipelineStage = stage
-                })
-            // 回写保留 sessionKey/sessionCookie（旧版回写丢了
-            // 门户票据材料，刷新一次门户就废），团队回填实际值。
-            let updated = LCHostSession(
-                email: session.email, dsid: session.dsid,
-                authToken: session.authToken,
-                teamID: outcome.teamID ?? session.teamID,
-                certExpiry: outcome.expiry ?? session.certExpiry,
-                sessionKey: session.sessionKey,
-                sessionCookie: session.sessionCookie)
-            persist(updated)
-            LCV22LogWrite("ID 手动刷新已交给系统安装，到期 \(outcome.expiry.map { "\($0)" } ?? "未知")",
-                          category: .signing)
+            // V52: 刷新照 Gnoix 原方法（renewAllManagedAppsInBackground），
+            // 咱们旧 ensure/OTA 流水线已删。会话/配对先同步进 Gnoix 存储。
+            LCGnoixSessionBridge.syncFromHostSign()
+            pipelineStage = "正在刷新签名…"
+            let result = await AutoSignManager.shared.renewAllManagedAppsInBackground(
+                phase: .full, isManual: true, manualForce: true)
+            if result.success && result.renewedCount > 0 {
+                LCRefreshHistory.record(
+                    appName: "缝合怪",
+                    bundleID: Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer",
+                    newExpiry: nil)
+                LCV22LogWrite("ID 手动刷新完成（Gnoix 续签 \(result.renewedCount) 个）",
+                              category: .signing)
+            } else if result.success {
+                LCV22LogWrite("ID 手动刷新：\(result.message)", category: .signing)
+            } else {
+                lastError = result.message
+                LCV22LogWrite("ID 手动刷新失败：\(result.message)",
+                              category: .signing, level: .warning)
+            }
         } catch LCHostSignError.certificateLimitReached {
             lastError = LCHostSignError.certificateLimitReached.errorDescription
             raiseCertLimit()
@@ -514,65 +502,6 @@ final class LCHostSignManager: ObservableObject {
             lastError = error.localizedDescription
             LCV22LogWrite("ID 手动刷新失败：\(error.localizedDescription)",
                           category: .signing, level: .warning)
-        }
-    }
-
-    /// V43 ID 签名安装入口（容器页 + 菜单选 IPA 后调用）：同一
-    /// 流水线，identifier 加团队后缀。进度走 pipelineStage
-    /// （容器页进度窗），失败写 lastError 由调用方弹窗。
-    func installIPAForDesktop(at url: URL, options: LCIDSignOptions = LCIDSignOptions()) {
-        guard let session, !busy else { return }
-        busy = true
-        lastError = nil
-        pipelineOwner = .appList
-        statusText = "正在准备 ID 签名安装…"
-        // pipelineStage 等蜂窝引导过完再设，免得容器页进度窗
-        // 与引导窗两个 sheet 互相吞呈现。
-        pipelineTask = Task { [weak self] in
-            guard let self else { return }
-            guard await LCCellularGuide.shared.prepareIfNeeded(action: "ID 签名安装") else {
-                self.busy = false
-                self.statusText = nil
-                self.pipelineStage = nil
-                self.pipelineTask = nil
-                return
-            }
-            defer {
-                self.busy = false
-                self.statusText = nil
-                self.pipelineStage = nil
-                self.pipelineTask = nil
-            }
-            self.pipelineStage = self.statusText
-            do {
-                let anisette = try await LCAnisetteV3.shared.fetchHeaders()
-                let result = try await LCDesktopSignPipeline.installIPA(
-                    at: url, session: session, anisette: anisette, options: options,
-                    progress: { [weak self] stage in
-                        self?.statusText = stage
-                        self?.pipelineStage = stage
-                    })
-                if session.teamID != result.teamID {
-                    self.persist(LCHostSession(
-                        email: session.email, dsid: session.dsid,
-                        authToken: session.authToken, teamID: result.teamID,
-                        certExpiry: session.certExpiry,
-                        sessionKey: session.sessionKey,
-                        sessionCookie: session.sessionCookie))
-                }
-                LCV22LogWrite("ID 签名安装已交给系统安装：\(result.appName)（\(result.bundleID)）",
-                              category: .signing)
-            } catch LCHostSignError.certificateLimitReached {
-                self.lastError = LCHostSignError.certificateLimitReached.errorDescription
-                self.raiseCertLimit()
-            } catch LCHostSignError.cancelled {
-                self.lastError = nil
-                LCV22LogWrite("ID 签名安装已取消", category: .signing)
-            } catch {
-                self.lastError = error.localizedDescription
-                LCV22LogWrite("ID 签名安装失败：\(error.localizedDescription)",
-                              category: .signing, level: .error)
-            }
         }
     }
 
