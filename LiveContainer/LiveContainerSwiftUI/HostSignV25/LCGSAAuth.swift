@@ -636,7 +636,8 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
     }
 
     private func freshAnisette(fallback: LCAnisetteHeaders) async -> LCAnisetteHeaders {
-        (try? await LCAnisetteV3.shared.fetchHeaders()) ?? fallback
+        // V53: 固定原节点刷新头，换节点身份票据 -22411。
+        (try? await LCAnisetteV3.shared.fetchHeaders(for: fallback.node)) ?? fallback
     }
 
     private func checkStatus(_ response: [String: Any], context: String) throws {
@@ -1267,6 +1268,22 @@ struct LCDeveloperPortal {
     // MARK: 票据
 
     private func appToken(anisette: LCAnisetteHeaders) async throws -> String {
+        do {
+            return try await appTokenOnce(anisette: anisette)
+        } catch let error as LCHostSignError {
+            // V53: -22411 先同节点刷新 Anisette 头重试一次，
+            // 不直接判登录掉了；重试仍拒才如实报。
+            guard case .server(let msg) = error, msg.contains("-22411") else {
+                throw error
+            }
+            LCV22LogWrite("门户票据 -22411，同节点刷新头重试一次",
+                          category: .signing, level: .warning)
+            let fresh = try await LCAnisetteV3.shared.fetchHeaders(for: anisette.node)
+            return try await appTokenOnce(anisette: fresh)
+        }
+    }
+
+    private func appTokenOnce(anisette: LCAnisetteHeaders) async throws -> String {
         guard let sk = session.sessionKey, let cookie = session.sessionCookie else {
             throw LCHostSignError.server("当前登录会话没有门户票据材料（旧版登录的），登出重新登录一次即可")
         }

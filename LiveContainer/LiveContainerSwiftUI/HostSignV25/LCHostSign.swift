@@ -17,6 +17,9 @@ struct LCHostSession: Codable {
     /// 只存 Keychain；旧会话没有这两项时门户会提示重新登录。
     var sessionKey: Data? = nil
     var sessionCookie: Data? = nil
+    /// V53: 登录试通的 Anisette 节点。apptokens 换票必须同
+    /// 节点同身份，换节点身份 apptokens 报 -22411 登录像掉了。
+    var anisetteNodeURL: String? = nil
 }
 
 enum LCHostSignError: LocalizedError {
@@ -203,12 +206,14 @@ final class LCHostSignManager: ObservableObject {
                     while true {
                         do {
                             statusText = "正在验证账号（\(node.name)，身份 \(identity)/20）…"
-                            let newSession = try await backend.signIn(
+                            var newSession = try await backend.signIn(
                                 email: email, password: password, anisette: anisette,
                                 twoFactorPrompt: { [weak self] prompt in
                                     await self?.presentTwoFactorPrompt(prompt) ?? .abort
                                 })
+                            newSession.anisetteNodeURL = node.url
                             persist(newSession)
+                            LCGnoixSessionBridge.syncFromHostSign()
                             hasStaleSessionPrompt = false
                             UserDefaults.standard.set(true, forKey: Self.seenKey)
                             pool.markGood(node)
@@ -284,7 +289,8 @@ final class LCHostSignManager: ObservableObject {
                     authToken: newSession.authToken, teamID: team.id,
                     certExpiry: newSession.certExpiry,
                     sessionKey: newSession.sessionKey,
-                    sessionCookie: newSession.sessionCookie))
+                    sessionCookie: newSession.sessionCookie,
+                    anisetteNodeURL: newSession.anisetteNodeURL))
             }
             statusText = "登录成功，证书已就绪。"
         } catch LCHostSignError.certificateLimitReached {
@@ -305,7 +311,7 @@ final class LCHostSignManager: ObservableObject {
         busy = true
         defer { busy = false; statusText = nil }
         do {
-            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
+            let anisette = try await LCAnisetteV3.shared.fetchHeaders(sessionNodeURL: session.anisetteNodeURL)
             let portal = LCDeveloperPortal(session: session)
             let teams = try await portal.listTeams(anisette: anisette)
             guard let team = teams.first(where: { $0.id == session.teamID }) ?? teams.first

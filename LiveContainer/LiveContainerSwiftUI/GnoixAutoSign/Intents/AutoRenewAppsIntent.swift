@@ -59,6 +59,7 @@ public struct AutoRenewAppsIntent: AppIntent {
     }
     
     public func perform() async throws -> some IntentResult & ProvidesDialog {
+        await MainActor.run { LCGnoixSessionBridge.syncFromHostSign() }
         let (success, message, count) = await AutoSignManager.shared.renewAllManagedAppsInBackground(phase: phase)
         
         let dialogText: String

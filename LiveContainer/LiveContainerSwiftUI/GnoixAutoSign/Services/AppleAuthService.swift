@@ -357,6 +357,39 @@ public final class AppleAuthService {
             && (Data(base64Encoded: cB64)?.isEmpty == false)
     }
 
+    /// V53 缝合怪宿主登录接入：咱们 ID 页登录拿到的
+    /// GsIdmsToken+sk+c 直接登记为长效票据（Vault+SecureStore
+    /// 双写），Gnoix 签名/续签链免二次登录。boundMachineID
+    /// 留空（宿主身份与 Gnoix 端内身份不同，不绑错指纹）；
+    /// 回读 hasPersistedGrandSlamTicket 验证真读到才算同步成。
+    @discardableResult
+    public func adoptHostSession(appleID: String, dsid: String,
+                                 idmsToken: String,
+                                 sessionKey: Data?,
+                                 identityCookie: Data?) -> Bool {
+        SecureStore.set(idmsToken, for: sessionTokenKey)
+        SecureStore.set(idmsToken, for: idmsTokenKey)
+        SecureStore.set(dsid, for: dsidKey)
+        SecureStore.set(appleID, for: appleIDKey)
+        if let sessionKey {
+            SecureStore.set(sessionKey.base64EncodedString(), for: sessionKeyB64Key)
+        }
+        if let identityCookie {
+            SecureStore.set(identityCookie.base64EncodedString(), for: identityCookieB64Key)
+        }
+        if let sessionKey, let identityCookie {
+            saveGrandSlamTicketToDisk(
+                appleID: appleID, dsid: dsid, authToken: idmsToken,
+                idmsToken: idmsToken,
+                skB64: sessionKey.base64EncodedString(),
+                cB64: identityCookie.base64EncodedString(),
+                boundMachineID: nil, boundAnisetteMode: nil)
+        }
+        SigningBackendRegistry.shared.current.saveDeveloperSession(
+            token: idmsToken, dsid: dsid, appleID: appleID)
+        return isLoggedIn && hasPersistedGrandSlamTicket
+    }
+
     /// 仅清理已失效或与当前设备指纹不匹配的 GrandSlam 长效票据与短效指纹缓存（保留已保存 Apple ID 邮箱）
     public func invalidateGrandSlamTicket() {
         SecureStore.removeValue(for: idmsTokenKey)
@@ -446,6 +479,13 @@ public final class AppleAuthService {
         } catch {
             let msg = error.localizedDescription
             if msg.contains("-22411") {
+                // V53: 宿主同步票据（boundMachineID 空）源头是
+                // 缝合怪 ID 登录，清了只会让签名链报未登录；
+                // 保留票据，宿主重登/重同步即恢复。
+                if diskTicket?.boundMachineID == nil {
+                    NSLog("[AppleAuthService] ⚠️ 宿主同步票据 apptokens 被拒 (-22411)，保留票据等宿主重同步: %@", msg)
+                    return .transientError(msg)
+                }
                 NSLog("[AppleAuthService] ⚠️ 长效票据被苹果拒绝 (-22411，通常因设备指纹变更或票据失效)，已清理失效票据止损: %@", msg)
                 invalidateGrandSlamTicket()
                 return .rejectedByApple(code: -22411, message: msg)

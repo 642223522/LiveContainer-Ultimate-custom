@@ -113,6 +113,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // 更新/删除不即时增减，彻底退出重启后生效（弹窗明说）。
     @State private var extensionDirectItems: [LCExtensionDirectItem]? = nil
     @State private var openedExtensionID: String? = nil
+    @State private var multitaskExtensionID: String? = nil
     @State private var uninstallTarget: LCAppModel?
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
     /// 经典模式内置 JIT attach 已失败：弹窗按钮改「无 JIT 启动」明说。
@@ -172,7 +173,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 HStack(spacing: 16) {
                     ForEach(items) { item in
                         Button {
-                            openedExtensionID = item.id
+                            if extensionStore.isMultitask(id: item.id) {
+                                multitaskExtensionID = item.id
+                            } else {
+                                openedExtensionID = item.id
+                            }
                         } label: {
                             VStack(spacing: 4) {
                                 Image(systemName: item.iconSystemName)
@@ -528,6 +533,26 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
 
+    /// V53: ID 签名安装直达控制台（同步会话→控制台窗→
+    /// Gnoix 内核签名安装），无安装方式选择。
+    func startIDSignInstall(_ picked: URL) {
+        lastIDSignIPA = picked
+        LCGnoixSessionBridge.syncFromHostSign()
+        let appName = (try? IPAParserService.shared.inspectIPA(at: picked))?.appName
+            ?? picked.lastPathComponent
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+                gnoixModal = .signingConsole(appName: appName)
+            }
+            Task {
+                let res = await autoSign.installExternalIPA(url: picked)
+                if !res.success {
+                    await MainActor.run { idSignMessage = res.message }
+                }
+            }
+        }
+    }
+
     var body: some View {
         NavigationView {
             ZStack {
@@ -686,69 +711,32 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             choosingIPA = false
         })
         .betterFileImporter(isPresented: $choosingIDSignIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
-            // V52: Gnoix 原链——同步咱们登录会话/配对后弹 Gnoix
-            // 安装目标选择窗（签名至主屏幕/沙盒容器）。
-            let picked = fileUrls[0]
-            lastIDSignIPA = picked
-            LCGnoixSessionBridge.syncFromHostSign()
-            autoSign.requestInstallTargetSelection(forLocalIPA: picked)
+            // V53 用户定：点 ID 签名选了安装包直接到控制台
+            // 窗口运行安装，不要安装方式选择窗。扩展保留
+            // 选择在 Gnoix 链内保留。
+            startIDSignInstall(fileUrls[0])
         }, onDismiss: {
             choosingIDSignIPA = false
         })
-        .overlay {
-            if autoSign.showingInstallTargetPicker, let ipaURL = autoSign.pendingInstallLocalIPA {
-                InstallTargetPickerModal(
-                    title: autoSign.pendingInstallLocalMetadata?.appName ?? ipaURL.lastPathComponent,
-                    subtitle: autoSign.pendingInstallLocalMetadata != nil ? "版本: \(autoSign.pendingInstallLocalMetadata!.version)" : "选择安装方式",
-                    iconImage: autoSign.pendingInstallLocalMetadata?.iconImage,
-                    iconURL: nil,
-                    onDismiss: {
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                            autoSign.showingInstallTargetPicker = false
-                            autoSign.pendingInstallLocalIPA = nil
-                            autoSign.pendingInstallLocalMetadata = nil
-                        }
-                    },
-                    onSelectTarget: { target in
-                        withAnimation(.spring(response: 0.3, dampingFraction: 0.8)) {
-                            autoSign.showingInstallTargetPicker = false
-                        }
-                        let targetURL = ipaURL
-                        let meta = autoSign.pendingInstallLocalMetadata
-                        autoSign.pendingInstallLocalIPA = nil
-                        autoSign.pendingInstallLocalMetadata = nil
-                        let requestedDisplayName = autoSign.pendingInstallDisplayName
-                        autoSign.pendingInstallDisplayName = nil
-                        switch target {
-                        case .sandbox:
-                            Task { await startInstallApp(targetURL) }
-                        case .springboard:
-                            autoSign.pendingInstallDisplayName = requestedDisplayName
-                            DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
-                                withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                                    gnoixModal = .signingConsole(appName: requestedDisplayName ?? meta?.appName ?? targetURL.lastPathComponent)
-                                }
-                                Task {
-                                    let res = await autoSign.installExternalIPA(url: targetURL)
-                                    if !res.success {
-                                        await MainActor.run {
-                                            idSignMessage = res.message
-                                        }
-                                    }
-                                }
-                            }
-                        }
-                    }
-                )
-                .zIndex(995)
-                .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
-        }
         .overlay {
             if gnoixModal != nil {
                 ModernModalHostView(activeModal: $gnoixModal, onLogoutAppleID: {})
                     .zIndex(996)
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(
+            for: NSNotification.Name("LCIDSignInstallIPA"))) { note in
+            if let url = note.object as? URL { startIDSignInstall(url) }
+        }
+        .overlay {
+            if let mid = multitaskExtensionID {
+                LCExtensionMultitaskWindow(
+                    moduleID: mid,
+                    title: extensionDirectItems?.first(where: { $0.id == mid })?.title ?? "扩展") {
+                    multitaskExtensionID = nil
+                }
+                .zIndex(997)
             }
         }
         .background(EmptyView().cellularGuideSheet())
@@ -759,8 +747,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             if let lastIDSignIPA {
                 Button("重试") {
                     idSignMessage = nil
-                    LCGnoixSessionBridge.syncFromHostSign()
-                    autoSign.requestInstallTargetSelection(forLocalIPA: lastIDSignIPA)
+                    startIDSignInstall(lastIDSignIPA)
                 }
             }
             Button("好", role: .cancel) { idSignMessage = nil }

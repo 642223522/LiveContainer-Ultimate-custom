@@ -623,7 +623,7 @@ final class LCDevPortalModel: ObservableObject {
         defer { busy = false; hasLoaded = true; lastLoadedAt = Date() }
         let anisette: LCAnisetteHeaders
         do {
-            anisette = try await LCAnisetteV3.shared.fetchHeaders()
+            anisette = try await LCAnisetteV3.shared.fetchHeaders(sessionNodeURL: portal.session.anisetteNodeURL)
         } catch {
             if !Self.isCancellation(error) { self.error = "拿不到 Anisette 头，门户列表没加载：\(error.localizedDescription)" }
             return
@@ -697,7 +697,7 @@ final class LCDevPortalModel: ObservableObject {
         }
         busy = true; error = nil
         do {
-            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
+            let anisette = try await LCAnisetteV3.shared.fetchHeaders(sessionNodeURL: portal.session.anisetteNodeURL)
             try await action(portal, teamID, anisette)
         } catch {
             if !Self.isCancellation(error) { self.error = error.localizedDescription }

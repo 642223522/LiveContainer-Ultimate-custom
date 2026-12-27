@@ -1550,17 +1550,13 @@ extension AutoSignManager {
 
     // MARK: - 本地 / 外部 / URL IPA 导入与安装分发
 
-    /// 触发本地 IPA 文件的安装方式选择弹窗（自签 vs 沙盒）
+    /// V53 用户定：不要安装方式选择窗，外部打开的 IPA
+    /// 直接交容器页进控制台签名安装。
     public func requestInstallTargetSelection(forLocalIPA url: URL) {
         self.pendingInstallSigningRoute = nil
         self.pendingInstallDisplayName = nil
-        self.pendingInstallLocalIPA = url
-        if let meta = try? IPAParserService.shared.inspectIPA(at: url) {
-            self.pendingInstallLocalMetadata = meta
-        } else {
-            self.pendingInstallLocalMetadata = nil
-        }
-        self.showingInstallTargetPicker = true
+        NotificationCenter.default.post(
+            name: NSNotification.Name("LCIDSignInstallIPA"), object: url)
     }
 
     /// 统一处理从外部共享 / 隔空投送 / 微信 / 文件 App「用 Gnoix 打开」的各类文件 (.ipa / .mobiledevicepairing / .p12 / .mobileprovision)

@@ -123,6 +123,15 @@ final class LCExtensionStore: ObservableObject {
 
     private let rootDirectory: URL
     private let disabledKey = "LCExtensionsDisabledIDs"
+    /// V53: 每扩展多任务开关，开了扩展页小窗运行。
+    @Published private(set) var multitaskIDs: Set<String> =
+        Set(UserDefaults.standard.stringArray(forKey: "LCExtensionsMultitaskIDs") ?? [])
+    func isMultitask(id: String) -> Bool { multitaskIDs.contains(id) }
+    func setMultitask(_ on: Bool, id: String) {
+        if on { multitaskIDs.insert(id) } else { multitaskIDs.remove(id) }
+        UserDefaults.standard.set(Array(multitaskIDs),
+                                  forKey: "LCExtensionsMultitaskIDs")
+    }
 
     private init() {
         let documents = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first
@@ -926,12 +935,19 @@ struct LCExtensionsView: View {
                             .foregroundColor(.secondary)
                     }
                 } else {
-                    Section(header: Text("已安装扩展")) {
+                    Section(header: Text("已安装扩展"), footer: Text("每行后面的开关是多任务窗口：打开后点扩展在小窗里运行，关了还是整页打开。")) {
                         ForEach(store.records) { record in
-                            NavigationLink {
-                                LCExtensionDetailView(recordID: record.id)
-                            } label: {
-                                row(record)
+                            HStack {
+                                NavigationLink {
+                                    LCExtensionDetailView(recordID: record.id)
+                                } label: {
+                                    row(record)
+                                }
+                                Toggle("", isOn: Binding(
+                                    get: { store.isMultitask(id: record.id) },
+                                    set: { store.setMultitask($0, id: record.id) }))
+                                    .labelsHidden()
+                                    .accessibilityLabel("多任务窗口")
                             }
                         }
                     }
@@ -1116,6 +1132,7 @@ struct LCExtensionDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var sharedModel: SharedModel
     @State private var showingDeleteConfirm = false
+    @State private var showingMultitaskWindow = false
     @State private var showFailureDetail = false
     @State private var restartNotice: String?
 
@@ -1169,10 +1186,18 @@ struct LCExtensionDetailView: View {
                 if record.loadState == .loaded,
                    let module = ModuleRegistry.shared.module(id: record.id) {
                     Section {
-                        NavigationLink {
-                            LCExtensionModuleView(moduleID: record.id)
-                        } label: {
-                            Label("打开\(module.descriptor.title)", systemImage: module.descriptor.iconSystemName)
+                        if store.isMultitask(id: record.id) {
+                            Button {
+                                showingMultitaskWindow = true
+                            } label: {
+                                Label("小窗打开\(module.descriptor.title)", systemImage: module.descriptor.iconSystemName)
+                            }
+                        } else {
+                            NavigationLink {
+                                LCExtensionModuleView(moduleID: record.id)
+                            } label: {
+                                Label("打开\(module.descriptor.title)", systemImage: module.descriptor.iconSystemName)
+                            }
                         }
                     }
                 }
@@ -1192,6 +1217,9 @@ struct LCExtensionDetailView: View {
                 }
 
                 Section {
+                    Toggle("多任务窗口", isOn: Binding(
+                        get: { store.isMultitask(id: record.id) },
+                        set: { store.setMultitask($0, id: record.id) }))
                     Toggle("启用", isOn: Binding(
                         get: { record.enabled },
                         set: {
@@ -1209,6 +1237,14 @@ struct LCExtensionDetailView: View {
                 }
             } else {
                 Text("扩展已删除。").foregroundColor(.secondary)
+            }
+        }
+        .overlay {
+            if showingMultitaskWindow, let record {
+                LCExtensionMultitaskWindow(
+                    moduleID: record.id, title: record.manifest.name) {
+                    showingMultitaskWindow = false
+                }
             }
         }
         .navigationTitle(record?.manifest.name ?? "扩展")
@@ -1539,5 +1575,55 @@ struct LCExtensionModuleView: View {
             context: LCExtensionContextFactory.make(moduleID: moduleID))
         LCExtensionShell.logOpenStep("视图创建后", moduleID: moduleID)
         return LCExtensionEnvironmentRoot(mountOverlays: true) { root }
+    }
+}
+
+
+/// V53: 扩展多任务小窗——浮动可拖窗口，标题栏关闭，
+/// 内容即扩展模块页，与客人/容器同屏运行（宿主进程内）。
+struct LCExtensionMultitaskWindow: View {
+    let moduleID: String
+    let title: String
+    let onClose: () -> Void
+    @State private var offset: CGSize = .zero
+    @State private var dragStart: CGSize = .zero
+
+    var body: some View {
+        GeometryReader { geo in
+            let width = min(geo.size.width * 0.92, 560)
+            let height = min(geo.size.height * 0.82, 760)
+            VStack(spacing: 0) {
+                HStack {
+                    Text(title).font(.subheadline).bold().lineLimit(1)
+                    Spacer()
+                    Button {
+                        onClose()
+                    } label: {
+                        Image(systemName: "xmark.circle.fill")
+                            .foregroundColor(.secondary)
+                    }
+                    .accessibilityLabel("关闭小窗")
+                }
+                .padding(.horizontal, 12)
+                .padding(.vertical, 8)
+                .background(Color(uiColor: UIColor.secondarySystemBackground))
+                .gesture(
+                    DragGesture()
+                        .onChanged { value in
+                            offset = CGSize(
+                                width: dragStart.width + value.translation.width,
+                                height: dragStart.height + value.translation.height)
+                        }
+                        .onEnded { _ in dragStart = offset })
+                LCExtensionModuleView(moduleID: moduleID)
+                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            .frame(width: width, height: height)
+            .background(Color(uiColor: UIColor.systemBackground))
+            .clipShape(RoundedRectangle(cornerRadius: 16))
+            .shadow(radius: 18)
+            .position(x: geo.size.width / 2 + offset.width,
+                      y: geo.size.height / 2 + offset.height)
+        }
     }
 }

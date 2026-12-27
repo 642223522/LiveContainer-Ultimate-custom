@@ -6,8 +6,8 @@ import GnoixPluginKit
 
 @MainActor
 extension AutoSignManager {
-    /// 一键续签：为通过本软件安装的所有在管应用（宿主《Gnoix》+ 本软件已安装应用）全部执行 7 天续签
-    /// 一键续签：为通过本软件安装的所有在管应用（宿主《Gnoix》+ 本软件已安装应用）全部执行 7 天续签
+    /// 一键续签：为通过本软件安装的所有在管应用（宿主《缝合怪》+ 本软件已安装应用）全部执行 7 天续签
+    /// 一键续签：为通过本软件安装的所有在管应用（宿主《缝合怪》+ 本软件已安装应用）全部执行 7 天续签
     public func runManualRenew() {
         guard !isProcessing else {
             certReuseRetrySuppressed = false
@@ -70,10 +70,10 @@ extension AutoSignManager {
             
             // 2. 最终收尾：仅当宿主使用 Apple ID 7 天通道安装时为其执行续签
             if shouldRenewHost {
-                self.statusMessage = "正在为宿主应用《Gnoix》执行最终续签..."
+                self.statusMessage = "正在为宿主应用《缝合怪》执行最终续签..."
                 let hostRes = await performRenewInternal(force: true)
                 if !hostRes.success {
-                    renewErrors.append("宿主应用《Gnoix》: \(hostRes.message)")
+                    renewErrors.append("宿主应用《缝合怪》: \(hostRes.message)")
                 } else {
                     renewedCount += 1
                 }
@@ -90,7 +90,7 @@ extension AutoSignManager {
             }
             
             if renewErrors.isEmpty {
-                let msg = renewedCount > 1 ? "全部续签成功，共 \(renewedCount) 个应用已延长 7 天有效期。" : "《Gnoix》续签成功，有效期已延长 7 天。"
+                let msg = renewedCount > 1 ? "全部续签成功，共 \(renewedCount) 个应用已延长 7 天有效期。" : "《缝合怪》续签成功，有效期已延长 7 天。"
                 self.statusMessage = msg
                 // 全部续签成功静默完成，不弹窗打扰用户
                 if self.config.sendNotificationOnComplete {
@@ -226,10 +226,10 @@ extension AutoSignManager {
             }
         }
         
-        // 2. 关键时序优化：宿主应用《Gnoix》放在队列最后执行（分发证书/独立 P12 宿主无需 7 天续签）
+        // 2. 关键时序优化：宿主应用《缝合怪》放在队列最后执行（分发证书/独立 P12 宿主无需 7 天续签）
         if shouldRenewHost {
             await MainActor.run {
-                self.statusMessage = "快捷指令正在后台为宿主应用《Gnoix》执行[\(phaseTitle)]..."
+                self.statusMessage = "快捷指令正在后台为宿主应用《缝合怪》执行[\(phaseTitle)]..."
             }
             // 宿主不再写死 force：完整阶段复用 performRenewInternal 内部的阈值门禁（未到期直接跳过）；
             // 分段阶段（preFetchOnly / injectOnly）保持强制，与该函数既有的「分段不阻断」策略一致。
@@ -239,12 +239,12 @@ extension AutoSignManager {
             if hostRes.success {
                 if hostRes.message.contains("跳过续签") {
                     // 阈值门禁的跳过返回 success=true 但并未真正续签，不能计入 renewedCount
-                    skippedNotes.append("宿主应用《Gnoix》: \(hostRes.message)")
+                    skippedNotes.append("宿主应用《缝合怪》: \(hostRes.message)")
                 } else {
                     renewedCount += 1
                 }
             } else {
-                renewErrors.append("宿主应用《Gnoix》: \(hostRes.message)")
+                renewErrors.append("宿主应用《缝合怪》: \(hostRes.message)")
             }
         }
         
@@ -271,8 +271,8 @@ extension AutoSignManager {
                         : "后台续签完成，共 \(renewedCount) 个应用已延长 7 天有效期。"
                 } else {
                     okMsg = isManual
-                        ? "《Gnoix》续签成功，有效期已延长 7 天。"
-                        : "后台续签成功，《Gnoix》有效期已延长 7 天。"
+                        ? "《缝合怪》续签成功，有效期已延长 7 天。"
+                        : "后台续签成功，《缝合怪》有效期已延长 7 天。"
                 }
             case .preFetchOnly:
                 okMsg = isManual
@@ -573,7 +573,7 @@ extension AutoSignManager {
         }
         
         guard isAppleIDSigningAvailable else {
-            let err = "续签未执行：该应用使用 Apple ID 7 天签名通道，但当前尚未登录 Apple ID。\n\n请前往「容器 → 设置 → 签名与证书」登录 Apple ID 后重试。"
+            let err = "续签未执行：该应用使用 Apple ID 7 天签名通道，但当前尚未登录 Apple ID。\n\n请点容器搜索栏右边的「登录」胶囊登录 Apple ID 后重试。"
             self.statusMessage = err
             self.progress = 0.0
             return (false, err)
@@ -1606,14 +1606,14 @@ extension AutoSignManager {
                 UserDefaults.standard.synchronize()
                 if signingRoute(for: app) == .customCertificate {
                     let hostSuccessMsg = """
-                    《Gnoix》重签完成。
+                    《缝合怪》重签完成。
 
                     已打开 Safari 安装页，请点击安装并在系统弹窗确认；安装期间请保持应用在后台运行。
                     """
                     return (true, hostSuccessMsg)
                 } else {
                     let hostSuccessMsg = """
-                    《Gnoix》已重签并覆盖安装。
+                    《缝合怪》已重签并覆盖安装。
 
                     点击确定后应用将自动退出，请从设备桌面重新打开 Gnoix 以使新签名生效。
                     """
@@ -1705,10 +1705,10 @@ extension AutoSignManager {
         if success {
             let finalID = lastSignedApp?.bundleID ?? targetCanonicalID
             let msg = """
-            独立个人签名版《Gnoix》已安装到桌面。
+            独立个人签名版《缝合怪》已安装到桌面。
             Bundle ID：\(finalID)
 
-            请回到桌面打开新安装的《Gnoix》（确认正常后可删除旧跳板版），后续可直接 7 天续签。
+            请回到桌面打开新安装的《缝合怪》（确认正常后可删除旧跳板版），后续可直接 7 天续签。
             """
             return (true, msg)
         }

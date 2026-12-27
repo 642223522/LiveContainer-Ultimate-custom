@@ -114,6 +114,20 @@ final class LCAnisetteV3 {
         throw lastError
     }
 
+    /// V53: 按登录会话记录的节点取头（apptokens 同节点同
+    /// 身份，防 -22411）；节点不在池里按自定义节点构造；
+    /// 无记录才走自动选活。
+    func fetchHeaders(sessionNodeURL: String?) async throws -> LCAnisetteHeaders {
+        guard let sessionNodeURL, !sessionNodeURL.isEmpty else {
+            return try await fetchHeaders()
+        }
+        let pool = await LCAnisetteNodePool.shared
+        let node = await pool.allNodes.first { $0.url == sessionNodeURL }
+            ?? LCAnisetteNode(name: sessionNodeURL, url: sessionNodeURL,
+                              isCustom: true)
+        return try await fetchHeaders(for: node)
+    }
+
     /// 指定节点取头（登录身份重试按服务器逐个走）。
     func fetchHeaders(for node: LCAnisetteNode) async throws -> LCAnisetteHeaders {
         let info = try await clientInfo(node: node)
