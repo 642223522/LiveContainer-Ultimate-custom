@@ -241,6 +241,7 @@ struct LCDesktopSignedApp: Codable, Identifiable, Equatable {
     let appIDIdentifier: String
     let expiry: Date?
     let signedAt: Date
+    var iconData: Data? = nil
 }
 
 /// V46: 门户已签应用行（App ID + 描述文件到期，本机注册表合并）。
@@ -250,6 +251,7 @@ struct LCPortalSignedApp: Identifiable, Equatable {
     let identifier: String
     let expiry: Date?
     let isLocal: Bool
+    var iconData: Data? = nil
 }
 
 enum LCDesktopSignRegistry {
@@ -265,11 +267,13 @@ enum LCDesktopSignRegistry {
     }
 
     static func record(name: String, bundleID: String, originalBundleID: String,
-                       appIDIdentifier: String, expiry: Date?) {
+                       appIDIdentifier: String, expiry: Date?, iconData: Data? = nil) {
+        let oldIcon = load().first { $0.bundleID == bundleID }?.iconData
         var entries = load().filter { $0.bundleID != bundleID }
         entries.append(LCDesktopSignedApp(
             name: name, bundleID: bundleID, originalBundleID: originalBundleID,
-            appIDIdentifier: appIDIdentifier, expiry: expiry, signedAt: Date()))
+            appIDIdentifier: appIDIdentifier, expiry: expiry, signedAt: Date(),
+            iconData: iconData ?? oldIcon))
         if let data = try? JSONEncoder().encode(entries) {
             UserDefaults.standard.set(data, forKey: key)
         }

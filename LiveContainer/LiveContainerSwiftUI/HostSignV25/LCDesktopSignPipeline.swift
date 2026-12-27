@@ -165,7 +165,8 @@ enum LCDesktopSignPipeline {
             name: main.name, bundleID: ensured.bundleID,
             originalBundleID: main.bundleID,
             appIDIdentifier: ensured.appID.identifier,
-            expiry: ensured.profile.expiry)
+            expiry: ensured.profile.expiry,
+            iconData: Self.appIconData(at: hostURL))
         if let expiry = ensured.profile.expiry {
             // 天数立即更新：bundle 内旧描述文件文件不会变，
             // 新到期存 defaults，胶囊/列表取两者较晚者。
@@ -243,7 +244,8 @@ enum LCDesktopSignPipeline {
             name: main.name, bundleID: ensured.bundleID,
             originalBundleID: main.bundleID,
             appIDIdentifier: ensured.appID.identifier,
-            expiry: ensured.profile.expiry)
+            expiry: ensured.profile.expiry,
+            iconData: Self.appIconData(at: appURL))
 
         // 装机通道（V48）：优先 AFC + installation_proxy。
         // exact = 装自己（手动刷新）：installIPA 内按宿主自更新
@@ -306,6 +308,39 @@ enum LCDesktopSignPipeline {
                                    teamID: ensured.team.id,
                                    bundleID: ensured.bundleID,
                                    appName: main.name)
+    }
+
+    /// 应用图标数据（Info.plist CFBundleIcons 主图标，取最大
+    /// 的一个文件；Assets.car 里的拿不到返回 nil 用占位）。
+    static func appIconData(at appURL: URL) -> Data? {
+        let fm = FileManager.default
+        var names: [String] = []
+        if let data = try? Data(contentsOf: appURL.appendingPathComponent("Info.plist")),
+           let dict = try? PropertyListSerialization.propertyList(
+               from: data, options: [], format: nil) as? [String: Any] {
+            let icons = (dict["CFBundleIcons"] as? [String: Any])?["CFBundlePrimaryIcon"] as? [String: Any]
+            names = icons?["CFBundleIconFiles"] as? [String] ?? []
+            if let single = dict["CFBundleIconFile"] as? String { names.append(single) }
+        }
+        var best: Data?
+        for name in names {
+            for candidate in [name, name + ".png", name + "@2x.png", name + "@3x.png"] {
+                if let data = try? Data(contentsOf: appURL.appendingPathComponent(candidate)),
+                   data.count > (best?.count ?? 0), data.count < 2_000_000 {
+                    best = data
+                }
+            }
+        }
+        if best == nil,
+           let files = try? fm.contentsOfDirectory(atPath: appURL.path) {
+            for file in files where file.lowercased().hasPrefix("appicon") && file.hasSuffix(".png") {
+                if let data = try? Data(contentsOf: appURL.appendingPathComponent(file)),
+                   data.count > (best?.count ?? 0), data.count < 2_000_000 {
+                    best = data
+                }
+            }
+        }
+        return best
     }
 
     // MARK: 改包

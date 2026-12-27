@@ -426,7 +426,8 @@ final class LCHostSignManager: ObservableObject {
             expiry: [Self.hostProvisionExpiry(),
                      UserDefaults.standard.object(forKey: "LCRefreshedProfileExpiry") as? Date,
                      session?.certExpiry].compactMap { $0 }.max(),
-            isLocal: true)]
+            isLocal: true,
+            iconData: LCDesktopSignPipeline.appIconData(at: Bundle.main.bundleURL))]
         let registry = LCDesktopSignRegistry.load()
         for entry in registry {
             if entry.bundleID == hostBundleID
@@ -439,7 +440,8 @@ final class LCHostSignManager: ObservableObject {
             if isAppex { continue }
             rows.append(LCPortalSignedApp(
                 name: entry.name, identifier: entry.bundleID,
-                expiry: entry.expiry, isLocal: true))
+                expiry: entry.expiry, isLocal: true,
+                iconData: entry.iconData))
         }
         localSignedApps = rows.sorted {
             ($0.expiry ?? .distantFuture) < ($1.expiry ?? .distantFuture)

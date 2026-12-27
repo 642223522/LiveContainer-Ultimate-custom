@@ -267,6 +267,8 @@ struct LCHostSignView: View {
                 Text("Apple ID").foregroundColor(.secondary)
                 Spacer()
                 Text(session.email)
+                Button("登出", role: .destructive) { sign.signOut() }
+                    .disabled(sign.busy)
             }
             .font(.subheadline)
             if let expiry = LCHostSignManager.hostProvisionExpiry() {
@@ -283,7 +285,22 @@ struct LCHostSignView: View {
             }
         }
 
-        Section(header: Text("本机已签应用")) {
+        Section {
+            // 内容在下面 ForEach
+        } header: {
+            HStack {
+                Text("本机已签应用")
+                Spacer()
+                Button {
+                    sign.startManualRefresh()
+                } label: {
+                    Image(systemName: "arrow.clockwise")
+                }
+                .disabled(sign.busy)
+                .accessibilityLabel("手动刷新签名")
+            }
+        }
+        Section {
             // V47: 签名安装到本机的应用（缝合怪自身 + ID 签名
             // 安装装的），照 SideStore 刷新界面，每项剩几天；
             // 门户团队 App ID/描述文件在开发者门户页。
@@ -294,7 +311,15 @@ struct LCHostSignView: View {
             }
             ForEach(sign.localSignedApps) { app in
                 HStack {
-                    Image(systemName: "app.badge.checkmark")
+                    if let iconData = app.iconData, let uiImage = UIImage(data: iconData) {
+                        Image(uiImage: uiImage)
+                            .resizable()
+                            .frame(width: 36, height: 36)
+                            .cornerRadius(8)
+                    } else {
+                        Image(systemName: "app.badge.checkmark")
+                            .frame(width: 36, height: 36)
+                    }
                     VStack(alignment: .leading, spacing: 2) {
                         Text(app.name)
                         Text(app.identifier)
@@ -317,18 +342,9 @@ struct LCHostSignView: View {
         }
 
         Section {
-            Button {
-                sign.startManualRefresh()
-            } label: {
-                Label("手动刷新签名", systemImage: "arrow.clockwise")
-            }
-            .disabled(sign.busy)
-            Button("登出（清票据与身份）", role: .destructive) {
-                sign.signOut()
-            }
-            .disabled(sign.busy)
-        } footer: {
-            Text("自动刷新不开，只手动：重签当前应用并 OTA 覆盖安装。登出清除会话票据、Anisette 身份与已导入的签名证书。")
+            Text("自动刷新不开，只手动（点「本机已签应用」右边的刷新图标）：只换新描述文件原地刷新，不重装。登出只清会话票据，试通身份与签名证书保留，重登直接复用。")
+                .font(.caption)
+                .foregroundColor(.secondary)
         }
     }
 
