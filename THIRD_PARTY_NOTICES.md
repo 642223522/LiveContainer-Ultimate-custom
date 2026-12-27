@@ -42,9 +42,19 @@ V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保�
   （BUILD_LIBRARY_FOR_DISTRIBUTION=YES、Swift 5.0、iOS 16.0）。
 - V35 修改：去掉 Kingfisher 依赖两处（`AutoDecryptImageProcessor` 保留
   类型/init/registerKey，入口改为 data 版 process；`StorageManager`
-  去掉 Kingfisher 缓存清理/统计）。引用 Kingfisher 处理器入口的插件
-  会加载失败并在扩展页显示原因。
+  去掉 Kingfisher 缓存清理/统计）。V38 起宿主内嵌 Kingfisher（见下），
+  插件的 Kingfisher 依赖可解析；PluginKit 两处剥离保持兼容不恢复。
 - 扩展加载流程（`LiveContainerSwiftUI/ExtensionsV35/LCExtensions.swift`）
   借鉴 Gnoix `PluginHost/ModulePluginLoader.swift`（AGPL-3.0）：
   apiVersion 闸门、私有依赖预载、dlopen、入口类解析、注册校验；
   未搬插件源/商店/在线更新（扩展只本地导入，源里插件条目走现有源解析）。
+
+## Kingfisher 8.5.0 — MIT（V38 宿主内嵌，插件依赖）
+- 上游：https://github.com/onevcat/Kingfisher tag 8.5.0（与 Gnoix
+  Podfile.lock 所用版本一致；MIT，版权归 Wei Wang，许可全文见
+  `LiveContainer/Kingfisher/LICENSE`）。
+- 移植：`Sources/` 整目录拷入 `LiveContainer/Kingfisher/`（去掉
+  Documentation.docc 与 Info.plist），作为 `Kingfisher.framework`
+  target 构建并嵌入 IPA `Frameworks/`，使 .gnoixplugin 的
+  `@rpath/Kingfisher.framework/Kingfisher` 依赖可解析（V37 真机
+  红果加载失败即缺此库）。
