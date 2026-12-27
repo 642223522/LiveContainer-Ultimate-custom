@@ -130,13 +130,13 @@ struct LCTabView: View {
         do {
             let record = try LCExtensionStore.shared.importPlugin(from: url, replace: replace)
             if case .failed(let summary, _, _) = record.loadState {
-                extensionImportMessage = "扩展「\(record.manifest.name)」已导入但\(summary)，详情在扩展页看。"
+                extensionImportMessage = "扩展「\(record.manifest.name)」已导入但\(summary)，详情在扩展页看。\n\(LCExtensionShell.restartNotice)"
             } else if record.loadState == .signing {
-                extensionImportMessage = "扩展「\(record.manifest.name)」已导入，正在重签加载，稍后在扩展页看结果。"
+                extensionImportMessage = "扩展「\(record.manifest.name)」已导入，正在重签加载，稍后在扩展页看结果。\n\(LCExtensionShell.restartNotice)"
             } else if case .skipped(let reason) = record.loadState {
-                extensionImportMessage = "扩展「\(record.manifest.name)」已导入，未加载：\(reason)"
+                extensionImportMessage = "扩展「\(record.manifest.name)」已导入，未加载：\(reason)\n\(LCExtensionShell.restartNotice)"
             } else {
-                extensionImportMessage = "扩展「\(record.manifest.name)」已导入，在容器页右上扩展入口里打开。"
+                extensionImportMessage = "扩展「\(record.manifest.name)」已导入，在容器页右上扩展入口里打开。\n\(LCExtensionShell.restartNotice)"
             }
         } catch LCExtensionError.alreadyExists(_, let name) {
             pendingExtensionReplace = (url, name)

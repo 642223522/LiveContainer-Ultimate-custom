@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 set -euo pipefail
-# 缝合怪 V38: standalone LC archive + vendored IDevice.framework (dlopen, MIT idevice).
+# 缝合怪 V39: standalone LC archive + vendored IDevice/OpenSSL frameworks.
 # No embedded SideStore/StikDebug/DDI/theme/skin/ModHub.
 # Args kept for workflow compatibility: edition archive sidestore_ipa output dylibify lc_repo [stikdebug]
 EDITION="$1"; ARCHIVE_PATH="$2"; OUTPUT_IPA="$4"
@@ -13,9 +13,17 @@ mkdir -p "$APP_DIR/Frameworks"
 rm -rf "$APP_DIR/Frameworks/IDevice.framework"
 cp -R "$(cd "$(dirname "$0")/.." && pwd)/Vendor/IDevice.framework" "$APP_DIR/Frameworks/IDevice.framework"
 test -f "$APP_DIR/Frameworks/IDevice.framework/IDevice"
+# V39: 官方插件通用依赖 OpenSSL.framework（Vendor/ 预编译 arm64，
+# Apache-2.0，照 IDevice 方式打包拷入；插件 @rpath 依赖可解析）
+rm -rf "$APP_DIR/Frameworks/OpenSSL.framework"
+cp -R "$(cd "$(dirname "$0")/.." && pwd)/Vendor/OpenSSL.framework" "$APP_DIR/Frameworks/OpenSSL.framework"
+# V39: 通用依赖齐全性校验，缺一即打包失败不交付
+for fw in GnoixPluginKit Kingfisher ZIPFoundation OpenSSL IDevice; do
+  test -f "$APP_DIR/Frameworks/$fw.framework/$fw" || { echo "missing Frameworks/$fw.framework"; exit 1; }
+done
 rm -rf "$APP_DIR/Frameworks/SideStoreApp.framework" "$APP_DIR/Frameworks/StikDebugApp.framework" "$APP_DIR/BundledDDI" "$APP_DIR/Frameworks/LCAnimeTheme.dylib" "$APP_DIR/Frameworks/LCModHub.dylib"
 GIT_SHORT="$(git rev-parse --short HEAD 2>/dev/null || echo local)"
-VERSION_TAG="Release (3.8.16-v38/8db9124+${GIT_SHORT})"
+VERSION_TAG="Release (3.8.16-v39/8db9124+${GIT_SHORT})"
 /usr/libexec/PlistBuddy -c "Set :LCVersionInfo $VERSION_TAG" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :LCVersionInfo string $VERSION_TAG" "$PLIST"
 mkdir -p "$(dirname "$OUTPUT_IPA")"
 ABS_OUT="$(cd "$(dirname "$OUTPUT_IPA")" && pwd)/$(basename "$OUTPUT_IPA")"

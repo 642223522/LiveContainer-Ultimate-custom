@@ -92,6 +92,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var showPatches = false
     @State private var showJIT = false
     @State private var showExtensions = false
+    // V39: 扩展直达行启动快照（nil=尚未快照）；导入/启停/
+    // 更新/删除不即时增减，彻底退出重启后生效（弹窗明说）。
+    @State private var extensionDirectItems: [LCExtensionDirectItem]? = nil
+    @State private var openedExtensionID: String? = nil
     @State private var uninstallTarget: LCAppModel?
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
     @State private var jitReachable = false
@@ -139,6 +143,39 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
     
     // MARK: - V23 container home (V19 look)
+
+    /// V39: 扩展直达行——搜索栏与分组行之间，一行横排已启用
+    /// 已加载扩展的图标+名字，点直接打开扩展界面（推入导航，
+    /// 返回键回容器）；扩展多时横滑；无扩展整块不显示不占位。
+    @ViewBuilder
+    var extensionDirectRow: some View {
+        if let items = extensionDirectItems, !items.isEmpty {
+            ScrollView(.horizontal, showsIndicators: false) {
+                HStack(spacing: 16) {
+                    ForEach(items) { item in
+                        Button {
+                            openedExtensionID = item.id
+                        } label: {
+                            VStack(spacing: 4) {
+                                Image(systemName: item.iconSystemName)
+                                    .font(.system(size: 22))
+                                    .frame(width: 48, height: 48)
+                                    .background(RoundedRectangle(cornerRadius: 12)
+                                        .fill(Color(uiColor: UIColor.secondarySystemBackground)))
+                                Text(item.title)
+                                    .font(.caption)
+                                    .lineLimit(1)
+                            }
+                            .foregroundColor(Color(uiColor: UIColor.label))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityLabel("打开扩展\(item.title)")
+                    }
+                }
+                .padding(.horizontal)
+            }
+        }
+    }
 
     var chipsRow: some View {
         ScrollView(.horizontal, showsIndicators: false) {
@@ -476,7 +513,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         query: $searchContext.query,
                         onWallpaper: wallpaper.hasWallpaper
                     )
+                    extensionDirectRow
                     chipsRow
+                    NavigationLink(
+                        destination: openedExtensionID.map {
+                            LCExtensionModuleView(moduleID: $0)
+                        },
+                        isActive: Binding(
+                            get: { openedExtensionID != nil },
+                            set: { if !$0 { openedExtensionID = nil } }),
+                        label: { EmptyView() })
+                    .hidden()
                     NavigationLink(
                         destination: navigateTo,
                         isActive: $isNavigationActive,
@@ -504,6 +551,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     // V35: 宿主启动加载已启用扩展（只跑一次，
                     // 不触发任何 JIT 检测/连接）
                     LCExtensionStore.shared.loadEnabledIfNeeded()
+                    // V39: 直达行启动快照（加载后取一次，之后
+                    // 导入/启停/删除重启才增减）
+                    if extensionDirectItems == nil {
+                        extensionDirectItems = LCExtensionStore.shared.loadedDirectItems()
+                    }
                 }
             }
             .navigationTitle("容器")

@@ -1,4 +1,4 @@
-# Third-Party Notices — 缝合怪 V33
+# Third-Party Notices — 缝合怪 V39
 
 本仓库（缝合怪）以 GNU AGPL-3.0 发布，见 [LICENSE](./LICENSE)。
 V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保留在各源文件头，
@@ -58,3 +58,32 @@ V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保�
   target 构建并嵌入 IPA `Frameworks/`，使 .gnoixplugin 的
   `@rpath/Kingfisher.framework/Kingfisher` 依赖可解析（V37 真机
   红果加载失败即缺此库）。
+
+## OpenSSL 3.6.2000 — Apache-2.0（V39 宿主内嵌，插件依赖）
+- 上游：https://github.com/openssl/openssl （Apache-2.0，许可全文
+  见 `Vendor/LICENSE-OpenSSL.txt`）。
+- 移植：预编译 arm64 `Vendor/OpenSSL.framework`（与 Gnoix
+  `Frameworks/OpenSSL.framework` 同一产物，bundle
+  com.github.krzyzanowskim.OpenSSL），打包时拷入 IPA
+  `Frameworks/`（照 IDevice 方式），使 .gnoixplugin 的
+  `@rpath/OpenSSL.framework/OpenSSL` 依赖可解析（商店降级/
+  Minimuxer 需要）。运行时不静态链接宿主。
+
+## ZIPFoundation 0.9.20 — MIT（V39 宿主内嵌，插件依赖）
+- 上游：https://github.com/weichsel/ZIPFoundation tag 0.9.20
+  （与 Gnoix Podfile.lock 所用版本一致；MIT，版权归 Thomas
+  Zoechling，许可全文见 `LiveContainer/ZIPFoundation/LICENSE`）。
+- 移植：`Sources/ZIPFoundation/` 整目录拷入
+  `LiveContainer/ZIPFoundation/`（含 PrivacyInfo.xcprivacy），
+  作为 `ZIPFoundation.framework` target 构建并嵌入 IPA
+  `Frameworks/`，链接 -lz，使 .gnoixplugin 的
+  `@rpath/ZIPFoundation.framework/ZIPFoundation` 依赖可解析
+  （小说/商店降级需要）。
+
+## V39 外壳装配（Gnoix AGPL-3.0 语义借鉴）
+- 扩展模块视图/设置页环境注入（ThemeManager/UserPreferencesManager/
+  aggregatedEnvironmentObjects）、模块弹层挂载、路由
+  （搜索/历史转弹层、设置切页签）与 WKWebView 网页播放面，
+  照 Gnoix `SceneDelegate`/`ContentView`/`ModuleEnvironmentRoot`/
+  `ShellModuleRouter`/`WebPlayerSurfaceProvider` 的装配语义
+  自行实现于 `ExtensionsV35/LCExtensions.swift`，未整文件搬运。

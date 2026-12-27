@@ -631,9 +631,11 @@ struct LCStoreAppDetailView: View {
         do {
             let record = try LCExtensionStore.shared.importPlugin(from: fileURL, replace: replace)
             if case .failed(let summary, _, _) = record.loadState {
-                errorMessage = "扩展已导入但\(summary)，详情在扩展页看。"
+                errorMessage = "扩展已导入但\(summary)，详情在扩展页看。\n\(LCExtensionShell.restartNotice)"
             } else if record.loadState == .signing {
-                errorMessage = "扩展已导入，正在重签加载，稍后在扩展页看结果。"
+                errorMessage = "扩展已导入，正在重签加载，稍后在扩展页看结果。\n\(LCExtensionShell.restartNotice)"
+            } else {
+                errorMessage = "扩展已导入。\n\(LCExtensionShell.restartNotice)"
             }
         } catch LCExtensionError.alreadyExists(_, let name) {
             pendingExtensionReplace = (fileURL, name)

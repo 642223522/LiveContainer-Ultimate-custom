@@ -27,6 +27,7 @@ import SwiftUI
 import UIKit
 import UniformTypeIdentifiers
 import Darwin
+import WebKit
 import GnoixPluginKit
 
 // MARK: - 清单
@@ -103,6 +104,9 @@ final class LCExtensionStore: ObservableObject {
 
     @Published private(set) var records: [LCExtensionRecord] = []
 
+    /// V39: 删除后详情页即关闭，重启提醒由扩展列表页出现时弹出。
+    var pendingRestartNotice: String?
+
     private var loadedHandles: [String: UnsafeMutableRawPointer] = [:]
     private var loadedDependencyNames: Set<String> = []
     private var didLoadEnabled = false
@@ -144,11 +148,33 @@ final class LCExtensionStore: ObservableObject {
     /// 宿主启动/进扩展页时加载已启用扩展，只跑一次；
     /// 新导入/重新启用的在导入与启用动作里即时加载。
     func loadEnabledIfNeeded() {
+        // V39: 路由/播放面必须在插件 register/打开前就位（照 Gnoix
+        // SceneDelegate 启动装配顺序），与是否已加载无关，幂等。
+        LCExtensionShell.installIfNeeded()
         guard !didLoadEnabled else { return }
         didLoadEnabled = true
         for record in records where record.enabled {
             load(id: record.id)
         }
+    }
+
+    /// V39: 容器页直达行项——已启用且已加载、且注册了模块
+    /// （纯能力插件如 Minimuxer 无界面，不出页签）。调用方在
+    /// 启动时快照一次，之后导入/启停/删除不即时增减页签，
+    /// 彻底退出重启后才按新状态出图标（弹窗已明说）。
+    func loadedDirectItems() -> [LCExtensionDirectItem] {
+        let loadedIDs = Set(records.filter { $0.enabled && $0.loadState == .loaded }.map(\.id))
+        return ModuleRegistry.shared.sortedModules
+            .filter { loadedIDs.contains($0.id) }
+            .map { module in
+                let icon = module.descriptor.iconSystemName
+                return LCExtensionDirectItem(
+                    id: module.id,
+                    title: module.descriptor.title.isEmpty
+                        ? (records.first(where: { $0.id == module.id })?.manifest.name ?? module.id)
+                        : module.descriptor.title,
+                    iconSystemName: icon.isEmpty ? "puzzlepiece.extension" : icon)
+            }
     }
 
     // MARK: 导入
@@ -725,6 +751,7 @@ struct LCExtensionsView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var showingImporter = false
     @State private var errorMessage: String?
+    @State private var restartNotice: String?
     @State private var pendingReplace: (url: URL, name: String)?
     @State private var pendingDelete: LCExtensionRecord?
 
@@ -768,6 +795,18 @@ struct LCExtensionsView: View {
             .onAppear {
                 store.refresh()
                 store.loadEnabledIfNeeded()
+                // V39: 删除后从详情返回，弹出重启提醒
+                if let pending = store.pendingRestartNotice {
+                    store.pendingRestartNotice = nil
+                    restartNotice = pending
+                }
+            }
+            .alert("扩展", isPresented: Binding(
+                get: { restartNotice != nil },
+                set: { if !$0 { restartNotice = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: {
+                Text(restartNotice ?? "")
             }
             .fileImporter(
                 isPresented: $showingImporter,
@@ -841,6 +880,7 @@ struct LCExtensionsView: View {
     private func importPicked(_ url: URL, replace: Bool) {
         do {
             _ = try store.importPlugin(from: url, replace: replace)
+            restartNotice = LCExtensionShell.restartNotice
         } catch LCExtensionError.alreadyExists(_, let name) {
             pendingReplace = (url, name)
         } catch {
@@ -856,6 +896,7 @@ struct LCExtensionDetailView: View {
     @EnvironmentObject private var sharedModel: SharedModel
     @State private var showingDeleteConfirm = false
     @State private var showFailureDetail = false
+    @State private var restartNotice: String?
 
     private var record: LCExtensionRecord? {
         store.records.first(where: { $0.id == recordID })
@@ -920,7 +961,8 @@ struct LCExtensionDetailView: View {
                     Section(header: Text("扩展设置")) {
                         ForEach(settings) { entry in
                             NavigationLink {
-                                entry.destination()
+                                // V39: 设置页与模块页统一环境注入
+                                LCExtensionEnvironmentRoot { entry.destination() }
                             } label: {
                                 Label(entry.title, systemImage: entry.iconSystemName)
                             }
@@ -931,7 +973,10 @@ struct LCExtensionDetailView: View {
                 Section {
                     Toggle("启用", isOn: Binding(
                         get: { record.enabled },
-                        set: { store.setEnabled($0, id: record.id) }))
+                        set: {
+                            store.setEnabled($0, id: record.id)
+                            restartNotice = LCExtensionShell.restartNotice
+                        }))
                     if !record.enabled, record.loadState == .loaded {
                         Text("已加载的扩展停用后重启宿主才真正卸载。")
                             .font(.caption)
@@ -952,9 +997,17 @@ struct LCExtensionDetailView: View {
                             titleVisibility: .visible) {
             Button("删除", role: .destructive) {
                 store.delete(id: recordID)
+                store.pendingRestartNotice = LCExtensionShell.restartNotice
                 dismiss()
             }
             Button("取消", role: .cancel) {}
+        }
+        .alert("扩展", isPresented: Binding(
+            get: { restartNotice != nil },
+            set: { if !$0 { restartNotice = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text(restartNotice ?? "")
         }
     }
 
@@ -968,18 +1021,195 @@ struct LCExtensionDetailView: View {
     }
 }
 
-/// 打开已加载扩展的模块界面（缝合怪外壳注入上下文）。
+// MARK: - V39 外壳补齐（照 Gnoix SceneDelegate/ContentView 装配）
+//
+// V38 真机：红果能打开能播，音乐已加载但点打开宿主闪退。
+// 两包依赖只有 GnoixPluginKit+Kingfisher+自身，契约层与上游
+// 仅两文件不同（Kingfisher 剥离）；差异在外壳——Gnoix 根视图
+// 注入 ThemeManager/UserPreferencesManager/各模块环境对象，
+// 并设置路由与网页播放面，咱们此前只 makeRootView 没注入。
+// 音乐根视图若用 @EnvironmentObject 取上述对象，缺失即崩。
+// 本节把三件套补齐：环境注入 + 路由 + 播放面 + 弹层挂载。
+
+/// 底部导航栏扩展页签项（启动快照用）。
+struct LCExtensionDirectItem: Identifiable, Equatable {
+    let id: String
+    let title: String
+    let iconSystemName: String
+}
+
+@MainActor
+enum LCExtensionShell {
+    /// 导入/启停/更新/删除后的统一弹窗文案。
+    static let restartNotice =
+        "已即时加载的扩展现在就能在扩展页打开；容器页的扩展直达行以彻底退出重启软件后为准，重启后生效。"
+
+    /// 路由/播放面注入契约层访问点（weak，单例保活），幂等。
+    static func installIfNeeded() {
+        if GnoixRouterAccess.router == nil {
+            GnoixRouterAccess.router = LCExtensionShellRouter.shared
+        }
+        if GnoixPlayerSurfaceRegistry.provider == nil {
+            GnoixPlayerSurfaceRegistry.provider = LCExtensionWebPlayerSurface.shared
+        }
+    }
+
+    // 打开路径逐步同步落盘（每模块每步每启动只记一次，避免
+    // SwiftUI body 反复求值刷爆日志）：插件在宿主进程内运行，
+    // 打开时崩溃带崩宿主，崩前最后一步必须留得住。不记内容。
+    private static var loggedOpenSteps: Set<String> = []
+    static func logOpenStep(_ step: String, moduleID: String) {
+        let key = "\(moduleID)|\(step)"
+        guard !loggedOpenSteps.contains(key) else { return }
+        loggedOpenSteps.insert(key)
+        LCV22Log.shared.writeSync("扩展打开[\(step)]：\(moduleID)", category: .extension)
+    }
+}
+
+/// 模块 → 外壳路由（照 Gnoix ShellModuleRouter 语义）：
+/// 搜索/历史转当前打开模块自有弹层（无当前模块时转第一个
+/// 已注册弹层），设置切到底栏设置页签，内容加载完记日志。
+@MainActor
+final class LCExtensionShellRouter: GnoixHostRouting {
+    static let shared = LCExtensionShellRouter()
+    var currentModuleID: String?
+    private init() {}
+
+    private func surface() -> GnoixModuleSurfaceProviding? {
+        if let currentModuleID,
+           let surface = ModuleRegistry.shared.surface(for: currentModuleID) {
+            return surface
+        }
+        return ModuleRegistry.shared.allSurfaceProviders.first
+    }
+
+    func requestSearch() {
+        LCV22Log.shared.write("扩展请求搜索（\(currentModuleID ?? "无当前模块")）",
+                              category: .extension)
+        surface()?.openSearch()
+    }
+
+    func requestHistory() {
+        LCV22Log.shared.write("扩展请求历史（\(currentModuleID ?? "无当前模块")）",
+                              category: .extension)
+        surface()?.openHistory()
+    }
+
+    func contentDidLoad(moduleID: String) {
+        LCV22Log.shared.write("扩展内容加载完成：\(moduleID)", category: .extension)
+    }
+
+    func requestSettings() {
+        LCV22Log.shared.write("扩展请求打开设置（\(currentModuleID ?? "无当前模块")）",
+                              category: .extension)
+        DataManager.shared.model.selectedTab = .settings
+    }
+}
+
+/// 网页播放面（照 Gnoix WebPlayerSurfaceProvider：WKWebView）。
+@MainActor
+final class LCExtensionWebPlayerSurface: GnoixPlayerSurfaceProviding {
+    static let shared = LCExtensionWebPlayerSurface()
+    private init() {}
+
+    func makeWebPlayer(url: String) -> AnyView {
+        AnyView(LCExtensionWebPlayerView(urlString: url))
+    }
+}
+
+private struct LCExtensionWebPlayerView: UIViewRepresentable {
+    let urlString: String
+
+    func makeUIView(context: Context) -> WKWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.allowsInlineMediaPlayback = true
+        configuration.mediaTypesRequiringUserActionForPlayback = []
+        let webView = WKWebView(frame: .zero, configuration: configuration)
+        if let url = URL(string: urlString) {
+            webView.load(URLRequest(url: url))
+        }
+        return webView
+    }
+
+    func updateUIView(_ webView: WKWebView, context: Context) {}
+}
+
+/// 环境注入根（照 Gnoix ModuleEnvironmentRoot + SceneDelegate）：
+/// ThemeManager.shared + UserPreferencesManager.shared +
+/// 各模块 aggregatedEnvironmentObjects() 统一注入；模块视图
+/// 另挂载 surfaceProviders 的弹层（搜索/历史），设置页不挂
+/// 避免与模块页重复呈现同一弹层状态。
+struct LCExtensionEnvironmentRoot<Content: View>: View {
+    private let content: Content
+    private let mountOverlays: Bool
+
+    init(mountOverlays: Bool = false, @ViewBuilder content: () -> Content) {
+        self.mountOverlays = mountOverlays
+        self.content = content()
+    }
+
+    var body: some View {
+        var view = AnyView(content
+            .environmentObject(ThemeManager.shared)
+            .environmentObject(UserPreferencesManager.shared))
+        for entry in ModuleRegistry.shared.aggregatedEnvironmentObjects() {
+            view = AnyView(view.environmentObject(entry.object))
+        }
+        return ZStack {
+            view
+            if mountOverlays {
+                ForEach(Array(ModuleRegistry.shared.allSurfaceProviders.enumerated()),
+                        id: \.offset) { _, provider in
+                    provider.makeOverlayPresenter()
+                }
+            }
+        }
+    }
+}
+
+/// 打开已加载扩展的模块界面（容器直达行与扩展详情共用）。
+/// 顺序要紧：先取实例（onInstanceCreated 登记环境/弹层
+/// 提供者），再建根视图并注入环境对象，与 Gnoix 一致。
 struct LCExtensionModuleView: View {
     let moduleID: String
 
     var body: some View {
-        Group {
-            if let instance = ModuleRegistry.shared.instance(for: moduleID) {
-                instance.makeRootView(context: LCExtensionContextFactory.make(moduleID: moduleID))
+        LCExtensionShell.installIfNeeded()
+        LCExtensionShellRouter.shared.currentModuleID = moduleID
+        return Group { content }
+            .onAppear {
+                LCExtensionShell.logOpenStep("激活", moduleID: moduleID)
+                ModuleRegistry.shared.notifyActivated(id: moduleID)
+            }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        if ModuleRegistry.shared.module(id: moduleID) != nil {
+            let _ = LCExtensionShell.logOpenStep("打开前·注册表命中", moduleID: moduleID)
+            if let instance = makeInstance() {
+                rootView(instance)
             } else {
                 Text("模块未加载。").foregroundColor(.secondary)
             }
+        } else {
+            let _ = LCExtensionShell.logOpenStep("打开前·注册表未命中", moduleID: moduleID)
+            Text("模块未加载。").foregroundColor(.secondary)
         }
-        .onAppear { ModuleRegistry.shared.notifyActivated(id: moduleID) }
+    }
+
+    private func makeInstance() -> GnoixModule? {
+        LCExtensionShell.logOpenStep("实例创建前", moduleID: moduleID)
+        let instance = ModuleRegistry.shared.instance(for: moduleID)
+        LCExtensionShell.logOpenStep("实例创建后", moduleID: moduleID)
+        return instance
+    }
+
+    private func rootView(_ instance: GnoixModule) -> some View {
+        LCExtensionShell.logOpenStep("视图创建前", moduleID: moduleID)
+        let root = instance.makeRootView(
+            context: LCExtensionContextFactory.make(moduleID: moduleID))
+        LCExtensionShell.logOpenStep("视图创建后", moduleID: moduleID)
+        return LCExtensionEnvironmentRoot(mountOverlays: true) { root }
     }
 }
