@@ -387,7 +387,7 @@ final class LCHostSignManager: ObservableObject {
     }
 
     /// 宿主 embedded.mobileprovision 解析出的 plist 字典。
-    static func hostProvisionPlist() -> [String: Any]? {
+    nonisolated static func hostProvisionPlist() -> [String: Any]? {
         guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
               let data = try? Data(contentsOf: url),
               let text = String(data: data, encoding: .isoLatin1),
@@ -400,14 +400,14 @@ final class LCHostSignManager: ObservableObject {
     }
 
     /// 宿主当前签名真实到期：读 ExpirationDate，不编数。
-    static func hostProvisionExpiry() -> Date? {
+    nonisolated static func hostProvisionExpiry() -> Date? {
         hostProvisionPlist()?["ExpirationDate"] as? Date
     }
 
     /// V46: 本机真 UDID——当前描述文件 ProvisionedDevices 里
     /// 就是装机时注册的真 UDID（SideInstaller/SideStore 签的
     /// 都带）。只认 UDID 格式，不拿别的标识冒充。
-    static func hostProvisionUDID() -> String? {
+    nonisolated static func hostProvisionUDID() -> String? {
         let devices = hostProvisionPlist()?["ProvisionedDevices"] as? [String] ?? []
         return devices.first {
             PairingFile.isValidUDIDFormat($0) && $0.allSatisfy { $0.isHexDigit || $0 == "-" }
@@ -415,7 +415,7 @@ final class LCHostSignManager: ObservableObject {
     }
 
     /// 当前描述文件所属团队（判断本机是否已注册在该团队）。
-    static func hostProvisionTeamID() -> String? {
+    nonisolated static func hostProvisionTeamID() -> String? {
         (hostProvisionPlist()?["TeamIdentifier"] as? [String])?.first
     }
 

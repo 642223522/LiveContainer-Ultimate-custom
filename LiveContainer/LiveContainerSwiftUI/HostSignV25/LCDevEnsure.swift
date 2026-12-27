@@ -107,8 +107,10 @@ enum LCDevEnsure {
         //    不是 UDID，V45 拿它发 deviceNumber 被门户拒
         //    （resultCode=35），绝不再发假值。
         await progress("正在确认本机设备注册…")
-        let udid = LCHostSignManager.hostProvisionUDID()
-            ?? await MainActor.run { LCGnoixJITBridge.validDeviceUDID() }
+        var udid = LCHostSignManager.hostProvisionUDID()
+        if udid == nil {
+            udid = await MainActor.run { LCGnoixJITBridge.validDeviceUDID() }
+        }
         let devices = try await portal.listDevices(teamID: team.id, anisette: anisette)
         if let udid {
             if devices.contains(where: { $0.udid.caseInsensitiveCompare(udid) == .orderedSame }) {
