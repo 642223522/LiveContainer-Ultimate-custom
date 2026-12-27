@@ -978,7 +978,7 @@ final class LCCellularGuide: ObservableObject {
     }
 
     private func retryServiceReconnectIfDue() async {
-        guard !establishing else { return false }
+        guard !establishing else { return }
         if let last = lastHoldRetryAt,
            Date().timeIntervalSince(last) < 5 {
             return
