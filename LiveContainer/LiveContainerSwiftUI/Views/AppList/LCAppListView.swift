@@ -42,6 +42,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var choosingIPA = false
     @State var choosingIDSignIPA = false
     @State var idSignMessage: String? = nil
+    // V43: ID 签名安装流水线状态/OTA 窗（owner 门控呈现）。
+    @ObservedObject private var hostSign = LCHostSignManager.shared
+    @ObservedObject private var otaInstaller = LCOtaInstaller.shared
     @State var errorShow = false
     @State var errorInfo = ""
     
@@ -656,14 +659,48 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             choosingIPA = false
         })
         .betterFileImporter(isPresented: $choosingIDSignIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
-            // ID 签名安装：选 IPA 后用当前 ID 证书签名装桌面。
-            // 门户票据/证书/描述文件已接（V42），但签名后 OTA/AFC
-            // 安装到桌面这条通道还没接通，如实说，不假装装上。
-            idSignMessage = "已选 \(fileUrls[0].lastPathComponent)。ID 证书与描述文件在「开发者门户/证书」里已能拉到，但签名后安装到桌面的通道还没接通，这一步暂时装不了；装进容器请用「通过 IPA 文件安装」。"
-            LCV22LogWrite("ID 签名安装：已选 IPA，桌面安装通道未接通", category: .signing, level: .warning)
+            // V43 ID 签名安装整链：门户 ensure → 改包 → 桌面签名
+            // → 打包 → OTA 安装（LCDesktopSignPipeline）。进度窗
+            // 看 pipelineStage，失败在下面 onChange 弹窗。
+            LCV22LogWrite("ID 签名安装：已选 \(fileUrls[0].lastPathComponent)，开始流水线", category: .signing)
+            // 等文件选择器关完再起流水线，免得进度窗呈现被吞。
+            let picked = fileUrls[0]
+            DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
+                hostSign.installIPAForDesktop(at: picked)
+            }
         }, onDismiss: {
             choosingIDSignIPA = false
         })
+        .onChange(of: hostSign.busy) { busy in
+            if !busy, hostSign.pipelineOwner == .appList, let error = hostSign.lastError {
+                idSignMessage = error
+            }
+        }
+        .sheet(isPresented: Binding(
+            get: { hostSign.pipelineStage != nil && hostSign.pipelineOwner == .appList },
+            set: { _ in }
+        )) {
+            VStack(spacing: 16) {
+                ProgressView()
+                Text(hostSign.pipelineStage ?? "正在 ID 签名安装…")
+                    .font(.subheadline)
+                    .multilineTextAlignment(.center)
+                    .padding(.horizontal)
+                Button("取消", role: .cancel) { hostSign.cancelPipeline() }
+            }
+            .padding()
+            .interactiveDismissDisabled(true)
+        }
+        // OTA 窗挂 background 节点，避免与上面进度窗两个 .sheet
+        // 挂同一 view 互相吞呈现。
+        .background(
+            EmptyView().sheet(isPresented: Binding(
+                get: { otaInstaller.isPresenting && otaInstaller.owner == .appList },
+                set: { if !$0 { otaInstaller.finish() } }
+            )) {
+                LCOtaInstallSheet()
+            }
+        )
         .alert("ID 签名安装", isPresented: Binding(
             get: { idSignMessage != nil },
             set: { if !$0 { idSignMessage = nil } }

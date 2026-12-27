@@ -1,0 +1,372 @@
+// LCDesktopSignPipeline.swift — 缝合怪 V43
+// ID 签名安装 + 手动刷新共用流水线：
+//   解包 IPA（或复制宿主 .app）→ 门户 ensure（LCDevEnsure）→
+//   改 bundleID / 写 embedded.mobileprovision → 桌面签名
+//   （codesign signBundleForDesktop，逐 executable identifier +
+//   描述文件 entitlements）→ ZIPFoundation 打包 IPA → OTA
+//   本地安装（LCOtaInstaller，流量版 semiLocal）。
+// 临时目录独立（tmp/LCDesktopSign-<uuid>），不撞容器安装的
+// tmp/Payload。带阶段进度与日志；不记密码/票据/证书内容/UDID。
+// 未真机验证：整链按历史 OTA（V19 真机通）+ 门户（V42）+
+// codesign 现有签名核拼装，首测须真机验（见交付报告）。
+
+import Foundation
+import ZIPFoundation
+
+/// codesign/CodeSigner.h 不在 Swift bridging header 里，用
+/// @_silgen_name 声明 C 桥（实现见 CodeSigner.m
+/// LCSignBundleForDesktop），不扩大 bridging header。
+@_silgen_name("LCSignBundleForDesktop")
+private func LCSignBundleForDesktop(
+    _ appURL: NSURL,
+    _ key: NSData?,
+    _ pass: NSString?,
+    _ identifiers: NSDictionary,
+    _ entitlements: NSDictionary,
+    _ completionHandler: @convention(block) (Bool, NSError?) -> Void
+) -> NSProgress
+
+struct LCDesktopSignResult {
+    let expiry: Date?
+    let teamID: String
+    let bundleID: String
+    let appName: String
+}
+
+enum LCDesktopSignPipeline {
+
+    // MARK: 入口
+
+    /// ID 签名安装：选中的 IPA 用当前 ID 团队签名装到桌面。
+    static func installIPA(at sourceURL: URL,
+                           session: LCHostSession,
+                           anisette: LCAnisetteHeaders,
+                           progress: @escaping LCStageProgress) async throws -> LCDesktopSignResult {
+        let fm = FileManager.default
+        let workDir = try makeWorkDir()
+        do {
+            await progress("正在解包 IPA…")
+            LCV22LogWrite("ID 签名安装：开始 \(sourceURL.lastPathComponent)", category: .signing)
+            // 文件选择器 asCopy 已拷贝；仍做 security-scope 兜底。
+            let scoped = sourceURL.startAccessingSecurityScopedResource()
+            defer { if scoped { sourceURL.stopAccessingSecurityScopedResource() } }
+            let ipaCopy = workDir.appendingPathComponent("input.ipa")
+            try fm.copyItem(at: sourceURL, to: ipaCopy)
+
+            let extractDir = workDir.appendingPathComponent("extract", isDirectory: true)
+            try fm.createDirectory(at: extractDir, withIntermediateDirectories: true)
+            let ipaPath = ipaCopy.path
+            let extractPath = extractDir.path
+            let rc = await Task.detached(priority: .userInitiated) {
+                extract(ipaPath, extractPath, Progress.discreteProgress(totalUnitCount: 100))
+            }.value
+            guard rc == 0 else {
+                throw LCHostSignError.server("IPA 解包失败（\(rc)），文件可能不是有效的 IPA")
+            }
+            let payloadDir = extractDir.appendingPathComponent("Payload", isDirectory: true)
+            guard let appURL = try findApp(in: payloadDir) else {
+                throw LCHostSignError.server("IPA 里找不到 Payload/*.app，不是有效的 IPA")
+            }
+            try checkCancellation()
+            return try await signAndInstall(
+                appURL: appURL, payloadDir: payloadDir, workDir: workDir,
+                session: session, anisette: anisette,
+                strategy: .appendTeamSuffix, owner: .appList, progress: progress)
+        } catch {
+            try? fm.removeItem(at: workDir)
+            throw error
+        }
+    }
+
+    /// 手动刷新：宿主 .app 副本为源，identifier 与当前已装逐字
+    /// 相同（exact 策略），重签后 OTA 覆盖安装，数据继承。
+    static func refreshHost(session: LCHostSession,
+                            anisette: LCAnisetteHeaders,
+                            progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome {
+        let fm = FileManager.default
+        let workDir = try makeWorkDir()
+        do {
+            await progress("正在复制当前应用…")
+            LCV22LogWrite("ID 手动刷新：复制宿主 bundle 重签", category: .signing)
+            let payloadDir = workDir.appendingPathComponent("Payload", isDirectory: true)
+            try fm.createDirectory(at: payloadDir, withIntermediateDirectories: true)
+            let hostURL = Bundle.main.bundleURL
+            let appURL = payloadDir.appendingPathComponent(hostURL.lastPathComponent, isDirectory: true)
+            try fm.copyItem(at: hostURL, to: appURL)
+            try checkCancellation()
+            let result = try await signAndInstall(
+                appURL: appURL, payloadDir: payloadDir, workDir: workDir,
+                session: session, anisette: anisette,
+                strategy: .exact, owner: .hostSign, progress: progress)
+            // 描述文件没带到期时 expiry 为 nil：已交给系统安装，
+            // 管理器保留旧 certExpiry，剩余天数以胶囊读到的
+            // embedded.mobileprovision 为准，不编数。
+            return LCRefreshOutcome(expiry: result.expiry, teamID: result.teamID)
+        } catch {
+            // signAndInstall 成功时 workDir 已交给 OTA 清理；
+            // 失败路径在这里清（重复删无害）。
+            try? fm.removeItem(at: workDir)
+            throw error
+        }
+    }
+
+    // MARK: 共用后半链
+
+    private struct BundleInfo {
+        let url: URL
+        let bundleID: String
+        let name: String
+        let version: String
+        let executableName: String
+    }
+
+    private static func signAndInstall(appURL: URL, payloadDir: URL, workDir: URL,
+                                       session: LCHostSession,
+                                       anisette: LCAnisetteHeaders,
+                                       strategy: LCDevEnsure.IdentifierStrategy,
+                                       owner: LCOtaOwner,
+                                       progress: @escaping LCStageProgress) async throws -> LCDesktopSignResult {
+        let fm = FileManager.default
+        await progress("正在读取应用信息…")
+        let main = try readBundleInfo(at: appURL)
+        let extensions = try readExtensions(of: appURL)
+        LCV22LogWrite("ID 签名：\(main.name)（\(main.bundleID) v\(main.version)），扩展 \(extensions.count) 个",
+                      category: .signing)
+
+        // FairPlay 加密包（App Store 原包）重签也跑不起来，明说。
+        if fm.fileExists(atPath: appURL.appendingPathComponent("SC_Info").path) {
+            throw LCHostSignError.server("这个包带 FairPlay 加密（App Store 原包），ID 签名装了也打不开，换解密包再试")
+        }
+
+        let ensured = try await LCDevEnsure.ensure(
+            session: session, anisette: anisette,
+            mainOriginalBundleID: main.bundleID, mainName: main.name,
+            extensions: extensions.map {
+                LCDevEnsure.ExtensionRequest(originalBundleID: $0.bundleID, name: $0.name)
+            },
+            strategy: strategy, progress: progress)
+        try checkCancellation()
+
+        await progress("正在改包（bundle ID / 描述文件）…")
+        try prepareBundle(appURL: appURL, main: main, extensions: extensions, ensured: ensured)
+
+        await progress("正在签名…")
+        let (identifiers, entitlements) = try signingMaps(
+            appURL: appURL, main: main, extensions: extensions, ensured: ensured)
+        try await sign(appURL: appURL, identity: ensured.identity,
+                       identifiers: identifiers, entitlements: entitlements,
+                       progress: progress)
+        try checkCancellation()
+
+        await progress("正在打包 IPA…")
+        let signedIPA = workDir.appendingPathComponent("signed.ipa")
+        try await Task.detached(priority: .userInitiated) {
+            try FileManager.default.zipItem(
+                at: payloadDir, to: signedIPA, shouldKeepParent: true,
+                compressionMethod: .deflate)
+        }.value
+        let sizeMB = ((try? fm.attributesOfItem(atPath: signedIPA.path)[.size] as? NSNumber)?
+            .int64Value ?? 0) / 1_048_576
+        LCV22LogWrite("ID 签名：打包完成 \(sizeMB) MB，交给 OTA 安装（\(ensured.bundleID)）",
+                      category: .signing)
+
+        await progress("正在交给系统安装…")
+        await MainActor.run {
+            LCOtaInstaller.shared.startInstall(
+                ipaURL: signedIPA, bundleID: ensured.bundleID,
+                appName: main.name, version: main.version,
+                mode: .semiLocal, owner: owner, cleanupDirectory: workDir)
+        }
+        LCDesktopSignRegistry.record(
+            name: main.name, bundleID: ensured.bundleID,
+            originalBundleID: main.bundleID,
+            appIDIdentifier: ensured.appID.identifier,
+            expiry: ensured.profile.expiry)
+        return LCDesktopSignResult(expiry: ensured.profile.expiry,
+                                   teamID: ensured.team.id,
+                                   bundleID: ensured.bundleID,
+                                   appName: main.name)
+    }
+
+    // MARK: 改包
+
+    /// 改主 app + appex 的 CFBundleIdentifier、写各自的
+    /// embedded.mobileprovision、删旧 _CodeSignature（资源封印
+    /// 与新 Info.plist/描述文件必然对不上，留着必挂；桌面签名
+    /// 只签 Mach-O 不重封资源，与 AltStore 类重签同口径）、
+    /// 删 Watch app（需独立 App ID，本链未接，留着会整包装不上）。
+    private static func prepareBundle(appURL: URL, main: BundleInfo,
+                                      extensions: [BundleInfo],
+                                      ensured: LCEnsuredApp) throws {
+        let fm = FileManager.default
+        try rewriteBundleID(at: appURL, to: ensured.bundleID)
+        try ensured.profile.data.write(
+            to: appURL.appendingPathComponent("embedded.mobileprovision"))
+        for ext in extensions {
+            guard let ensuredExt = ensured.extensions.first(where: {
+                $0.originalBundleID == ext.bundleID
+            }) else { continue }
+            try rewriteBundleID(at: ext.url, to: ensuredExt.bundleID)
+            try ensuredExt.profile.data.write(
+                to: ext.url.appendingPathComponent("embedded.mobileprovision"))
+        }
+        let watchDir = appURL.appendingPathComponent("Watch", isDirectory: true)
+        if fm.fileExists(atPath: watchDir.path) {
+            try? fm.removeItem(at: watchDir)
+            LCV22LogWrite("ID 签名：已移除 Watch app（本链未接手表 App ID）",
+                          category: .signing, level: .warning)
+        }
+        if let enumerator = fm.enumerator(at: appURL, includingPropertiesForKeys: nil) {
+            for case let url as URL in enumerator where url.lastPathComponent == "_CodeSignature" {
+                try? fm.removeItem(at: url)
+                enumerator.skipDescendants()
+            }
+        }
+    }
+
+    private static func rewriteBundleID(at bundleURL: URL, to newID: String) throws {
+        let plistURL = bundleURL.appendingPathComponent("Info.plist")
+        let data = try Data(contentsOf: plistURL)
+        guard var dict = try PropertyListSerialization.propertyList(
+            from: data, options: [], format: nil) as? [String: Any] else {
+            throw LCHostSignError.server("\(bundleURL.lastPathComponent) 的 Info.plist 读不了")
+        }
+        dict["CFBundleIdentifier"] = newID
+        let out = try PropertyListSerialization.data(
+            fromPropertyList: dict, format: .binary, options: 0)
+        try out.write(to: plistURL)
+    }
+
+    /// 逐 executable 的 identifier / entitlements 映射（键为
+    /// 文件绝对路径，codesign 侧按符号链接归一后查）：
+    /// 主 app / appex 用新 bundle ID + 各自描述文件
+    /// entitlements（逐字，不自造权限）；framework 用其
+    /// Info.plist 的 CFBundleIdentifier、无 entitlements；
+    /// 其余 Mach-O（散装 dylib）由 codesign 用文件名作
+    /// identifier。App Groups 分配未接（assignApplicationGroup
+    /// 端点不可考证），描述文件带什么权限就签什么。
+    private static func signingMaps(appURL: URL, main: BundleInfo,
+                                    extensions: [BundleInfo],
+                                    ensured: LCEnsuredApp) throws
+        -> (identifiers: [String: String], entitlements: [String: Data]) {
+        var identifiers: [String: String] = [:]
+        var entitlements: [String: Data] = [:]
+
+        func add(bundle: BundleInfo, identifier: String,
+                 profile: LCDevDownloadedProfile?) throws {
+            let exe = bundle.url.appendingPathComponent(bundle.executableName)
+            identifiers[exe.path] = identifier
+            if let profile {
+                entitlements[exe.path] = try PropertyListSerialization.data(
+                    fromPropertyList: profile.entitlements, format: .xml, options: 0)
+            }
+        }
+        try add(bundle: main, identifier: ensured.bundleID, profile: ensured.profile)
+        for ext in extensions {
+            guard let ensuredExt = ensured.extensions.first(where: {
+                $0.originalBundleID == ext.bundleID
+            }) else { continue }
+            try add(bundle: ext, identifier: ensuredExt.bundleID, profile: ensuredExt.profile)
+        }
+
+        // 递归找 .framework（含 appex 内嵌套的）。
+        let fm = FileManager.default
+        if let enumerator = fm.enumerator(at: appURL, includingPropertiesForKeys: nil) {
+            for case let url as URL in enumerator where url.pathExtension == "framework" {
+                if let info = try? readBundleInfo(at: url) {
+                    let exe = url.appendingPathComponent(info.executableName)
+                    if identifiers[exe.path] == nil {
+                        identifiers[exe.path] = info.bundleID
+                    }
+                }
+            }
+        }
+        return (identifiers, entitlements)
+    }
+
+    private static func sign(appURL: URL, identity: LCDevSigningIdentity,
+                             identifiers: [String: String],
+                             entitlements: [String: Data],
+                             progress: @escaping LCStageProgress) async throws {
+        let percentBox = PercentBox()
+        try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
+            let signProgress = LCSignBundleForDesktop(
+                appURL as NSURL,
+                identity.p12Data as NSData,
+                identity.password as NSString,
+                identifiers as NSDictionary,
+                entitlements as NSDictionary
+            ) { success, error in
+                percentBox.observation?.invalidate()
+                if success {
+                    continuation.resume()
+                } else {
+                    continuation.resume(throwing: LCHostSignError.server(
+                        "签名失败：\(error?.localizedDescription ?? "未知错误")"))
+                }
+            }
+            percentBox.observation = signProgress.observe(\.fractionCompleted) { p, _ in
+                let percent = Int(p.fractionCompleted * 100)
+                if percentBox.lastPercent != percent {
+                    percentBox.lastPercent = percent
+                    Task { await progress("正在签名… \(percent)%") }
+                }
+            }
+        }
+    }
+
+    private final class PercentBox: @unchecked Sendable {
+        var observation: NSKeyValueObservation?
+        var lastPercent = -1
+    }
+
+    // MARK: 读取
+
+    private static func readBundleInfo(at bundleURL: URL) throws -> BundleInfo {
+        let plistURL = bundleURL.appendingPathComponent("Info.plist")
+        guard let data = try? Data(contentsOf: plistURL),
+              let dict = try? PropertyListSerialization.propertyList(
+                from: data, options: [], format: nil) as? [String: Any],
+              let bundleID = dict["CFBundleIdentifier"] as? String, !bundleID.isEmpty,
+              let executable = dict["CFBundleExecutable"] as? String, !executable.isEmpty
+        else {
+            throw LCHostSignError.server("\(bundleURL.lastPathComponent) 的 Info.plist 不完整（缺 bundle ID 或可执行文件）")
+        }
+        let name = (dict["CFBundleDisplayName"] as? String)
+            ?? (dict["CFBundleName"] as? String)
+            ?? bundleURL.deletingPathExtension().lastPathComponent
+        let version = (dict["CFBundleShortVersionString"] as? String)
+            ?? (dict["CFBundleVersion"] as? String) ?? "1.0"
+        return BundleInfo(url: bundleURL, bundleID: bundleID, name: name,
+                          version: version, executableName: executable)
+    }
+
+    private static func readExtensions(of appURL: URL) throws -> [BundleInfo] {
+        let plugIns = appURL.appendingPathComponent("PlugIns", isDirectory: true)
+        let fm = FileManager.default
+        guard fm.fileExists(atPath: plugIns.path) else { return [] }
+        let contents = try fm.contentsOfDirectory(
+            at: plugIns, includingPropertiesForKeys: nil)
+        return try contents
+            .filter { $0.pathExtension == "appex" }
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+            .map { try readBundleInfo(at: $0) }
+    }
+
+    private static func findApp(in payloadDir: URL) throws -> URL? {
+        let contents = try FileManager.default.contentsOfDirectory(
+            at: payloadDir, includingPropertiesForKeys: nil)
+        return contents.first { $0.pathExtension == "app" }
+    }
+
+    private static func makeWorkDir() throws -> URL {
+        let dir = FileManager.default.temporaryDirectory
+            .appendingPathComponent("LCDesktopSign-\(UUID().uuidString)", isDirectory: true)
+        try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        return dir
+    }
+
+    private static func checkCancellation() throws {
+        if Task.isCancelled { throw LCHostSignError.cancelled }
+    }
+}

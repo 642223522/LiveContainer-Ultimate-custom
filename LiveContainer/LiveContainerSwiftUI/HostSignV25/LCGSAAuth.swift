@@ -17,7 +17,9 @@
 //   security-code 头；电话码 PUT /auth/verify/phone + POST
 //   /auth/verify/phone/securitycode（mode sms/voice）。
 // 红线：密码不落盘、不进日志；本文件不写 Keychain（会话由 LCHostSignManager 存）。
-// 未接：开发者门户（team / 证书 / App ID）——refresh() 明说未接，不假装续签成功。
+// V42 门户已接（team/证书/App ID/设备/描述文件）；V43 refresh() 接同一
+// 桌面签名流水线（LCDesktopSignPipeline）重签宿主副本 + OTA 安装。
+// 未接：assignApplicationGroup（端点不可考证，不猜，见门户段注释）。
 // 未真机验证：modpow 优先 SecKey RSA raw（失败回退自写 BigUInt），cpd/请求头细节、
 // au/hsc 位置、validate 后重登口径均按公开协议写，合并首测须对真服务器验。
 
@@ -170,30 +172,14 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
         }
     }
 
-    func refresh(session: LCHostSession, anisette: LCAnisetteHeaders) async throws -> Date {
-        // V42 门户续签步能接的接上：apptokens 换 xcode.auth 票据 →
-        // 团队 → 证书列表 → 本机 App ID 的描述文件到期。最后一步
-        // 重签宿主+配对安装不在本模块，如实报错并带已拉到的到期，
-        // 不假装续签成功。
-        let portal = LCDeveloperPortal(session: session)
-        let teams = try await portal.listTeams(anisette: anisette)
-        guard let team = teams.first else {
-            throw LCHostSignError.server("门户里没有团队，续签不了")
-        }
-        let certs = try await portal.listCertificates(teamID: team.id, anisette: anisette)
-        let appIDs = try await portal.listAppIDs(teamID: team.id, anisette: anisette)
-        var profileExpiry: Date?
-        if let hostAppID = appIDs.first(where: { $0.identifier == (Bundle.main.bundleIdentifier ?? "") }) {
-            profileExpiry = try? await portal.downloadProfileExpiry(
-                teamID: team.id, appIDID: hostAppID.id, anisette: anisette)
-        }
-        let certExpiry = certs.compactMap(\.expiry).max()
-        LCV22LogWrite("ID 刷新门户步：团队 \(teams.count) 个、证书 \(certs.count) 张、App ID \(appIDs.count) 个，描述文件到期 \(profileExpiry.map { "\($0)" } ?? "未拉到")", category: .signing)
-        let expiryText = (profileExpiry ?? certExpiry).map {
-            "门户当前到期 \($0.formatted(date: .abbreviated, time: .shortened))。"
-        } ?? ""
-        throw LCHostSignError.server(
-            "门户票据/团队/证书/描述文件已拉通。\(expiryText)重签宿主+安装这一步还没接通，不能自动续签；可在开发者门户里查看。")
+    func refresh(session: LCHostSession, anisette: LCAnisetteHeaders,
+                 progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome {
+        // V43: 手动刷新接桌面签名流水线——门户 ensure（团队/设备/
+        // App ID/描述文件）→ 宿主 .app 副本重签 → OTA 安装。
+        // 返回新到期与团队（管理器回填 session.teamID，保留
+        // sessionKey/sessionCookie）。失败如实抛，不假装续签成功。
+        return try await LCDesktopSignPipeline.refreshHost(
+            session: session, anisette: anisette, progress: progress)
     }
 
     // MARK: - SRP init / complete
@@ -1194,6 +1180,20 @@ struct LCDevCert: Identifiable, Equatable {
     var machineName: String? = nil
 }
 
+/// V43: downloadTeamProvisioningProfile 拉回的完整描述文件。
+/// data 是原始 .mobileprovision（CMS 签名 plist），entitlements
+/// 是从中解析出的 Entitlements 字典（签名时逐字用它，不自造
+/// 权限，保证 ⊆ 描述文件），expiry 为 ExpirationDate。
+struct LCDevDownloadedProfile {
+    let data: Data
+    let entitlements: [String: Any]
+    let expiry: Date?
+    let uuid: String?
+    let teamID: String?
+    /// application-identifier 去掉团队前缀后的 bundle ID。
+    let bundleID: String?
+}
+
 /// App ID 权限开关（features 键照 Apple 门户口径；未知键只读展示）。
 enum LCDevCapability: CaseIterable {
     case appGroups, iCloud, push, associatedDomains, healthKit, homeKit,
@@ -1402,12 +1402,25 @@ struct LCDeveloperPortal {
             features: features)
     }
 
+    /// V43: 返回新建的 App ID（响应 appId 字典；响应不带时回查
+    /// 列表按 identifier 找，找不到如实报错）。@discardableResult
+    /// 保持门户页旧调用兼容。
+    @discardableResult
     func addAppID(teamID: String, name: String, identifier: String,
-                  anisette: LCAnisetteHeaders) async throws {
-        _ = try await devRequest(endpoint: "addAppId", teamID: teamID,
-                                 extra: ["identifier": identifier,
-                                         "name": Self.registrationName(name, identifier: identifier, fallback: "App")],
-                                 anisette: anisette)
+                  anisette: LCAnisetteHeaders) async throws -> LCDevAppID {
+        let plist = try await devRequest(endpoint: "addAppId", teamID: teamID,
+                                         extra: ["identifier": identifier,
+                                                 "name": Self.registrationName(name, identifier: identifier, fallback: "App")],
+                                         anisette: anisette)
+        if let dict = plist["appId"] as? [String: Any] {
+            let created = parseAppID(dict)
+            if !created.id.isEmpty { return created }
+        }
+        let all = try await listAppIDs(teamID: teamID, anisette: anisette)
+        guard let found = all.first(where: { $0.identifier == identifier }) else {
+            throw LCHostSignError.server("App ID 已提交注册但回查不到（\(identifier)），稍后在开发者门户里确认")
+        }
+        return found
     }
 
     func deleteAppID(teamID: String, appIDID: String,
@@ -1465,24 +1478,39 @@ struct LCDeveloperPortal {
 
     func listDevices(teamID: String, anisette: LCAnisetteHeaders) async throws -> [LCDevDevice] {
         let plist = try await devRequest(endpoint: "listDevices", teamID: teamID, anisette: anisette)
-        return ((plist["devices"] as? [[String: Any]]) ?? []).map {
-            let udid = ($0["deviceNumber"] as? String) ?? ""
-            // 缺 deviceId 就留空（UI 禁用删除），绝不拿 UDID 冒充
-            // deviceId 发给 deleteDevice。
-            return LCDevDevice(id: ($0["deviceId"] as? String) ?? "",
-                               name: ($0["name"] as? String) ?? udid,
-                               udid: udid,
-                               status: $0["status"] as? String)
-        }
+        return ((plist["devices"] as? [[String: Any]]) ?? []).map { Self.parseDevice($0) }
     }
 
+    /// V43: 返回新建的设备（响应 device 字典；不带时回查列表按
+    /// UDID 大小写不敏感找）。@discardableResult 保持旧调用兼容。
+    @discardableResult
     func addDevice(teamID: String, name: String, udid: String,
-                   anisette: LCAnisetteHeaders) async throws {
+                   anisette: LCAnisetteHeaders) async throws -> LCDevDevice {
         let normalized = Self.normalizeName(name)
-        _ = try await devRequest(endpoint: "addDevice", teamID: teamID,
-                                 extra: ["name": normalized.isEmpty ? "Device" : normalized,
-                                         "deviceNumber": udid],
-                                 anisette: anisette)
+        let plist = try await devRequest(endpoint: "addDevice", teamID: teamID,
+                                         extra: ["name": normalized.isEmpty ? "Device" : normalized,
+                                                 "deviceNumber": udid],
+                                         anisette: anisette)
+        if let dict = plist["device"] as? [String: Any] {
+            let created = Self.parseDevice(dict)
+            if !created.udid.isEmpty { return created }
+        }
+        let all = try await listDevices(teamID: teamID, anisette: anisette)
+        guard let found = all.first(where: {
+            $0.udid.caseInsensitiveCompare(udid) == .orderedSame
+        }) else {
+            throw LCHostSignError.server("设备已提交注册但回查不到，稍后在开发者门户里确认")
+        }
+        return found
+    }
+
+    private static func parseDevice(_ dict: [String: Any]) -> LCDevDevice {
+        let udid = (dict["deviceNumber"] as? String) ?? ""
+        // 缺 deviceId 就留空（UI 禁用删除），绝不拿 UDID 冒充 deviceId。
+        return LCDevDevice(id: (dict["deviceId"] as? String) ?? "",
+                           name: (dict["name"] as? String) ?? udid,
+                           udid: udid,
+                           status: dict["status"] as? String)
     }
 
     func deleteDevice(teamID: String, deviceID: String,
@@ -1521,6 +1549,52 @@ struct LCDeveloperPortal {
         let profile = plist["provisioningProfile"] as? [String: Any]
         return profile?["dateExpire"] as? Date
     }
+
+    /// V43: 拉完整描述文件（encodedProfile 原始字节）并解析
+    /// Entitlements / 到期。CMS plist 解析照历史 LCCertSignView
+    /// （46c4b4a:155-182）：XML plist 嵌在 CMS blob 里，截
+    /// <?xml…</plist> 段解析。解析不到 entitlements 如实报错，
+    /// 不拿空权限去签（装不上还难查）。
+    func downloadProfile(teamID: String, appIDID: String,
+                         anisette: LCAnisetteHeaders) async throws -> LCDevDownloadedProfile {
+        let plist = try await devRequest(endpoint: "downloadTeamProvisioningProfile",
+                                         teamID: teamID,
+                                         extra: ["appIdId": appIDID],
+                                         anisette: anisette)
+        let profile = plist["provisioningProfile"] as? [String: Any]
+        guard let data = profile?["encodedProfile"] as? Data, !data.isEmpty else {
+            throw LCHostSignError.server("门户没返回描述文件内容（encodedProfile 为空）")
+        }
+        guard let start = data.range(of: Data("<?xml".utf8)),
+              let end = data.range(of: Data("</plist>".utf8)),
+              let object = try? PropertyListSerialization.propertyList(
+                from: data[start.lowerBound..<end.upperBound], options: [], format: nil),
+              let dict = object as? [String: Any] else {
+            throw LCHostSignError.server("描述文件解析失败（CMS plist 截取不到）")
+        }
+        let entitlements = dict["Entitlements"] as? [String: Any] ?? [:]
+        guard !entitlements.isEmpty else {
+            throw LCHostSignError.server("描述文件里没有 Entitlements，不能拿它签名")
+        }
+        var bundleID: String?
+        if let appID = entitlements["application-identifier"] as? String,
+           let dot = appID.firstIndex(of: ".") {
+            bundleID = String(appID[appID.index(after: dot)...])
+        }
+        return LCDevDownloadedProfile(
+            data: data,
+            entitlements: entitlements,
+            expiry: (dict["ExpirationDate"] as? Date) ?? (profile?["dateExpire"] as? Date),
+            uuid: dict["UUID"] as? String,
+            teamID: (dict["TeamIdentifier"] as? [String])?.first,
+            bundleID: bundleID)
+    }
+
+    // assignApplicationGroup 未接：把 App Group 分配给 App ID 的
+    // 门户端点在本仓与已核实的上游口径里不可考证，按规矩不猜
+    // 端点。影响：原包用了 App Groups / iCloud 等需要分配的
+    // 权限时，描述文件里不会带，签名只用描述文件 entitlements，
+    // 相关功能可能不可用；在开发者门户/权限页手动处理后重签。
 
     func listCertificates(teamID: String, anisette: LCAnisetteHeaders) async throws -> [LCDevCert] {
         let plist = try await devRequest(endpoint: "listAllDevelopmentCerts",
