@@ -787,8 +787,7 @@ final class LCCellularGuide: ObservableObject {
         guard let probed else {
             lastProbeReport = "已探：" + failures.joined(separator: "；")
                 + "。\n" + Self.interfaceSnapshot() + "。"
-                + "
-保持飞行模式，打开 LocalDevVPN 连上再点「重新检测」；Surge 这类回环飞行下建不了（等待网络），换 LocalDevVPN 或取消连 Wi-Fi。"
+                + "\n保持飞行模式，打开 LocalDevVPN 连上再点「重新检测」；Surge 这类回环飞行下建不了（等待网络），换 LocalDevVPN 或取消连 Wi-Fi。"
             logFailureOnce(
                 signature: "probe-\(failures.joined(separator: ";"))",
                 message: "蜂窝模式引导：飞行中探测隧道未通（"
