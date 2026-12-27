@@ -672,19 +672,36 @@ final class LCCellularGuide: ObservableObject {
     /// 探测候选：10.7.0.1 + 当前 utun 接口 IPv4，认隧道真
     /// 连通不认软件名（Surge reflect / LocalDevVPN 都行）。
     private static func candidateHosts() -> [String] {
-        // 10.7.0.1 优先（Surge reflect / LocalDevVPN 标准
-        // 回环），再带全部 utun 接口 IPv4：Surge 与系统
-        // 其它 utun（iCloud 专用代理等）并存时只取第一个
-        // 会探错接口（V49）。
-        var hosts = ["10.7.0.1"]
-        for entry in NetworkInterface.ipv4Entries()
-        where entry.name.hasPrefix("utun")
-            && (entry.isUp || entry.isRunning)
-            && !entry.address.isEmpty
-            && !hosts.contains(entry.address) {
-            hosts.append(entry.address)
+        // 通用识别，不认软件名不写死某一家（V49 用户定）：
+        // 常见回环地址 + 全部 utun/ipsec 接口的对端（网关）、
+        // 本机地址、同 /24 网关 .1，逐个探 lockdownd/RSD
+        // 真连通为准。Surge reflect / LocalDevVPN /
+        // WireGuard / 其它回环隧道都走这一套。
+        var hosts: [String] = []
+        func add(_ host: String?) {
+            guard let host, !host.isEmpty, host != "0.0.0.0",
+                  !hosts.contains(host) else { return }
+            hosts.append(host)
         }
-        return hosts
+        add("10.7.0.1")
+        let tunnels = NetworkInterface.ipv4Entries().filter {
+            ($0.name.hasPrefix("utun") || $0.name.hasPrefix("ipsec"))
+                && ($0.isUp || $0.isRunning) && !$0.address.isEmpty
+        }
+        for entry in tunnels { add(entry.peerAddress) }
+        for entry in tunnels { add(entry.address) }
+        for entry in tunnels {
+            let parts = entry.address.split(separator: ".")
+            if parts.count == 4 {
+                add("\(parts[0]).\(parts[1]).\(parts[2]).1")
+            }
+        }
+        // 其它常见回环/隧道网关段
+        for host in ["10.7.0.2", "10.8.0.1", "172.16.0.1",
+                     "192.168.7.1", "198.18.0.1"] {
+            add(host)
+        }
+        return Array(hosts.prefix(14))
     }
 
     /// 接口快照（弹窗/日志诊断）：utun 在不在直接决定
@@ -730,7 +747,7 @@ final class LCCellularGuide: ObservableObject {
             for port in [62078, 49152] {
                 let result = await Task.detached(priority: .userInitiated) {
                     Self.connectSocket(host: host, port: port,
-                                       timeoutSeconds: 1.5)
+                                       timeoutSeconds: 1.0)
                 }.value
                 switch result {
                 case .success(let fd):
@@ -746,10 +763,10 @@ final class LCCellularGuide: ObservableObject {
         guard let probed else {
             lastProbeReport = "已探：" + failures.joined(separator: "；")
                 + "。\n" + Self.interfaceSnapshot() + "。"
-                + "\nSurge 在飞行模式下常被系统断开：去 Surge "
-                + "重新打开开关（保持飞行模式），确认回环规则 "
-                + "10.7.0.1 = reflect 还在，再回来等自动检测；"
-                + "LocalDevVPN 同理确认已连接。"
+                + "\n隧道软件在飞行模式下常被系统断开：去隧道"
+                + "软件重新打开开关（保持飞行模式；Surge 另确认"
+                + "回环规则 10.7.0.1 = reflect 还在），再回来等"
+                + "自动检测。"
             logFailureOnce(
                 signature: "probe-\(failures.joined(separator: ";"))",
                 message: "蜂窝模式引导：飞行中探测隧道未通（"
@@ -807,7 +824,7 @@ final class LCCellularGuide: ObservableObject {
             // ensure 失败：仍在飞行中，裸 socket 持有兜底。
             let retry = await Task.detached(priority: .userInitiated) {
                 Self.connectSocket(host: probed.host, port: probed.port,
-                                   timeoutSeconds: 1.5)
+                                   timeoutSeconds: 1.0)
             }.value
             switch retry {
             case .success(let fd):

@@ -23,6 +23,9 @@ enum NetworkInterface {
         let isUp: Bool
         let isRunning: Bool
         let isPointToPoint: Bool
+        /// 点对点接口对端地址（ifa_dstaddr），隧道网关候选；
+        /// 缝合怪 V49 新增，通用隧道识别用。
+        var peerAddress: String? = nil
 
         var isActive: Bool { isUp && isRunning }
 
@@ -62,12 +65,23 @@ enum NetworkInterface {
             guard getnameinfo(addr, len, &host, socklen_t(host.count), nil, 0, NI_NUMERICHOST) == 0 else { continue }
 
             let flags = Int32(current.pointee.ifa_flags)
+            var peer: String? = nil
+            if (flags & IFF_POINTOPOINT) != 0,
+               let dst = current.pointee.ifa_dstaddr,
+               dst.pointee.sa_family == sa_family_t(AF_INET) {
+                var phost = [CChar](repeating: 0, count: Int(NI_MAXHOST))
+                if getnameinfo(dst, len, &phost, socklen_t(phost.count),
+                               nil, 0, NI_NUMERICHOST) == 0 {
+                    peer = String(cString: phost)
+                }
+            }
             result.append(Entry(
                 name: String(cString: current.pointee.ifa_name),
                 address: String(cString: host),
                 isUp: (flags & IFF_UP) != 0,
                 isRunning: (flags & IFF_RUNNING) != 0,
-                isPointToPoint: (flags & IFF_POINTOPOINT) != 0
+                isPointToPoint: (flags & IFF_POINTOPOINT) != 0,
+                peerAddress: peer
             ))
         }
         return result
