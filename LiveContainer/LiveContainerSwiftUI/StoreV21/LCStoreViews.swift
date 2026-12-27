@@ -283,6 +283,7 @@ struct LCStoreIconView: View {
 struct LCStoreAppDetailView: View {
     let app: LCStoreApp
     let installer: LCStoreInstaller?
+    @EnvironmentObject private var sharedModel: SharedModel
     /// V24: rendered inline under the store-list item.
     var embedded: Bool = false
 
@@ -333,6 +334,11 @@ struct LCStoreAppDetailView: View {
             .disabled(version?.isIPA != true && version?.isExtension != true)
             Button(LCStoreDownloadAction.saveLocally.displayName) {
                 Task { await perform(.saveLocally) }
+            }
+            if version?.isIPA == true {
+                Button(LCStoreDownloadAction.signWithP12.displayName) {
+                    Task { await perform(.signWithP12) }
+                }
             }
             Button(LCStoreL10n("lc.store.cancel", "取消"), role: .cancel) {}
         }
@@ -644,7 +650,30 @@ struct LCStoreAppDetailView: View {
                 savedFileURL = try saveToLocalDownloads(fileURL, fileName: asset.name)
                 showingShareSheet = true
             case .signWithP12:
-                throw LCStoreError.p12NotInThisBatch
+                // V53: 移到 p12 证书 tab 待签项目并切过去。
+                // 直接落待签目录+项目表，不靠通知时序。
+                let dir = FileManager.default.urls(
+                    for: .documentDirectory, in: .userDomainMask)[0]
+                    .appendingPathComponent("LCCertSignProjects",
+                                            isDirectory: true)
+                try FileManager.default.createDirectory(
+                    at: dir, withIntermediateDirectories: true)
+                let dest = dir.appendingPathComponent(asset.name)
+                try? FileManager.default.removeItem(at: dest)
+                try FileManager.default.copyItem(at: fileURL, to: dest)
+                var projects = UserDefaults.standard.stringArray(
+                    forKey: "LCCertSignProjects") ?? []
+                if !projects.contains(dest.path) {
+                    projects.append(dest.path)
+                    UserDefaults.standard.set(projects,
+                                              forKey: "LCCertSignProjects")
+                }
+                NotificationCenter.default.post(
+                    name: NSNotification.Name("LCCertSignAddProject"),
+                    object: dest)
+                await MainActor.run {
+                    sharedModel.selectedTab = .certSign
+                }
             }
         } catch {
             if (error as NSError).code != NSURLErrorCancelled {

@@ -34,6 +34,11 @@ struct LCTabView: View {
                     Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill")
                 }
                 .tag(LCTabIdentifier.apps)
+            LCCertSignTabView()
+                .tabItem {
+                    Label("证书", systemImage: "checkmark.seal.fill")
+                }
+                .tag(LCTabIdentifier.certSign)
             LCSettingsView()
                 .tabItem {
                     Label("lc.tabView.settings".loc, systemImage: "gearshape.fill")

@@ -230,7 +230,7 @@ struct LCStoreAsset: Identifiable, Equatable, Hashable {
 enum LCStoreDownloadAction: String, CaseIterable {
     case installToContainer   // 本批：下载 -> 交给容器现有安装入口
     case saveLocally          // 本批：下载 -> 存本地 + 分享面板存到「文件」
-    case signWithP12          // 占位：后续批次接 p12 签名，本批 UI 禁用、逻辑抛错
+    case signWithP12          // V53: 下载 -> 移到 p12 证书 tab 待签项目
 
     var displayName: String {
         switch self {
@@ -239,11 +239,11 @@ enum LCStoreDownloadAction: String, CaseIterable {
         case .saveLocally:
             return LCStoreL10n("lc.store.action.save", "保存到本地")
         case .signWithP12:
-            return LCStoreL10n("lc.store.action.p12", "p12 签名安装（后续批次）")
+            return LCStoreL10n("lc.store.action.p12", "移到 p12")
         }
     }
 
-    var isAvailableInThisBatch: Bool { self != .signWithP12 }
+    var isAvailableInThisBatch: Bool { true }
 }
 // MARK: - 错误
 
