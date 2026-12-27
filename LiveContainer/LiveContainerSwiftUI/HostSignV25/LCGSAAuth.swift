@@ -22,6 +22,18 @@
 // au/hsc 位置、validate 后重登口径均按公开协议写，合并首测须对真服务器验。
 
 import CommonCrypto
+
+// CommonCrypto 的 GCM 一次性解密在 Swift 里没暴露，手动声明符号。
+@_silgen_name("CCCryptorGCMOneshotDecrypt")
+private func CCCryptorGCMOneshotDecrypt(
+    _ alg: CCAlgorithm,
+    _ key: UnsafeRawPointer?, _ keyLength: Int,
+    _ iv: UnsafeRawPointer?, _ ivLength: Int,
+    _ aData: UnsafeRawPointer?, _ aDataLength: Int,
+    _ dataIn: UnsafeRawPointer?, _ dataInLength: Int,
+    _ dataOut: UnsafeMutableRawPointer?,
+    _ tag: UnsafeMutableRawPointer?, _ tagLength: Int
+) -> Int32
 import Foundation
 import Security
 
@@ -1178,6 +1190,8 @@ struct LCDevCert: Identifiable, Equatable {
     let name: String
     let expiry: Date?
     let status: String?
+    var serial: String? = nil
+    var machineName: String? = nil
 }
 
 /// App ID 权限开关（features 键照 Apple 门户口径；未知键只读展示）。
@@ -1504,8 +1518,18 @@ struct LCDeveloperPortal {
                         ?? ($0["serialNumber"] as? String) ?? UUID().uuidString,
                       name: ($0["name"] as? String) ?? "证书",
                       expiry: $0["expirationDate"] as? Date,
-                      status: $0["status"] as? String)
+                      status: $0["status"] as? String,
+                      serial: $0["serialNumber"] as? String,
+                      machineName: $0["machineName"] as? String)
         }
+    }
+
+    /// 上游 revoke_development_cert：revokeDevelopmentCert + serialNumber。
+    func revokeCertificate(teamID: String, serial: String,
+                           anisette: LCAnisetteHeaders) async throws {
+        _ = try await devRequest(endpoint: "revokeDevelopmentCert", teamID: teamID,
+                                 extra: ["serialNumber": serial],
+                                 anisette: anisette)
     }
 
     /// 上游 normalize_app_names：只留字母数字空格。

@@ -40,6 +40,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var didAppear = false
     // ipa choosing stuff
     @State var choosingIPA = false
+    @State var choosingIDSignIPA = false
+    @State var idSignMessage: String? = nil
     @State var errorShow = false
     @State var errorInfo = ""
     
@@ -603,11 +605,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus") {
                                     choosingIPA = true
                                 }
-                                Button("lc.appList.installFromUrl".loc, systemImage: "link.badge.plus") {
-                                    Task { await startInstallFromUrl() }
-                                }
-                                Button("lc.appList.openLink".loc, systemImage: "link") {
-                                    Task { await onOpenWebViewTapped() }
+                                // V42: 通过链接安装/打开链接不要，换 ID 签名安装。
+                                Button("ID 签名安装", systemImage: "person.crop.circle.badge.checkmark") {
+                                    if LCHostSignManager.shared.isLoggedIn {
+                                        choosingIDSignIPA = true
+                                    } else {
+                                        idSignMessage = "先登录 Apple ID：点搜索栏右边的「登录」胶囊，登录后再用 ID 签名安装。"
+                                    }
                                 }
                             } label: {
                                 Label("add", systemImage: "plus").labelStyle(.iconOnly)
@@ -651,6 +655,23 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }, onDismiss: {
             choosingIPA = false
         })
+        .betterFileImporter(isPresented: $choosingIDSignIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
+            // ID 签名安装：选 IPA 后用当前 ID 证书签名装桌面。
+            // 门户票据/证书/描述文件已接（V42），但签名后 OTA/AFC
+            // 安装到桌面这条通道还没接通，如实说，不假装装上。
+            idSignMessage = "已选 \(fileUrls[0].lastPathComponent)。ID 证书与描述文件在「开发者门户/证书」里已能拉到，但签名后安装到桌面的通道还没接通，这一步暂时装不了；装进容器请用「通过 IPA 文件安装」。"
+            LCV22LogWrite("ID 签名安装：已选 IPA，桌面安装通道未接通", category: .signing, level: .warning)
+        }, onDismiss: {
+            choosingIDSignIPA = false
+        })
+        .alert("ID 签名安装", isPresented: Binding(
+            get: { idSignMessage != nil },
+            set: { if !$0 { idSignMessage = nil } }
+        )) {
+            Button("好", role: .cancel) { idSignMessage = nil }
+        } message: {
+            Text(idSignMessage ?? "")
+        }
         .alert("lc.appList.installation".loc, isPresented: $installReplaceAlert.show) {
             ForEach(installOptions, id: \.self) { installOption in
                 Button(role: installOption.isReplace ? .destructive : nil, action: {

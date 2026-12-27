@@ -85,6 +85,11 @@ struct LCHostSignView: View {
                     } label: {
                         Label("权限", systemImage: "lock.shield")
                     }
+                    NavigationLink {
+                        LCDevCertificatesView()
+                    } label: {
+                        Label("证书", systemImage: "checkmark.seal")
+                    }
                 } else {
                     HStack {
                         Label("开发者门户", systemImage: "hammer")
@@ -93,6 +98,11 @@ struct LCHostSignView: View {
                     }
                     HStack {
                         Label("权限", systemImage: "lock.shield")
+                        Spacer()
+                        Text("需先登录").font(.subheadline).foregroundColor(.secondary)
+                    }
+                    HStack {
+                        Label("证书", systemImage: "checkmark.seal")
                         Spacer()
                         Text("需先登录").font(.subheadline).foregroundColor(.secondary)
                     }
@@ -327,7 +337,7 @@ private struct LCTwoFactorSheet: View {
     @FocusState private var codeFocused: Bool
 
     var body: some View {
-        NavigationStack {
+        NavigationView {
             List {
                 if let error = prompt.lastError {
                     Section {
@@ -377,7 +387,6 @@ private struct LCTwoFactorSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .onAppear { if prompt.sentDescription != nil { codeFocused = true } }
         }
-        .presentationDetents([.medium, .large])
     }
 
     @ViewBuilder
@@ -763,4 +772,159 @@ private struct LCDevAppIDDetailView: View {
         .navigationTitle(current.name.isEmpty ? "App ID" : current.name)
         .navigationBarTitleDisplayMode(.inline)
     }
+}
+
+/// 证书（V42 二级菜单）：团队证书列表 + 本机当前签名证书
+/// （导入 .p12 / 使用 SideStore 的证书 / 导出 / 吊销先确认）。
+/// 私钥只进钥匙串（导入同时写现有免 JIT 证书存储供签名引擎读，
+/// 与设置页导入同一口径）；导出由用户在分享面板选去向；
+/// 日志不记证书内容/密码。
+struct LCDevCertificatesView: View {
+    @StateObject private var model = LCDevPortalModel()
+    @State private var importing = false
+    @State private var pendingImport: Data?
+    @State private var importPassword = ""
+    @State private var showPasswordPrompt = false
+    @State private var exportURL: URL?
+    @State private var pendingRevoke: LCDevCert?
+    @State private var message: String?
+
+    private var currentCertTeamID: String? {
+        guard let data = LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"),
+              let password = LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword")
+        else { return nil }
+        return LCUtils.getCertTeamId(withKeyData: data, password: password)
+    }
+
+    var body: some View {
+        List {
+            LCDevTeamHeader(model: model)
+            Section(header: Text("当前签名证书")) {
+                if let teamID = currentCertTeamID {
+                    HStack {
+                        Label("本机证书（Team \(teamID)）", systemImage: "checkmark.seal.fill")
+                        Spacer()
+                        Text("使用中").font(.caption).foregroundColor(.green)
+                    }
+                    Button("导出证书（.p12）") { exportCurrentCert() }
+                } else {
+                    Text("本机还没有导入证书。导入 .p12，或在 SideStore 里导出它的证书再导入这里使用。")
+                        .font(.subheadline).foregroundColor(.secondary)
+                }
+                Button {
+                    importing = true
+                } label: {
+                    Label("导入 .p12 证书", systemImage: "square.and.arrow.down")
+                }
+                if let message {
+                    Text(message).font(.subheadline).foregroundColor(.secondary)
+                }
+            }
+            Section(header: Text("团队证书（\(model.certs.count)）")) {
+                ForEach(model.certs) { cert in
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack {
+                            Text(cert.name)
+                            if cert.machineName != nil || cert.name.contains("SideStore") {
+                                Text("来源：\(cert.machineName ?? "SideStore")")
+                                    .font(.caption).foregroundColor(.secondary)
+                            }
+                        }
+                        Text([
+                            cert.expiry.map { "到期 \($0.formatted(date: .abbreviated, time: .omitted))" },
+                            cert.serial.map { "序列号 \($0)" },
+                            cert.status,
+                        ].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundColor(.secondary)
+                    }
+                    .swipeActions {
+                        if cert.serial != nil {
+                            Button("吊销", role: .destructive) { pendingRevoke = cert }
+                        }
+                    }
+                }
+            }
+        }
+        .navigationTitle("证书")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.loadAll() }
+        .fileImporter(isPresented: $importing,
+                      allowedContentTypes: [.p12]) { result in
+            if case .success(let url) = result,
+               let data = try? Data(contentsOf: url) {
+                pendingImport = data
+                showPasswordPrompt = true
+            }
+        }
+        .alert("证书密码", isPresented: $showPasswordPrompt) {
+            SecureField("p12 密码", text: $importPassword)
+            Button("导入") { finishImport() }
+            Button("取消", role: .cancel) { pendingImport = nil; importPassword = "" }
+        } message: {
+            Text("密码只存钥匙串，不进日志。")
+        }
+        .sheet(item: Binding(get: { exportURL.map { ExportItem(url: $0) } },
+                             set: { if $0 == nil { exportURL = nil } })) { item in
+            LCShareSheet(items: [item.url])
+        }
+        .confirmationDialog("吊销证书？",
+                            isPresented: Binding(get: { pendingRevoke != nil },
+                                                 set: { if !$0 { pendingRevoke = nil } }),
+                            titleVisibility: .visible) {
+            Button("吊销", role: .destructive) {
+                if let cert = pendingRevoke, let serial = cert.serial {
+                    Task { await model.perform { portal, teamID, anisette in
+                        try await portal.revokeCertificate(teamID: teamID, serial: serial, anisette: anisette)
+                    } }
+                }
+                pendingRevoke = nil
+            }
+            Button("取消", role: .cancel) { pendingRevoke = nil }
+        } message: {
+            Text("吊销 \(pendingRevoke?.name ?? "") 后，用这张证书签的 App（包括 SideStore/缝合怪自己，如果用的是它）会立刻打不开，要重新签名。确定吊销？")
+        }
+    }
+
+    private struct ExportItem: Identifiable {
+        let url: URL
+        var id: String { url.path }
+    }
+
+    private func finishImport() {
+        defer { pendingImport = nil; importPassword = "" }
+        guard let data = pendingImport else { return }
+        guard LCUtils.getCertTeamId(withKeyData: data, password: importPassword) != nil else {
+            message = "证书打不开：密码不对或文件不是有效的 .p12。"
+            return
+        }
+        // 私钥进钥匙串；同时写现有免 JIT 证书存储（签名引擎读那里，
+        // 与设置页导入同一口径）。
+        LCKeychain.write(data, account: "host.certificate.p12")
+        LCKeychain.write(Data(importPassword.utf8), account: "host.certificate.password")
+        LCUtils.appGroupUserDefault.set(data, forKey: "LCCertificateData")
+        LCUtils.appGroupUserDefault.set(importPassword, forKey: "LCCertificatePassword")
+        LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
+        message = "证书已导入并设为当前签名证书。"
+        LCV22LogWrite("证书页：已导入 p12 并设为当前证书", category: .signing)
+    }
+
+    private func exportCurrentCert() {
+        guard let data = LCKeychain.read(account: "host.certificate.p12")
+                ?? LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData") else {
+            message = "没有可导出的证书。"
+            return
+        }
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("certificate.p12")
+        try? data.write(to: url)
+        exportURL = url
+    }
+}
+
+private struct LCShareSheet: UIViewControllerRepresentable {
+    let items: [Any]
+    func makeUIViewController(context: Context) -> UIActivityViewController {
+        UIActivityViewController(activityItems: items, applicationActivities: nil)
+    }
+    func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
 }
