@@ -193,7 +193,7 @@ cc_unit *srp_ccn(void *srp); /* 缝合怪 V52: transparent-union 分支也要声
 #define ccsrp_ctx_gp_l(KEY)   (ccdh_gp_l(ccsrp_ctx_gp(KEY)))
 #define ccsrp_ctx_n(KEY)      (ccdh_gp_n(ccsrp_ctx_gp(KEY)))
 #define ccsrp_ctx_prime(KEY)  (ccdh_gp_prime(ccsrp_ctx_gp(KEY)))
-#define ccsrp_ctx_ccn(KEY)    srp_ccn(KEY)
+#define ccsrp_ctx_ccn(KEY)    srp_ccn((void *)HDR(KEY))
 #define ccsrp_ctx_pki_key(KEY,_N_) (ccsrp_ctx_ccn(KEY) + ccsrp_ctx_n(KEY) * _N_)
 #define ccsrp_ctx_public(KEY)           (ccsrp_ctx_pki_key(KEY,0))
 #define ccsrp_ctx_private(KEY)          (ccsrp_ctx_pki_key(KEY,1))
