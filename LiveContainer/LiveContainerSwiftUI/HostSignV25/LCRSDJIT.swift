@@ -100,9 +100,11 @@ final class LCRSDJITManager: ObservableObject {
         engineTouched = true
         state = .connecting
         LCV22LogWrite("JIT 开始连接隧道", category: .jit)
-        // V47 隧道保活：关飞行后连接可能被系统掐断，同一通道
-        // 自动重连（最多 3 轮、间隔 2 秒），不回蜂窝引导循环；
-        // 已建立连接 ensureConnected 内部复用不主动断。
+        // 蜂窝引导飞行时建立并持有的连接在这里直接复用：
+        // ensureConnected 认已建立连接/心跳存活，不新建探测
+        // 连接复核（蜂窝下新探必失败，见 LCCellularGuide 根因
+        // 注释）；真断了同一通道自动重连（最多 3 轮、间隔
+        // 2 秒），不回蜂窝引导循环。
         var result: Result<String, String> = .failure("隧道连接未完成")
         for attempt in 1...3 {
             result = await withCheckedContinuation { cont in
@@ -337,21 +339,39 @@ struct LCRSDSection: View {
     }
 }
 
-// MARK: - V47 蜂窝模式引导（照 SideInstaller 形态：小窗弹窗+
-// 一步一停+手动飞行模式；状态机/隧道保活对齐上游口径）
+// MARK: - 蜂窝模式引导（照 SideInstaller 形态：小窗弹窗+
+// 一步一停+手动飞行模式；隧道确认对齐 SideInstaller 蜂窝口径）
 //
-// 蜂窝下 iOS 不接受回环 VPN 新连接：先弹窗提示、用户确认才
-// 开始引导 → 开飞行模式 → 隧道（Surge reflect / LocalDevVPN /
-// 任意回环隧道软件）连上 → 关飞行恢复蜂窝 → 等隧道保活/重连
-// 确认后继续原任务。认隧道真连通（10.7.0.1 lockdownd/RSD 口
-// 可达），不认软件名。网络识别：Wi-Fi 看 en0 真实地址+路径
-// .wifi，蜂窝看路径 .cellular，无网（飞行）不误判成蜂窝。
-// 弹窗走 UIKit UIAlertController 小窗、触发即弹（旧版三处
-// SwiftUI sheet 互相冲突，要滑后台才出来），回前台立即重显。
-// 关飞行后隧道断了等同一通道自动重连（30 秒），不回第 1 步
-// 无限循环；等不到明说失败停当前步，用户可重试或取消。
+// 根因（真机 V47 三处蜂窝引导全卡「正在确认隧道」30 秒后回
+// 第 2 步循环）：蜂窝下 iOS 不接受回环 VPN 新连接，飞行模式
+// 技巧的本质是飞行时建立连接、关飞行后保住已建立连接；V47
+// 的 tunnelHold 步却在关飞行后用 isHostPortReachable 新建 TCP
+// 探测 10.7.0.1，新连接必然探不到，必卡必循环。
+// SideInstaller 口径：飞行时建立 lockdown/RSD 连接并持有，
+// 关飞行后确认的是已建立连接还活着，不新探。本轮照此改：
+// ① tunnelUp（飞行中）探测候选 10.7.0.1 + 当前 utun 接口
+//    IPv4（Surge reflect / LocalDevVPN 都认，不认软件名），
+//    探通后立即建立并持有真实连接——优先现有配对走
+//    SideRemoteInstallerService.ensureConnected（RSD 隧道+
+//    心跳持有，后续 JIT/装机直接复用），无配对或 ensure
+//    失败时持有裸 TCP socket 不关闭；建立成功才进下一步。
+// ② tunnelHold（关飞行后）只验已持有连接存活（服务心跳/
+//    隧道状态，或裸 socket SO_ERROR+POLLHUP+MSG_PEEK 非
+//    阻塞检查），绝不新建探测连接；活着立即继续原任务；
+//    服务连接死了等其自动重连（节流重试 ensure，最多
+//    30 秒），裸 socket 死了不会自活、立即停步；等不到停
+//    当前步明说真实原因，用户手动点「重新引导」才回
+//    tunnelUp 重新建连接，不假循环。
+// ③ 入口：隧道已持有连接（服务已连/裸 socket 活着）直接
+//    放行不弹窗；Wi-Fi 直接放行；蜂窝先提示确认才开始。
+// 网络识别：Wi-Fi 看 en0 真实地址+路径 .wifi，蜂窝看路径
+// .cellular，无网（飞行）不误判成蜂窝。弹窗走 UIKit
+// UIAlertController 小窗、触发即弹，回前台立即重显。
+// 每步探测/建连/保活结果落盘 LCV22LogWrite（host 打码，
+// 不记 UDID/票据），失败带真实错误（errno/服务错误文案）。
 
 import Network
+import Darwin
 
 @MainActor
 final class LCCellularGuide: ObservableObject {
@@ -360,9 +380,17 @@ final class LCCellularGuide: ObservableObject {
     enum Step: Equatable {
         case confirm     // 先提示，用户确认才开始
         case airplaneOn
-        case tunnelUp
+        case tunnelUp    // 飞行中探测+建立并持有真实连接
         case airplaneOff
-        case tunnelHold  // 关飞行后等隧道保活/重连
+        case tunnelHold  // 关飞行后只验已持有连接存活，不新探
+    }
+
+    /// 飞行时建立、关飞行后保住的已建立连接。
+    private enum HeldConnection {
+        /// SideRemoteInstallerService 隧道（心跳持有，后续复用）。
+        case service
+        /// 无配对/ensure 失败时的裸 TCP socket，持有不关闭。
+        case rawSocket(fd: Int32, host: String, port: Int)
     }
 
     @Published private(set) var presenting = false
@@ -372,9 +400,34 @@ final class LCCellularGuide: ObservableObject {
     private var continuation: CheckedContinuation<Bool, Never>?
     private var pollTask: Task<Void, Never>?
     private var holdDeadline: Date?
+    /// tunnelHold 等不到存活时停当前步的真实原因（非空 =
+    /// 停步等用户手动重新引导/取消，不自动回第 2 步）。
+    private var holdFailure: String?
+    private var lastHoldError = ""
+    private var lastHoldRetryAt: Date?
+    private var held: HeldConnection?
+    /// 飞行中探通的 host，服务重连时同一通道带回去。
+    private var heldTargetHost: String?
+    /// 引导器自己建过服务连接（入口查服务状态前先确认引擎
+    /// 已被触碰过，没连过绝不为查状态去碰服务单例启 Bonjour）。
+    private var serviceEstablishedByGuide = false
+    /// 建连/重连进行中防 poll 与手动重检重入。
+    private var establishing = false
+    /// 用户手动重新引导后强制新建：旧服务 disconnect 在
+    /// establishQueue 上异步执行，建连前不认旧持有连接
+    /// 存活，免得 disconnect 还没跑就误判活着跳过重建。
+    private var forceFreshEstablish = false
+    /// 相同失败只落盘一次（poll 每秒一轮，不刷日志）。
+    private var lastFailureSignature: String?
     private weak var alert: UIAlertController?
+    /// 当前弹窗的按钮组签名，变了才拆掉重弹（同组只更新文案）。
+    private var presentedButtonKind: String?
     private let monitor = NWPathMonitor()
     private let monitorQueue = DispatchQueue(label: "LCV47.cellular.guide")
+    /// ensureConnected 是同步阻塞调用，放后台队列（照
+    /// LCRSDJITManager.connect 的 engineQueue 调法）。
+    private let establishQueue = DispatchQueue(
+        label: "LCV47.cellular.establish", qos: .userInitiated)
 
     private init() {
         monitor.start(queue: monitorQueue)
@@ -383,11 +436,6 @@ final class LCCellularGuide: ObservableObject {
             object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in self?.presentAlertIfNeeded() }
         }
-    }
-
-    nonisolated static func tunnelReachable() -> Bool {
-        LoopbackVPNManager.isHostPortReachable(
-            host: "10.7.0.1", ports: [62078, 49152], timeoutSeconds: 0.6)
     }
 
     private var path: NWPath { monitor.currentPath }
@@ -400,19 +448,29 @@ final class LCCellularGuide: ObservableObject {
             && path.usesInterfaceType(.cellular)
     }
 
-    /// 蜂窝且隧道没通才引导，且先弹窗提示、用户确认才开始；
-    /// Wi-Fi/隧道已通直接放行。返回 false = 用户取消/等不到隧道。
+    // MARK: 入口
+
+    /// Wi-Fi/隧道已持有连接直接放行不弹窗；蜂窝且没持有
+    /// 连接才引导，且先弹窗提示、用户确认才开始。返回
+    /// false = 用户取消/持有连接没保住且用户不重试。
+    /// 入口绝不新建探测连接判隧道（蜂窝下新连接必探不到，
+    /// 那是 V47 必卡的根因），只认已持有连接存活。
     func prepareIfNeeded(action: String) async -> Bool {
-        guard onCellular else { return true }
-        if await Task.detached(priority: .userInitiated,
-                               operation: { Self.tunnelReachable() }).value {
+        if onWiFi { return true }
+        if heldConnectionAlive().alive {
+            forceFreshEstablish = false
+            LCV22LogWrite("蜂窝模式：隧道已持有连接活着，\(action)直接放行",
+                          category: .jit)
             return true
         }
+        guard onCellular else { return true }
         guard continuation == nil else { return false }
         actionName = action
         step = .confirm
+        holdFailure = nil
+        lastFailureSignature = nil
         presenting = true
-        LCV22LogWrite("蜂窝模式提示：\(action)（蜂窝且隧道未通，等用户确认）",
+        LCV22LogWrite("蜂窝模式提示：\(action)（蜂窝且未持有隧道连接，等用户确认）",
                       category: .jit)
         return await withCheckedContinuation { cont in
             continuation = cont
@@ -427,48 +485,458 @@ final class LCCellularGuide: ObservableObject {
         }
     }
 
+    // MARK: 已持有连接存活（只验已建立连接，绝不新探）
+
+    private func heldConnectionAlive() -> (alive: Bool, reason: String) {
+        switch held {
+        case .service:
+            let alive = SideRemoteInstallerService.shared.hasHeldConnection
+            return (alive, alive ? "服务隧道/心跳活着" : "服务隧道已断（心跳/句柄没了）")
+        case .rawSocket(let fd, let host, let port):
+            let check = Self.rawSocketLiveness(fd: fd)
+            return (check.alive,
+                    "裸 socket \(Self.maskedHost(host)):\(port) \(check.reason)")
+        case nil:
+            // 引导外建的服务连接（JIT 已连）同样算持有；只在
+            // 引擎确已被触碰过时才查服务，免得查状态启 Bonjour。
+            guard LCRSDJITManager.shared.isConnected
+                    || serviceEstablishedByGuide else {
+                return (false, "未持有连接")
+            }
+            let alive = SideRemoteInstallerService.shared.hasHeldConnection
+            if alive { held = .service }
+            return (alive, alive ? "服务隧道/心跳活着" : "服务隧道已断（心跳/句柄没了）")
+        }
+    }
+
+    /// 裸 socket 存活：SO_ERROR + POLLHUP/POLLERR + MSG_PEEK
+    /// 非阻塞检查，全程不新建连接、不消费数据。POLLHUP 先于
+    /// MSG_PEEK 判：对端发完 greeting 就关时缓冲里还有数据，
+    /// 只 peek 会把已关连接误报活着。
+    nonisolated private static func rawSocketLiveness(
+        fd: Int32) -> (alive: Bool, reason: String) {
+        var err: Int32 = 0
+        var errLen = socklen_t(MemoryLayout<Int32>.size)
+        if getsockopt(fd, SOL_SOCKET, SO_ERROR, &err, &errLen) != 0 {
+            return (false, "getsockopt 失败 \(errnoText(errno))")
+        }
+        if err != 0 {
+            return (false, "SO_ERROR \(errnoText(err))")
+        }
+        var pfd = pollfd(fd: fd, events: Int16(POLLIN), revents: 0)
+        if poll(&pfd, 1, 0) > 0,
+           pfd.revents & (Int16(POLLHUP) | Int16(POLLERR)) != 0 {
+            return (false, "对端已关闭（POLLHUP/POLLERR）")
+        }
+        var byte: UInt8 = 0
+        let received = recv(fd, &byte, 1, MSG_PEEK | MSG_DONTWAIT)
+        if received > 0 { return (true, "活着（有数据）") }
+        if received == 0 { return (false, "对端已关闭（EOF）") }
+        let code = errno
+        if code == EAGAIN || code == EWOULDBLOCK {
+            return (true, "活着（无数据）")
+        }
+        return (false, "recv 失败 \(errnoText(code))")
+    }
+
+    nonisolated private static func errnoText(_ code: Int32) -> String {
+        let text = NSError(domain: NSPOSIXErrorDomain,
+                           code: Int(code)).localizedDescription
+        return "errno \(code) \(text)"
+    }
+
+    /// host 打码落盘：只留前两段（10.7.*.*），不记完整地址。
+    nonisolated private static func maskedHost(_ host: String) -> String {
+        let parts = host.split(separator: ".")
+        guard parts.count == 4 else { return "***" }
+        return "\(parts[0]).\(parts[1]).*.*"
+    }
+
+    // MARK: 状态机
+
     private func advance() async {
         guard presenting else { return }
         switch step {
         case .confirm:
             break // 等用户点确认，不自动开始
         case .airplaneOn:
-            if path.status != .satisfied {
+            if onWiFi {
+                finishOverWiFi()
+            } else if path.status != .satisfied {
                 setStep(.tunnelUp)
-            } else if await tunnelUp() {
-                setStep(.airplaneOff)
             }
         case .tunnelUp:
-            if await tunnelUp() {
-                LCV22LogWrite("蜂窝模式引导：隧道已连上，等关飞行模式", category: .jit)
-                setStep(.airplaneOff)
+            if onWiFi {
+                finishOverWiFi()
+            } else if onCellular {
+                // 蜂窝还在/已恢复（没开飞行或提前关了）：蜂窝下
+                // 新连接建不起来，明说回第 1 步开飞行，不假探。
+                logFailureOnce(
+                    signature: "tunnelUp-cellular",
+                    message: "蜂窝模式引导：蜂窝还在，先打开飞行模式再建连接")
+                setStep(.airplaneOn)
+            } else {
+                await establishHeldConnection()
             }
         case .airplaneOff:
             if onCellular || onWiFi {
-                // 蜂窝回来了：不立刻放行，等隧道保活确认，
-                // 断了等同一通道重连，不回第 1 步循环。
+                // 蜂窝回来了：确认的是已持有连接还活着，
+                // 不新建探测连接（V47 根因）。
                 holdDeadline = Date().addingTimeInterval(30)
+                lastHoldRetryAt = nil
+                lastHoldError = ""
+                LCV22LogWrite("蜂窝模式引导：蜂窝已恢复，确认已持有连接存活",
+                              category: .jit)
                 setStep(.tunnelHold)
+                await checkHold()
             }
         case .tunnelHold:
-            if await tunnelUp() {
-                finish(true)
-            } else if let deadline = holdDeadline, Date() > deadline {
-                LCV22LogWrite("蜂窝模式引导：关飞行后隧道 30 秒没保住/重连上，停当前步",
-                              category: .jit, level: .warning)
-                holdDeadline = nil
-                setStep(.tunnelUp) // 停在等隧道步重试，不回第 1 步
-            }
+            await checkHold()
         }
     }
 
-    private func tunnelUp() async -> Bool {
-        await Task.detached(priority: .userInitiated,
-                            operation: { Self.tunnelReachable() }).value
+    private func finishOverWiFi() {
+        LCV22LogWrite("蜂窝模式引导：Wi-Fi 已恢复，直接继续\(actionName)",
+                      category: .jit)
+        finish(true)
+    }
+
+    // MARK: tunnelUp：飞行中探测+建立并持有真实连接
+
+    private enum SocketConnectResult: Sendable {
+        case success(Int32)
+        case failure(String)
+    }
+
+    /// 非阻塞 connect 带超时，成功返回持有中的 fd（不关闭），
+    /// 失败带真实 errno。只在飞行中（tunnelUp）调用建新连接。
+    nonisolated private static func connectSocket(
+        host: String, port: Int,
+        timeoutSeconds: Double) -> SocketConnectResult {
+        var hints = addrinfo()
+        hints.ai_family = AF_INET
+        hints.ai_socktype = SOCK_STREAM
+        var servinfo: UnsafeMutablePointer<addrinfo>?
+        let gaiStatus = getaddrinfo(host, String(port), &hints, &servinfo)
+        guard gaiStatus == 0, let info = servinfo else {
+            return .failure("getaddrinfo 失败（code \(gaiStatus)）")
+        }
+        defer { freeaddrinfo(servinfo) }
+        let sock = socket(info.pointee.ai_family,
+                          info.pointee.ai_socktype,
+                          info.pointee.ai_protocol)
+        guard sock >= 0 else {
+            return .failure("socket 失败 \(errnoText(errno))")
+        }
+        let flags = fcntl(sock, F_GETFL, 0)
+        _ = fcntl(sock, F_SETFL, flags | O_NONBLOCK)
+        if connect(sock, info.pointee.ai_addr,
+                   info.pointee.ai_addrlen) == 0 {
+            return .success(sock)
+        }
+        let connectErrno = errno
+        guard connectErrno == EINPROGRESS else {
+            Darwin.close(sock)
+            return .failure("connect 失败 \(errnoText(connectErrno))")
+        }
+        var pfd = pollfd(fd: sock, events: Int16(POLLOUT), revents: 0)
+        let pollResult = poll(&pfd, 1, Int32(timeoutSeconds * 1000))
+        if pollResult == 0 {
+            Darwin.close(sock)
+            return .failure("connect 超时（\(timeoutSeconds) 秒）")
+        }
+        if pollResult < 0 {
+            let pollErrno = errno
+            Darwin.close(sock)
+            return .failure("poll 失败 \(errnoText(pollErrno))")
+        }
+        var err: Int32 = 0
+        var errLen = socklen_t(MemoryLayout<Int32>.size)
+        if getsockopt(sock, SOL_SOCKET, SO_ERROR, &err, &errLen) != 0 {
+            let optErrno = errno
+            Darwin.close(sock)
+            return .failure("getsockopt 失败 \(errnoText(optErrno))")
+        }
+        if err != 0 {
+            Darwin.close(sock)
+            return .failure("connect 失败 \(errnoText(err))")
+        }
+        return .success(sock)
+    }
+
+    /// 探测候选：10.7.0.1 + 当前 utun 接口 IPv4，认隧道真
+    /// 连通不认软件名（Surge reflect / LocalDevVPN 都行）。
+    private static func candidateHosts() -> [String] {
+        var hosts = ["10.7.0.1"]
+        if let utun = NetworkInterface.activeUtunIPv4(),
+           !hosts.contains(utun.address) {
+            hosts.append(utun.address)
+        }
+        return hosts
+    }
+
+    private func establishHeldConnection() async {
+        guard !establishing else { return }
+        // forceFreshEstablish 在 finish/入口放行时清：本轮引导
+        // 内多次探测重试都不认旧持有连接，免得异步 disconnect
+        // 还没跑完就误判活着跳过重建。
+        if !forceFreshEstablish, heldConnectionAlive().alive {
+            // 已有持有连接（手动重试时旧连接其实还活着等）：
+            // 直接进关飞行步，不重复建。
+            lastFailureSignature = nil
+            LCV22LogWrite("蜂窝模式引导：已持有连接活着，等关飞行模式",
+                          category: .jit)
+            setStep(.airplaneOff)
+            return
+        }
+        clearDeadHeld()
+        establishing = true
+        defer { establishing = false }
+
+        // 1) 飞行中探测候选 host:port（62078 lockdownd /
+        //    49152 RSD），探通的 socket 先留着。
+        var probed: (host: String, port: Int, fd: Int32)?
+        var failures: [String] = []
+        for host in Self.candidateHosts() {
+            for port in [62078, 49152] {
+                let result = await Task.detached(priority: .userInitiated) {
+                    Self.connectSocket(host: host, port: port,
+                                       timeoutSeconds: 0.6)
+                }.value
+                switch result {
+                case .success(let fd):
+                    probed = (host, port, fd)
+                case .failure(let reason):
+                    failures.append(
+                        "\(Self.maskedHost(host)):\(port) \(reason)")
+                }
+                if probed != nil { break }
+            }
+            if probed != nil { break }
+        }
+        guard let probed else {
+            logFailureOnce(
+                signature: "probe-\(failures.joined(separator: ";"))",
+                message: "蜂窝模式引导：飞行中探测隧道未通（"
+                    + failures.joined(separator: "；") + "），保持飞行等隧道连上")
+            return
+        }
+        heldTargetHost = probed.host
+        LCV22LogWrite(
+            "蜂窝模式引导：飞行中探通隧道 \(Self.maskedHost(probed.host)):\(probed.port)，建立持有连接",
+            category: .jit)
+
+        // 2) 优先现有配对走服务 ensureConnected：RSD 隧道+
+        //    心跳持有，后续 JIT/装机直接复用这条已建立连接。
+        //    配对取法照现有 JIT 路径（双槽合并）。
+        if let pairing = LCGnoixJITBridge.currentPairingFile(),
+           SideFFI.isIDeviceLoaded {
+            // 探测 socket 释放，服务在飞行中建自己的持有隧道。
+            Darwin.close(probed.fd)
+            let result: Result<Bool, String> =
+                await withCheckedContinuation { cont in
+                    establishQueue.async {
+                        do {
+                            try SideRemoteInstallerService.shared
+                                .ensureConnected(pairing: pairing,
+                                                 targetIP: probed.host)
+                            cont.resume(returning: .success(true))
+                        } catch {
+                            cont.resume(returning:
+                                .failure(error.localizedDescription))
+                        }
+                    }
+                }
+            serviceEstablishedByGuide = true
+            switch result {
+            case .success where SideRemoteInstallerService.shared
+                    .hasHeldConnection:
+                held = .service
+                lastFailureSignature = nil
+                LCV22LogWrite(
+                    "蜂窝模式引导：服务隧道连接已建立并持有（心跳保活），等关飞行模式",
+                    category: .jit)
+                if presenting { setStep(.airplaneOff) }
+                return
+            case .success:
+                lastHoldError = "ensureConnected 返回成功但服务无持有连接"
+            case .failure(let message):
+                lastHoldError = message
+            }
+            LCV22LogWrite(
+                "蜂窝模式引导：服务建连失败（\(lastHoldError)），改持有裸 socket",
+                category: .jit, level: .warning)
+            // ensure 失败：仍在飞行中，裸 socket 持有兜底。
+            let retry = await Task.detached(priority: .userInitiated) {
+                Self.connectSocket(host: probed.host, port: probed.port,
+                                   timeoutSeconds: 0.6)
+            }.value
+            switch retry {
+            case .success(let fd):
+                held = .rawSocket(fd: fd, host: probed.host,
+                                  port: probed.port)
+                lastFailureSignature = nil
+                LCV22LogWrite(
+                    "蜂窝模式引导：裸 socket 已建立并持有 \(Self.maskedHost(probed.host)):\(probed.port)，等关飞行模式",
+                    category: .jit)
+                if presenting { setStep(.airplaneOff) }
+            case .failure(let reason):
+                logFailureOnce(
+                    signature: "raw-hold-\(reason)",
+                    message: "蜂窝模式引导：裸 socket 持有也失败（\(reason)），保持飞行重试")
+            }
+            return
+        }
+
+        // 3) 无配对（或 IDevice.framework 未加载）：探通的
+        //    socket 本身就是已建立连接，持有不关闭。
+        let noPairingReason = SideFFI.isIDeviceLoaded
+            ? "还没导入配对文件" : "IDevice.framework 未加载"
+        held = .rawSocket(fd: probed.fd, host: probed.host,
+                          port: probed.port)
+        lastFailureSignature = nil
+        LCV22LogWrite(
+            "蜂窝模式引导：\(noPairingReason)，裸 socket 已建立并持有 \(Self.maskedHost(probed.host)):\(probed.port)，等关飞行模式",
+            category: .jit, level: .warning)
+        if presenting { setStep(.airplaneOff) }
+    }
+
+    /// 清掉已确认死亡的持有标记（裸 socket 关 fd；服务连接
+    /// 交给 ensureConnected 内部 stale 清理重建，不在这里断）。
+    private func clearDeadHeld() {
+        if case .rawSocket(let fd, _, _) = held {
+            Darwin.close(fd)
+        }
+        held = nil
+    }
+
+    // MARK: tunnelHold：关飞行后只验已持有连接存活
+
+    private func checkHold() async {
+        guard presenting, holdFailure == nil else { return }
+        let check = heldConnectionAlive()
+        if check.alive {
+            LCV22LogWrite(
+                "蜂窝模式引导：关飞行后持有连接存活（\(check.reason)），继续\(actionName)",
+                category: .jit)
+            finish(true)
+            return
+        }
+        if lastHoldError.isEmpty { lastHoldError = check.reason }
+        if case .rawSocket = held {
+            // 裸 socket 死了不会自己活，等满 30 秒是假等：
+            // 立即停当前步明说，用户手动重新引导才重建。
+            enterHoldFailure(
+                "关飞行后持有连接已断：\(check.reason)。点「重新引导」回第 2 步（需重新开飞行模式）重新建连接，或取消。")
+            return
+        }
+        if let deadline = holdDeadline, Date() > deadline {
+            enterHoldFailure(
+                "关飞行后持有连接 30 秒内没恢复：\(check.reason)；最近错误：\(lastHoldError)。点「重新引导」回第 2 步（需重新开飞行模式）重新建连接，或取消。")
+            return
+        }
+        // 服务连接：等服务自动重连——节流重试 ensureConnected
+        // （同一通道重建，最多等到 30 秒截止），不回第 2 步。
+        await retryServiceReconnectIfDue()
+    }
+
+    private func retryServiceReconnectIfDue() async {
+        guard !establishing else { return }
+        if let last = lastHoldRetryAt,
+           Date().timeIntervalSince(last) < 5 {
+            return
+        }
+        guard let pairing = LCGnoixJITBridge.currentPairingFile(),
+              SideFFI.isIDeviceLoaded else {
+            logFailureOnce(
+                signature: "hold-no-pairing",
+                message: "蜂窝模式引导：持有连接已断且无配对可重连，等截止后停步明说")
+            return
+        }
+        establishing = true
+        lastHoldRetryAt = Date()
+        defer { establishing = false }
+        let targetHost = heldTargetHost ?? "10.7.0.1"
+        LCV22LogWrite("蜂窝模式引导：持有连接已断，等服务同通道重连",
+                      category: .jit, level: .warning)
+        let result: Result<Bool, String> =
+            await withCheckedContinuation { cont in
+                establishQueue.async {
+                    do {
+                        try SideRemoteInstallerService.shared
+                            .ensureConnected(
+                                pairing: pairing,
+                                targetIP: targetHost)
+                        cont.resume(returning: .success(true))
+                    } catch {
+                        cont.resume(returning:
+                            .failure(error.localizedDescription))
+                    }
+                }
+            }
+        serviceEstablishedByGuide = true
+        guard presenting, step == .tunnelHold, holdFailure == nil else {
+            return
+        }
+        switch result {
+        case .success where SideRemoteInstallerService.shared
+                .hasHeldConnection:
+            held = .service
+            LCV22LogWrite(
+                "蜂窝模式引导：服务同通道重连成功，持有连接恢复，继续\(actionName)",
+                category: .jit)
+            finish(true)
+        case .success:
+            lastHoldError = "ensureConnected 返回成功但服务无持有连接"
+            LCV22LogWrite("蜂窝模式引导：服务重连未恢复持有连接（\(lastHoldError)）",
+                          category: .jit, level: .warning)
+        case .failure(let message):
+            lastHoldError = message
+            LCV22LogWrite("蜂窝模式引导：服务重连失败（\(message)），继续等截止",
+                          category: .jit, level: .warning)
+        }
+    }
+
+    private func enterHoldFailure(_ message: String) {
+        holdFailure = message
+        holdDeadline = nil
+        LCV22LogWrite("蜂窝模式引导：\(message)",
+                      category: .jit, level: .warning)
+        presentAlertIfNeeded()
+    }
+
+    /// 用户手动重新引导：回 tunnelUp 重新建连接（蜂窝还在时
+    /// 状态机会明说先开飞行）。服务旧隧道先断干净，免得
+    /// ensure 复用僵死句柄假成功。
+    func retryFromHoldFailure() {
+        guard presenting, holdFailure != nil else { return }
+        holdFailure = nil
+        holdDeadline = nil
+        lastFailureSignature = nil
+        let wasService: Bool
+        if case .service = held { wasService = true } else {
+            wasService = false
+        }
+        clearDeadHeld()
+        forceFreshEstablish = true
+        if wasService {
+            establishQueue.async {
+                SideRemoteInstallerService.shared.disconnect()
+            }
+        }
+        LCV22LogWrite("蜂窝模式引导：用户手动重新引导，回第 2 步重新建连接",
+                      category: .jit)
+        setStep(.tunnelUp)
     }
 
     func recheck() { Task { await advance() } }
     func cancel() { finish(false) }
+
+    private func logFailureOnce(signature: String, message: String) {
+        guard lastFailureSignature != signature else { return }
+        lastFailureSignature = signature
+        LCV22LogWrite(message, category: .jit, level: .warning)
+    }
 
     private func setStep(_ newStep: Step) {
         step = newStep
@@ -476,12 +944,17 @@ final class LCCellularGuide: ObservableObject {
     }
 
     private func finish(_ ok: Bool) {
+        guard continuation != nil else { return }
         pollTask?.cancel()
         pollTask = nil
         presenting = false
         holdDeadline = nil
+        holdFailure = nil
+        forceFreshEstablish = false
+        presentedButtonKind = nil
         alert?.dismiss(animated: true)
         alert = nil
+        // 持有连接不关：后续原任务直接复用，下次入口先验存活。
         LCV22LogWrite("蜂窝模式引导\(ok ? "完成，继续" : "被用户取消")：\(actionName)",
                       category: .jit)
         continuation?.resume(returning: ok)
@@ -496,52 +969,86 @@ final class LCCellularGuide: ObservableObject {
         case .airplaneOn: return "第 1 步：打开飞行模式"
         case .tunnelUp: return "第 2 步：连上隧道"
         case .airplaneOff: return "第 3 步：关闭飞行模式"
-        case .tunnelHold: return "正在确认隧道"
+        case .tunnelHold:
+            return holdFailure == nil ? "正在确认隧道" : "隧道没保住"
         }
     }
 
     private var stepMessage: String {
         switch step {
         case .confirm:
-            return "现在用的是蜂窝流量，隧道还没连上。\(actionName)需要先开飞行模式连上隧道、再关飞行恢复蜂窝。点「开始」才引导，不会自动开始。"
+            return "现在用的是蜂窝流量，隧道还没连上。\(actionName)需要先开飞行模式建立并持有隧道连接、再关飞行恢复蜂窝（连接保住就能继续）。点「开始」才引导，不会自动开始。"
         case .airplaneOn:
             return "在控制中心手动打开飞行模式。检测到断开自动下一步。"
         case .tunnelUp:
-            return "保持飞行模式，打开隧道软件（Surge 回环 / LocalDevVPN 都行）连上，正在检测隧道…"
+            return "保持飞行模式，打开隧道软件（Surge 回环 / LocalDevVPN 都行）连上，正在建立并持有隧道连接…"
         case .airplaneOff:
-            return "隧道已连上。手动关闭飞行模式恢复蜂窝，检测到蜂窝回来并确认隧道还在，就自动继续。"
+            return "隧道连接已建立并持有。手动关闭飞行模式恢复蜂窝，确认持有连接还活着就自动继续。"
         case .tunnelHold:
-            return "蜂窝已恢复，正在确认隧道保活/重连同一通道…（最多等 30 秒，不用再开飞行模式）"
+            if let holdFailure { return holdFailure }
+            return "蜂窝已恢复，正在确认已持有连接还活着…（最多等 30 秒，不用再开飞行模式）"
         }
     }
 
+    private var buttonKind: String {
+        if step == .confirm { return "confirm" }
+        if holdFailure != nil { return "holdFailure" }
+        return "normal"
+    }
+
     private func presentAlertIfNeeded() {
-        guard presenting, UIApplication.shared.applicationState == .active else { return }
+        guard presenting,
+              UIApplication.shared.applicationState == .active else {
+            return
+        }
         if let alert, alert.presentingViewController != nil {
-            alert.title = stepTitle
-            alert.message = stepMessage
+            if presentedButtonKind == buttonKind {
+                alert.title = stepTitle
+                alert.message = stepMessage
+                return
+            }
+            // 按钮组变了（进失败停步）：拆掉重弹，不留旧按钮。
+            self.alert = nil
+            presentedButtonKind = nil
+            alert.dismiss(animated: false) { [weak self] in
+                self?.presentAlertIfNeeded()
+            }
             return
         }
         guard let top = Self.topViewController() else { return }
         let controller = UIAlertController(
             title: stepTitle, message: stepMessage, preferredStyle: .alert)
         if step == .confirm {
-            controller.addAction(UIAlertAction(title: "开始", style: .default) { [weak self] _ in
+            controller.addAction(UIAlertAction(
+                title: "开始", style: .default) { [weak self] _ in
                 self?.alert = nil
+                self?.presentedButtonKind = nil
                 self?.setStep(.airplaneOn)
+            })
+        } else if holdFailure != nil {
+            controller.addAction(UIAlertAction(
+                title: "重新引导（回第 2 步）",
+                style: .default) { [weak self] _ in
+                self?.alert = nil
+                self?.presentedButtonKind = nil
+                self?.retryFromHoldFailure()
             })
         } else {
             controller.addAction(UIAlertAction(
-                title: "我已操作，重新检测", style: .default) { [weak self] _ in
+                title: "我已操作，重新检测",
+                style: .default) { [weak self] _ in
                 self?.alert = nil
+                self?.presentedButtonKind = nil
                 self?.recheck()
                 self?.presentAlertIfNeeded()
             })
         }
-        controller.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+        controller.addAction(UIAlertAction(
+            title: "取消", style: .cancel) { [weak self] _ in
             self?.cancel()
         })
         alert = controller
+        presentedButtonKind = buttonKind
         top.present(controller, animated: true)
     }
 

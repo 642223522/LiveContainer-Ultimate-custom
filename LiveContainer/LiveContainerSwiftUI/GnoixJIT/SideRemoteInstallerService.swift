@@ -86,6 +86,25 @@ public final class SideRemoteInstallerService {
         defer { connectionLock.unlock() }
         return adapter != nil && handshake != nil
     }
+
+    /// 蜂窝引导持有连接存活判定（SideInstaller 蜂窝口径）：
+    /// 只看已建立连接的状态/心跳，绝不新建探测连接——蜂窝下
+    /// iOS 不接受回环 VPN 新连接，新探必然探不到，会把还
+    /// 活着的持有连接误判死亡（V47 引导必卡根因）。
+    /// - CoreDeviceProxy 路由有 lockdownd 心跳：心跳活着 =
+    ///   已建立连接还活着，心跳断开时 onUnexpectedExit 会
+    ///   自动清理隧道；
+    /// - RemotePairing 路由无心跳信号：句柄在即持有，死了
+    ///   在使用时报错走重连，不靠新探测预判。
+    public var hasHeldConnection: Bool {
+        connectionLock.lock()
+        defer { connectionLock.unlock() }
+        guard adapter != nil, handshake != nil else { return false }
+        if let heartbeat {
+            return heartbeat.isAlive
+        }
+        return true
+    }
     
     public func disconnect() {
         connectionLock.lock()
@@ -195,10 +214,22 @@ public final class SideRemoteInstallerService {
 
     /// 检查当前连接目标 IP 与心跳是否仍有效（不可在持锁状态下长时间阻塞调用）
     private func isTunnelEndpointStale(ip: String?, heartbeat: LockdownHeartbeat?, timeoutSeconds: Double) -> Bool {
-        if let heartbeat, !heartbeat.isAlive {
-            return true
+        if let heartbeat {
+            // 心跳是已建立连接在回答 Marco/Polo：活着就认隧道
+            // 活着，不再新建探测连接复核——蜂窝下新连接必探不
+            // 到，探了会误杀飞行时建立、关飞行保住的持有连接，
+            // ensureConnected 复用与切前台清理都会中招（V47
+            // 蜂窝引导根因，SideInstaller 口径只确认已建立连接）。
+            return !heartbeat.isAlive
         }
         guard let ip, !ip.isEmpty else {
+            return false
+        }
+        if CellularNetworkChecker.shared.isNoWiFi {
+            // RemotePairing 路由无心跳信号；无 Wi-Fi（蜂窝/
+            // 飞行）时新建探测连接不可信（蜂窝不接受回环新
+            // 连接），信任已建立句柄，死了在使用时报错重连。
+            // Wi-Fi 下保持原探测，照常清僵死隧道。
             return false
         }
         if ip.hasPrefix("::ffff:") {
