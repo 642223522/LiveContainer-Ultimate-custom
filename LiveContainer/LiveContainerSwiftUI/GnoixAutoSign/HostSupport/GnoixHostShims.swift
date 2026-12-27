@@ -8,15 +8,6 @@ import Combine
 import CryptoKit
 import GnoixPluginKit
 
-public enum MarketInstallDestination: String, Codable, CaseIterable {
-    case sandbox = "sandbox"
-    case springboard = "springboard"
-    public var title: String { self == .sandbox ? "沙盒容器" : "桌面应用" }
-    public var badge: String {
-        self == .sandbox ? "免 JIT · 0 桌面名额" : "写入系统主屏幕"
-    }
-}
-
 public struct MarketAppIconView: View {
     public let url: URL?
     public let size: CGFloat
