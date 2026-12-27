@@ -3,7 +3,7 @@
 #include "bundle.h"
 #include "macho.h"
 #include "openssl.h"
-#import "../../Container/LCMachOHelper.h"
+#import "../HostSupport/LCMachOHelper.h"
 #include <string>
 #include <vector>
 #include <set>
