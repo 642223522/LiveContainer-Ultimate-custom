@@ -9,3 +9,6 @@
 
 PRODUCT_BUNDLE_IDENTIFIER = $(LIVECONTAINER_BUNDLE_IDENTIFIER)
 HEADER_SEARCH_PATHS = $(inherited) "$(SRCROOT)/LiveContainerSwiftUI/GnoixAutoSign/**"
+FRAMEWORK_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../Vendor" "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64"
+HEADER_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../Vendor/OpenSSL.framework/Headers"
+OTHER_LDFLAGS = $(inherited) -framework OpenSSL -framework apple_auth
