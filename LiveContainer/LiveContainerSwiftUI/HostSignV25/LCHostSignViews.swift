@@ -49,8 +49,6 @@ struct LCHostSignView: View {
     @State private var email = ""
     @State private var password = ""
     @State private var code = ""
-    @State private var customName = ""
-    @State private var customURL = ""
 
     var body: some View {
         List {
@@ -75,11 +73,34 @@ struct LCHostSignView: View {
                         .textSelection(.enabled)
                 }
             }
-            nodeSection
+            // V41：节点列表收进二级菜单，ID 页只留当前节点一行入口。
+            Section {
+                NavigationLink {
+                    LCAnisetteNodeListView()
+                } label: {
+                    HStack {
+                        Label("Anisette 节点", systemImage: "server.rack")
+                        Spacer()
+                        Text(currentNodeLabel)
+                            .font(.subheadline)
+                            .foregroundColor(.secondary)
+                    }
+                }
+            }
         }
-        .task { await pool.checkHealth() }
         .navigationTitle("Apple ID")
         .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var currentNodeLabel: String {
+        if let pinned = pool.pinnedURL {
+            return pool.allNodes.first { $0.url == pinned }?.name ?? "已固定"
+        }
+        if let good = pool.lastGoodURL,
+           let node = pool.allNodes.first(where: { $0.url == good }) {
+            return "自动 · \(node.name)"
+        }
+        return "自动（iLoader 优先）"
     }
 
     // MARK: 未登录
@@ -189,10 +210,16 @@ struct LCHostSignView: View {
         }
     }
 
-    // MARK: 节点
+}
 
-    @ViewBuilder
-    private var nodeSection: some View {
+/// V41 二级菜单：26 个内置节点 + 自定义，点进来才展开并检测健康。
+struct LCAnisetteNodeListView: View {
+    @ObservedObject private var pool = LCAnisetteNodePool.shared
+    @State private var customName = ""
+    @State private var customURL = ""
+
+    var body: some View {
+        List {
         Section {
             ForEach(pool.allNodes) { node in
                 Button {
@@ -254,5 +281,9 @@ struct LCHostSignView: View {
         } footer: {
             Text("公开清单 26 个节点（servers.sidestore.io 清单 22 个 + iLoader/StikStore 等），默认 iLoader → jkcoxson，健康活的优先、自动换活；Android ADI 节点（含 ani.sidestore.io 家族）Apple 会拒票据，默认不选，只能手动固定。自定义节点填地址保存，参与检测与轮换，左滑删除。身份重试最多两台服务器各 20 个。")
         }
+        }
+        .task { await pool.checkHealth() }
+        .navigationTitle("Anisette 节点")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

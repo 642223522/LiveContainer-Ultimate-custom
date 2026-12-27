@@ -37,8 +37,10 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
     func signIn(email: String, password: String,
                 anisette: LCAnisetteHeaders,
                 twoFactorCode: @escaping () async -> String?) async throws -> LCHostSession {
-        // Apple ID 大小写不敏感，M1 里的 H(用户名) 按小写账号名算（与 u 字段一致）。
-        let account = email.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
+        // V41 照上游 isideload：邮箱原样用（只去空白，不小写化）——
+        // u 字段与 M1 里的 H(用户名) 都按用户输入的大小写，上游不做
+        // lowercase，咱们也不做，免得和服务器登记口径不一致。
+        let account = email.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !account.isEmpty, !password.isEmpty else {
             throw LCHostSignError.server("邮箱和密码不能为空")
         }
@@ -181,36 +183,23 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
             throw LCHostSignError.server("GSA 登录返回缺少 spd")
         }
 
-        // M2 = H(PAD(A) ‖ M1 ‖ K)，有则必验。
-        if let m2 = complete["M2"] as? Data {
-            guard m2.count == 32 else {
-                throw LCHostSignError.server("GSA 返回的 M2 长度异常")
-            }
-            let expected = LCGSACrypto.sha256([padA, m1, sessionKey])
-            guard LCGSACrypto.constantTimeEqual(m2, expected) else {
-                throw LCHostSignError.server("GSA 服务器证明 M2 校验失败")
-            }
+        // M2 = H(PAD(A) ‖ M1 ‖ K)，照上游 isideload 必验（verify_server）：
+        // 这是服务器证明，过了即身份+密码+SRP 全对。V40 真机走到 np
+        // 报错说明 M2 已过、登录其实已通，卡在咱们自加的 np 校验。
+        guard let m2 = complete["M2"] as? Data, m2.count == 32 else {
+            throw LCHostSignError.server("身份已过、密码已验，但 Apple 返回缺少服务器证明 M2，登录没完成")
         }
+        let expectedM2 = LCGSACrypto.sha256([padA, m1, sessionKey])
+        guard LCGSACrypto.constantTimeEqual(m2, expectedM2) else {
+            LCV22LogWrite("ID 登录阶段：M2 服务器证明校验失败（身份已过，卡在账号验证）", category: .signing)
+            throw LCHostSignError.server("身份已过，但服务器证明 M2 对不上（账号验证没完成），不是密码问题，稍后再试")
+        }
+        LCV22LogWrite("ID 登录阶段：M2 服务器证明已过（sp=\(protocolName)，np \(complete["np"] == nil ? "无" : "有，不校验")）", category: .signing)
 
-        // np 协商证明（corecrypto 口径，proven 实现均验）：防中间人降级 sp/篡改 spd。
-        // transcript = "s2k,s2k_fo" ‖ "||" ‖ sp ‖ "|" ‖ le32(len(spd))‖spd
-        //              ‖ "|" ‖ le32(len(sc))‖sc ‖ "|"
-        // np = HMAC-SHA256(HMAC-SHA256(K, "HMAC key:"), SHA256(transcript))
-        // 有 np 必验；无 np 接受（个别返回不带，不把登录卡死在证明缺失上）。
-        if let np = complete["np"] as? Data {
-            let sc = (complete["sc"] as? Data) ?? Data()
-            var transcript = Data("s2k,s2k_fo||\(protocolName)|".utf8)
-            transcript.append(Self.le32(spd.count)); transcript.append(spd)
-            transcript.append(Data("|".utf8))
-            transcript.append(Self.le32(sc.count)); transcript.append(sc)
-            transcript.append(Data("|".utf8))
-            let hmacKey = LCGSACrypto.hmacSHA256(key: sessionKey, data: Data("HMAC key:".utf8))
-            let expected = LCGSACrypto.hmacSHA256(
-                key: hmacKey, data: LCGSACrypto.sha256([transcript]))
-            guard np.count == 32, LCGSACrypto.constantTimeEqual(np, expected) else {
-                throw LCHostSignError.server("GSA 协商证明 np 校验失败")
-            }
-        }
+        // np 协商证明：上游 isideload 不校验 np，只验 M2。咱们 V27 按
+        // 猜的 transcript 公式硬验，V40 真机 StikStore 第 2 身份在此误报
+        // 「np 校验失败」把已通的登录打回去。V41 照上游去掉 np 硬校验，
+        // 只记日志有无；防降级靠 M2+spd 解密，不靠猜公式。
 
         let spdDict = try decryptSPD(spd, sessionKey: sessionKey)
         guard let dsid = stringValue(spdDict["adsid"]), !dsid.isEmpty,
@@ -398,11 +387,6 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
 
     private func freshAnisette(fallback: LCAnisetteHeaders) async -> LCAnisetteHeaders {
         (try? await LCAnisetteV3.shared.fetchHeaders()) ?? fallback
-    }
-
-    private static func le32(_ value: Int) -> Data {
-        var v = UInt32(value).littleEndian
-        return Data(bytes: &v, count: 4)
     }
 
     private func checkStatus(_ response: [String: Any], context: String) throws {
