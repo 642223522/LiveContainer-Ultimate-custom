@@ -1326,6 +1326,10 @@ struct LCDeveloperPortal {
         else { throw LCHostSignError.server("门户地址无效") }
         var request = URLRequest(url: url)
         request.httpMethod = "POST"
+        // V45: 上游 GrandSlam::post() 恒带 base_headers 的 plist
+        // Content-Type/Accept，漏了门户直接 415（真机 listTeams）。
+        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Accept")
         request.setValue(anisette.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(anisette.clientInfo, forHTTPHeaderField: "X-MMe-Client-Info")
         request.setValue("14.2 (14C18)", forHTTPHeaderField: "X-Xcode-Version")
