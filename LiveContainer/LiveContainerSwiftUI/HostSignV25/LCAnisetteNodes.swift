@@ -9,12 +9,65 @@ struct LCAnisetteNode: Identifiable, Codable, Equatable {
     let name: String
     let url: String          // 无尾斜杠，如 https://mac-ani.jkcoxson.com
     let isCustom: Bool
+    /// ADI 库别（照 SideInstaller ADILibrary）：android 的 Apple 拒
+    /// 登录票据（-80046），默认不选、只能手动固定；ani.sidestore.io
+    /// 家族即此类（此前 503 根源），标清不当默认。
+    var library: String = "mac"
+    var autoEligible: Bool { library != "android" }
+    enum CodingKeys: String, CodingKey { case name, url, isCustom, library }
+    init(name: String, url: String, isCustom: Bool, library: String = "mac") {
+        self.name = name; self.url = url; self.isCustom = isCustom; self.library = library
+    }
+    init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        name = try c.decode(String.self, forKey: .name)
+        url = try c.decode(String.self, forKey: .url)
+        isCustom = try c.decode(Bool.self, forKey: .isCustom)
+        library = try c.decodeIfPresent(String.self, forKey: .library) ?? "custom"
+    }
+    var libraryLabel: String {
+        switch library {
+        case "mac": return "Mac ADI"
+        case "newerMac": return "Mac ADI（新）"
+        case "windows": return "Windows ADI"
+        case "pool": return "lillq 池"
+        case "android": return "Android ADI · 默认不选"
+        default: return "自定义"
+        }
+    }
 
+    /// 公开清单全收（V40）：servers.sidestore.io/servers.json 22 个
+    /// （2026-12-27 拉取）+ SideInstaller extras（iLoader/iLoader 2/
+    /// StikStore×2，jkcoxson/lillq 与清单重合去重）= 26 个。
+    /// 顺序即自动优先序：iLoader → jkcoxson → 其余 Mac → lillq →
+    /// Windows → Android（默认不选排最后）。Gnoix 官方节点不在内。
     static let builtIns: [LCAnisetteNode] = [
-        LCAnisetteNode(name: "iLoader (Mac ADI)", url: "https://ani.iloader.app", isCustom: false),
-        LCAnisetteNode(name: "jkcoxson (Mac ADI)", url: "https://mac-ani.jkcoxson.com", isCustom: false),
-        LCAnisetteNode(name: "iLoader 2 (Mac ADI)", url: "https://ani2.iloader.app", isCustom: false),
-        LCAnisetteNode(name: "lillq", url: "https://anisette.lillq.me", isCustom: false),
+        .init(name: "iLoader", url: "https://ani.iloader.app", isCustom: false, library: "mac"),
+        .init(name: "jkcoxson", url: "https://mac-ani.jkcoxson.com", isCustom: false, library: "newerMac"),
+        .init(name: "iLoader 2", url: "https://ani2.iloader.app", isCustom: false, library: "mac"),
+        .init(name: "StikStore", url: "https://ani3.stikstore.app", isCustom: false, library: "mac"),
+        .init(name: "StikStore 2", url: "https://ani2.stikstore.app", isCustom: false, library: "mac"),
+        .init(name: "SideStore (New)", url: "https://new.ani.sidestore.io", isCustom: false, library: "mac"),
+        .init(name: "jkcoxson 2", url: "https://ani.jkcoxson.com", isCustom: false, library: "newerMac"),
+        .init(name: "Lill q", url: "https://anisette.lillq.me", isCustom: false, library: "pool"),
+        .init(name: "SideStore (Windows ADI)", url: "https://win.ani.sidestore.io", isCustom: false, library: "windows"),
+        .init(name: "SideStore", url: "https://ani.sidestore.io", isCustom: false, library: "android"),
+        .init(name: "SideStore (.app)", url: "https://ani.sidestore.app", isCustom: false, library: "android"),
+        .init(name: "SideStore (.zip)", url: "https://ani.sidestore.zip", isCustom: false, library: "android"),
+        .init(name: "SideStore (.xyz)", url: "https://ani.846969.xyz", isCustom: false, library: "android"),
+        .init(name: "nythepegasus", url: "https://ani.npeg.us", isCustom: false, library: "android"),
+        .init(name: "Macley", url: "http://5.249.163.88:6969", isCustom: false, library: "android"),
+        .init(name: "WE. Studio", url: "https://anisette.wedotstud.io", isCustom: false, library: "android"),
+        .init(name: "SteX", url: "https://ani.xu30.top", isCustom: false, library: "android"),
+        .init(name: "owoellen", url: "https://ani.owoellen.rocks", isCustom: false, library: "android"),
+        .init(name: "iDH Server", url: "https://ani.idevicehacked.com", isCustom: false, library: "android"),
+        .init(name: "neoarz", url: "https://ani.neoarz.com", isCustom: false, library: "android"),
+        .init(name: "pythonplayer123", url: "https://ani3server.fly.dev", isCustom: false, library: "android"),
+        .init(name: "Jayden's Server", url: "https://ani.jaydenha.uk", isCustom: false, library: "android"),
+        .init(name: "crystall1nedev's server", url: "https://anisette.crystall1ne.dev", isCustom: false, library: "android"),
+        .init(name: "ethxn's omnisette server :3", url: "https://omni.ethxn.xyz", isCustom: false, library: "android"),
+        .init(name: "koremi", url: "https://ani.sjwon0368.dpdns.org", isCustom: false, library: "android"),
+        .init(name: "uwucloud", url: "https://ani.uwucloud.fun", isCustom: false, library: "android"),
     ]
 }
 
@@ -55,7 +108,7 @@ final class LCAnisetteNodePool: ObservableObject {
               !allNodes.contains(where: { $0.url == url }) else { return }
         customNodes.append(LCAnisetteNode(
             name: name.isEmpty ? (URL(string: url)?.host ?? url) : name,
-            url: url, isCustom: true))
+            url: url, isCustom: true, library: "custom"))
         persistCustom()
     }
 
@@ -71,18 +124,61 @@ final class LCAnisetteNodePool: ObservableObject {
         }
     }
 
-    /// 候选顺序：固定节点只试它；自动 = 上次成功 → 其余按序，跳过冷却中。
+    /// 健康检测结果：url → 延迟 ms（nil 值 = 检测过不通；无键 = 未检测）。
+    @Published private(set) var health: [String: Int?] = [:]
+    @Published private(set) var healthChecking = false
+
+    /// 并发探测全部节点 /v3/client_info（自定义节点一并），活的记延迟。
+    func checkHealth() async {
+        guard !healthChecking else { return }
+        healthChecking = true
+        defer { healthChecking = false }
+        let nodes = allNodes
+        let results = await withTaskGroup(of: (String, Int?).self) { group in
+            for node in nodes {
+                group.addTask {
+                    let start = Date()
+                    let ok = await Self.probeAlive(node)
+                    return (node.url, ok ? Int(Date().timeIntervalSince(start) * 1000) : nil)
+                }
+            }
+            var out: [String: Int?] = [:]
+            for await (url, ms) in group { out[url] = ms }
+            return out
+        }
+        health = results
+    }
+
+    private static func probeAlive(_ node: LCAnisetteNode) async -> Bool {
+        guard let url = URL(string: node.url + "/v3/client_info") else { return false }
+        var request = URLRequest(url: url)
+        request.timeoutInterval = 6
+        guard let (data, response) = try? await URLSession.shared.data(for: request),
+              (response as? HTTPURLResponse).map({ (200...299).contains($0.statusCode) }) == true,
+              let json = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+              ((json["client_info"] as? String) ?? (json["X-MMe-Client-Info"] as? String))?.isEmpty == false
+        else { return false }
+        return true
+    }
+
+    /// 候选顺序：固定节点只试它（手动可选 Android，标清后果）；
+    /// 自动 = 上次成功 → 健康活的优先 → 其余按序，跳过冷却，
+    /// Android ADI 默认不选（Apple 拒票据 -80046）。
     func candidates() -> [LCAnisetteNode] {
         if let pinnedURL, let node = allNodes.first(where: { $0.url == pinnedURL }) {
             return [node]
         }
         let now = Date()
-        var ordered = allNodes
+        var ordered = allNodes.filter(\.autoEligible)
         if let lastGoodURL, let idx = ordered.firstIndex(where: { $0.url == lastGoodURL }) {
             ordered.insert(ordered.remove(at: idx), at: 0)
         }
-        let alive = ordered.filter { (cooldownUntil[$0.url] ?? .distantPast) <= now }
-        return alive.isEmpty ? ordered : alive
+        let notCooling = ordered.filter { (cooldownUntil[$0.url] ?? .distantPast) <= now }
+        let base = notCooling.isEmpty ? ordered : notCooling
+        // 健康检测过且活的排前（保持原相对序，上次成功仍第一）。
+        let alive = base.filter { (health[$0.url] ?? nil) != nil }
+        let rest = base.filter { (health[$0.url] ?? nil) == nil }
+        return alive + rest
     }
 
     func markGood(_ node: LCAnisetteNode) {

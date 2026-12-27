@@ -49,6 +49,8 @@ struct LCHostSignView: View {
     @State private var email = ""
     @State private var password = ""
     @State private var code = ""
+    @State private var customName = ""
+    @State private var customURL = ""
 
     var body: some View {
         List {
@@ -57,7 +59,6 @@ struct LCHostSignView: View {
             } else {
                 loginSection
             }
-            nodeSection
             if let status = sign.statusText {
                 Section {
                     HStack(spacing: 8) {
@@ -74,7 +75,9 @@ struct LCHostSignView: View {
                         .textSelection(.enabled)
                 }
             }
+            nodeSection
         }
+        .task { await pool.checkHealth() }
         .navigationTitle("Apple ID")
         .navigationBarTitleDisplayMode(.inline)
     }
@@ -106,15 +109,23 @@ struct LCHostSignView: View {
                     sign.submitTwoFactorCode(nil)
                 }
             }
+            if password.isEmpty, !sign.busy {
+                Text("先输入密码才能登录。").font(.caption).foregroundColor(.secondary)
+            }
             Button {
                 let mail = email
                 let pass = password
-                password = ""
-                Task { await sign.signIn(email: mail, password: pass) }
+                Task {
+                    await sign.signIn(email: mail, password: pass)
+                    if sign.isLoggedIn { password = "" }
+                }
             } label: {
                 Label(sign.busy ? "登录中…" : "登录", systemImage: "person.crop.circle.badge.checkmark")
             }
             .disabled(sign.busy || email.isEmpty || password.isEmpty)
+            if sign.busy {
+                Button("取消登录", role: .cancel) { sign.cancelSignIn() }
+            }
         } header: {
             Text("登录")
         } footer: {
@@ -190,16 +201,26 @@ struct LCHostSignView: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(node.name).foregroundColor(.primary)
-                            Text(node.url)
+                            Text("\(node.libraryLabel) · \(node.url)")
                                 .font(.caption)
                                 .foregroundColor(.secondary)
                         }
                         Spacer()
+                        if let ms = pool.health[node.url] ?? nil {
+                            Text("\(ms) ms").font(.caption).foregroundColor(.green)
+                        } else if pool.health[node.url] != nil {
+                            Text("不通").font(.caption).foregroundColor(.red)
+                        }
                         if pool.pinnedURL == node.url {
                             Text("固定").font(.caption).foregroundColor(.accentColor)
                         } else if pool.lastGoodURL == node.url {
                             Text("上次成功").font(.caption).foregroundColor(.green)
                         }
+                    }
+                }
+                .swipeActions {
+                    if node.isCustom {
+                        Button("删除", role: .destructive) { pool.removeCustom(node) }
                     }
                 }
             }
@@ -208,10 +229,30 @@ struct LCHostSignView: View {
                     pool.pinnedURL = nil
                 }
             }
+            Button {
+                Task { await pool.checkHealth() }
+            } label: {
+                Label(pool.healthChecking ? "检测中…" : "检测全部节点", systemImage: "waveform.path.ecg")
+            }
+            .disabled(pool.healthChecking)
+            HStack {
+                TextField("自定义节点地址（https://…）", text: $customURL)
+                    .keyboardType(.URL)
+                    .textInputAutocapitalization(.never)
+                    .disableAutocorrection(true)
+                Button("添加") {
+                    pool.addCustom(name: customName, rawURL: customURL)
+                    customName = ""; customURL = ""
+                    Task { await pool.checkHealth() }
+                }
+                .disabled(customURL.trimmingCharacters(in: .whitespaces).isEmpty)
+            }
+            TextField("自定义节点名字（可空）", text: $customName)
+                .disableAutocorrection(true)
         } header: {
             Text("Anisette 节点")
         } footer: {
-            Text("自动模式按上次成功 → iLoader → jkcoxson 顺序，身份重试最多走两台服务器。固定节点只走该节点。")
+            Text("公开清单 26 个节点（servers.sidestore.io 清单 22 个 + iLoader/StikStore 等），默认 iLoader → jkcoxson，健康活的优先、自动换活；Android ADI 节点（含 ani.sidestore.io 家族）Apple 会拒票据，默认不选，只能手动固定。自定义节点填地址保存，参与检测与轮换，左滑删除。身份重试最多两台服务器各 20 个。")
         }
     }
 }

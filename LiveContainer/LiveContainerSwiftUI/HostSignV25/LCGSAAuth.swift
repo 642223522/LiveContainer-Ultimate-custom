@@ -331,7 +331,9 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
                             forHTTPHeaderField: "X-Apple-I-Client-Bundle-Id")
         urlRequest.setValue("LiveContainer", forHTTPHeaderField: "X-Apple-Client-App-Name")
         urlRequest.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
-        urlRequest.setValue("*/*", forHTTPHeaderField: "Accept")
+        urlRequest.setValue("text/x-xml-plist", forHTTPHeaderField: "Accept")
+        urlRequest.setValue("14.2 (14C18)", forHTTPHeaderField: "X-Xcode-Version")
+        urlRequest.setValue("com.apple.gs.xcode.auth", forHTTPHeaderField: "X-Apple-App-Info")
         let body: [String: Any] = ["Header": ["Version": "1.0.1"], "Request": request]
         do {
             urlRequest.httpBody = try PropertyListSerialization.data(
@@ -368,41 +370,29 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
     }
 
     private func applyHeaders(_ request: inout URLRequest, anisette: LCAnisetteHeaders) {
+        // V40 照上游 isideload：GSA 请求头只有 client_info/user_agent
+        // (+ base 的 Xcode/App-Info)，Anisette 数据只进 cpd，不进请求头；
+        // 不报本机 locale/时区/时间——上报的是 Mac，环境字段自相矛盾
+        // 正是 -29004「possible environment mismatch」的嫌疑面。
         request.setValue(anisette.userAgent, forHTTPHeaderField: "User-Agent")
         request.setValue(anisette.clientInfo, forHTTPHeaderField: "X-MMe-Client-Info")
-        request.setValue(Self.iso8601Now(), forHTTPHeaderField: "X-Apple-I-Client-Time")
-        // locale/timezone 与 proven 实现一致：本机 locale、时区缩写（非 identifier）。
-        request.setValue(Locale.current.identifier, forHTTPHeaderField: "X-Apple-Locale")
-        request.setValue(TimeZone.current.abbreviation() ?? TimeZone.current.identifier,
-                         forHTTPHeaderField: "X-Apple-I-TimeZone")
-        // values 已含 MD/MD-M/RINFO/MD-LU/X-Mme-Device-Id（LCAnisetteV3 补齐）。
-        for (key, value) in anisette.values {
-            request.setValue(value, forHTTPHeaderField: key)
-        }
     }
 
     private func cpd(_ anisette: LCAnisetteHeaders) -> [String: Any] {
-        // cpd 白名单与 AltServer/proven 实现一致（V26 的 ckgen 不在白名单内，去掉）。
+        // V40 逐字照上游 get_client_provided_data：字符串 "true"/"false"、
+        // loc 固定 en_US、只带 Device-Id/MD/MD-M 三项（旧版布尔值+
+        // 本机 loc+MD-LU/RINFO/SRL-NO 全是与上游的差异，40 连拒先对齐）。
         var cpd: [String: Any] = [
-            "bootstrap": true,
-            "icscrec": true,
-            "pbe": false,
-            "prkgen": true,
+            "bootstrap": "true",
+            "icscrec": "true",
+            "loc": "en_US",
+            "pbe": "false",
+            "prkgen": "true",
             "svct": "iCloud",
         ]
-        for key in ["X-Apple-I-MD", "X-Apple-I-MD-M", "X-Apple-I-MD-LU", "X-Mme-Device-Id"] {
+        for key in ["X-Mme-Device-Id", "X-Apple-I-MD", "X-Apple-I-MD-M"] {
             if let value = anisette.values[key] { cpd[key] = value }
         }
-        if let rinfo = anisette.values["X-Apple-I-MD-RINFO"] {
-            if let intRinfo = Int(rinfo) {
-                cpd["X-Apple-I-MD-RINFO"] = intRinfo
-            } else {
-                cpd["X-Apple-I-MD-RINFO"] = rinfo
-            }
-        }
-        cpd["X-Apple-I-SRL-NO"] = anisette.values["X-Apple-I-SRL-NO"] ?? "0"
-        cpd["loc"] = anisette.values["X-Apple-Locale"]
-            ?? Locale.current.identifier.replacingOccurrences(of: "-", with: "_")
         return cpd
     }
 
@@ -416,8 +406,14 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
     }
 
     private func checkStatus(_ response: [String: Any], context: String) throws {
-        guard let status = response["Status"] as? [String: Any],
-              let ec = intValue(status["ec"]), ec != 0 else { return }
+        guard let status = response["Status"] as? [String: Any] else { return }
+        // hsc 434 = 要 Anisette resync（上游 resync_sim），同身份重试不换。
+        if intValue(status["hsc"]) == 434 {
+            let sim = (status["X-Apple-I-MD-DATA"] as? String)
+                ?? (status["X-Apple-I-MD-DATA"] as? Data)?.base64EncodedString()
+            if let sim, !sim.isEmpty { throw LCHostSignError.needsResync(sim) }
+        }
+        guard let ec = intValue(status["ec"]), ec != 0 else { return }
         // -29004 = 身份被拒（换身份重试，见 LCHostSignManager）
         if ec == -29004 { throw LCHostSignError.environmentMismatch }
         if ec == -20970 {

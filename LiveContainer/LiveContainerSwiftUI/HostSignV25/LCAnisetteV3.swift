@@ -89,10 +89,10 @@ final class LCAnisetteV3 {
         bytes.withUnsafeBufferPointer { buffer in
             _ = CC_SHA256(buffer.baseAddress, CC_LONG(bytes.count), &digest)
         }
-        return digest.map { String(format: "%02X", $0) }.joined()
+        return digest.map { String(format: "%02x", $0) }.joined()  // 上游 hex::encode 小写
     }
 
-    var deviceID: String { identifier.uuidString.uppercased() }
+    var deviceID: String { identifier.uuidString.lowercased() }  // 上游 Uuid::to_string 小写
 
     private func adiKey(for node: LCAnisetteNode) -> String { "adi_pb.\(node.url)" }
 
@@ -139,6 +139,44 @@ final class LCAnisetteV3 {
     func rotateIdentity(for node: LCAnisetteNode) {
         LCKeychain.delete(account: adiKey(for: node))
         UserDefaults.standard.set(UUID().uuidString, forKey: "LCV25Anisette.identifier")
+    }
+
+    /// hsc 434 resync（上游 resync_sim）：把 GrandSlam 给的 sim 交回节点
+    /// 应用到当前身份，再取新头重试同一身份，不算换身份。
+    func resyncHeaders(for node: LCAnisetteNode, sim: String) async throws -> LCAnisetteHeaders {
+        let info = try await clientInfo(node: node)
+        guard let adi = LCKeychain.read(account: adiKey(for: node)),
+              let url = URL(string: node.url + "/v3/get_headers") else {
+            throw LCAnisetteError.needsProvisioning
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.timeoutInterval = 15
+        request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+        request.httpBody = try JSONSerialization.data(withJSONObject: [
+            "identifier": identifierBase64,
+            "adi_pb": adi.base64EncodedString(),
+            "sim": sim,
+            "device_id": deviceID,
+            "md_lu": mdLu,
+        ])
+        let (data, response) = try await send(request, context: "\(node.name) resync")
+        guard (200...299).contains(response.statusCode),
+              let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any],
+              (json["result"] as? String) != "GetHeadersError" else {
+            throw LCAnisetteError.server("\(node.name) resync 失败（HTTP \(response.statusCode)）")
+        }
+        var headers: [String: String] = [:]
+        for (key, value) in json {
+            if let string = value as? String, key.hasPrefix("X-Apple") { headers[key] = string }
+        }
+        guard headers["X-Apple-I-MD"] != nil, headers["X-Apple-I-MD-M"] != nil else {
+            throw LCAnisetteError.server("\(node.name) resync 返回头不完整")
+        }
+        headers["X-Apple-I-MD-LU"] = mdLu
+        headers["X-Mme-Device-Id"] = deviceID
+        return LCAnisetteHeaders(node: node, clientInfo: info.clientInfo,
+                                 userAgent: info.userAgent, values: headers)
     }
 
     /// 登出清全部身份票据（含钥匙串 adi.pb 与 identifier）。
@@ -198,15 +236,9 @@ final class LCAnisetteV3 {
             return ("<MacBookPro18,3> <Mac OS X;26.6;25F84> <com.apple.AuthKit/1 (com.apple.akd/1.0)>",
                     "AuthKit/1 (Macintosh; OS X 26.6) (com.apple.akd/1.0)")
         }
-        var cleaned = info
-        if let regex = try? NSRegularExpression(
-            pattern: #"com\.apple\.dt\.Xcode(/[^)> ]*)?"#) {
-            cleaned = regex.stringByReplacingMatches(
-                in: cleaned, range: NSRange(cleaned.startIndex..., in: cleaned),
-                withTemplate: "com.apple.akd/1.0")
-        }
+        // 上游 client_info_to_use 其余情况原样上报，不改 Xcode 名（V40 对齐）。
         let agent = rawAgent.trimmingCharacters(in: .whitespaces)
-        return (cleaned, agent.isEmpty ? "akd/1.0 CFNetwork/808.1.4" : agent)
+        return (info, agent.isEmpty ? "akd/1.0 CFNetwork/808.1.4" : agent)
     }
 
     private static func macVersion(_ info: String) -> (Int, Int)? {
@@ -240,13 +272,19 @@ final class LCAnisetteV3 {
             "identifier": identifierBase64,
             "adi_pb": adi.base64EncodedString(),
         ])
-        let (data, response) = try await send(request, context: "\(node.name) get_headers")
+        var (data, response) = try await send(request, context: "\(node.name) get_headers")
+        var asked = 1
+        while (500...599).contains(response.statusCode), asked < 3 {
+            asked += 1
+            try? await Task.sleep(nanoseconds: 1_000_000_000)
+            (data, response) = try await send(request, context: "\(node.name) get_headers")
+        }
         guard let json = (try? JSONSerialization.jsonObject(with: data)) as? [String: Any] else {
             throw LCAnisetteError.server("\(node.name) get_headers 返回非 JSON（HTTP \(response.statusCode)）")
         }
         if (json["result"] as? String) == "GetHeadersError" {
             let message = (json["message"] as? String) ?? "未知错误"
-            if message.contains("-45061") { throw LCAnisetteError.needsProvisioning }
+            if message.contains("-45061") || message.contains("adi_pb too large") { throw LCAnisetteError.needsProvisioning }
             throw LCAnisetteError.server("\(node.name) get_headers 失败：\(message)")
         }
         guard (200...299).contains(response.statusCode) else {
@@ -426,10 +464,10 @@ final class LCAnisetteV3 {
         request.setValue("*/*", forHTTPHeaderField: "Accept")
         request.setValue(mdLu, forHTTPHeaderField: "X-Apple-I-MD-LU")
         request.setValue(deviceID, forHTTPHeaderField: "X-Mme-Device-Id")
-        request.setValue(Self.iso8601Now(), forHTTPHeaderField: "X-Apple-I-Client-Time")
-        request.setValue(Locale.current.identifier, forHTTPHeaderField: "X-Apple-Locale")
-        request.setValue(TimeZone.current.abbreviation() ?? TimeZone.current.identifier,
-                         forHTTPHeaderField: "X-Apple-I-TimeZone")
+        // V40 照上游 base_headers：不报本机 locale/时区/时间（与上报的 Mac
+        // 不一致是 -29004 环境不匹配嫌疑），补 Xcode/App-Info 两头。
+        request.setValue("14.2 (14C18)", forHTTPHeaderField: "X-Xcode-Version")
+        request.setValue("com.apple.gs.xcode.auth", forHTTPHeaderField: "X-Apple-App-Info")
         return request
     }
 

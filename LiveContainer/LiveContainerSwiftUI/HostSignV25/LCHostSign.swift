@@ -19,6 +19,7 @@ enum LCHostSignError: LocalizedError {
     case backendNotWired
     case cancelled
     case environmentMismatch   // GSA -29004：换 Anisette 身份重试
+    case needsResync(String)   // hsc 434：同身份 resync 后重试
     case server(String)
     var errorDescription: String? {
         switch self {
@@ -26,6 +27,7 @@ enum LCHostSignError: LocalizedError {
         case .cancelled: return "已取消"
         case .environmentMismatch:
             return "Apple 拒绝了当前设备身份（-29004），与账号密码无关"
+        case .needsResync: return "Apple 要求 Anisette resync（hsc 434）"
         case .server(let msg): return msg
         }
     }
@@ -82,6 +84,8 @@ final class LCHostSignManager: ObservableObject {
     /// V39: 登录/刷新过程可见状态（界面不跳回，逐步显示）。
     @Published private(set) var statusText: String?
     @Published private(set) var awaitingTwoFactor = false
+    private var cancelRequested = false
+    func cancelSignIn() { cancelRequested = true; submitTwoFactorCode(nil) }
     private var twoFactorContinuation: CheckedContinuation<String?, Never>?
     /// 重装后 Keychain 残留的旧票据：首次启动提示用户选继续/清除（修 V20）。
     @Published var hasStaleSessionPrompt = false
@@ -127,45 +131,79 @@ final class LCHostSignManager: ObservableObject {
         busy = true
         lastError = nil
         defer { busy = false; statusText = nil }
+        cancelRequested = false
         let pool = LCAnisetteNodePool.shared
-        let servers = Array(pool.candidates().prefix(2))
-        for (serverIndex, node) in servers.enumerated() {
-            for identity in 1...20 {
-                do {
-                    statusText = "连接 \(node.name)（服务器 \(serverIndex + 1)/\(servers.count)，身份 \(identity)/20）…"
-                    let anisette = try await LCAnisetteV3.shared.fetchHeaders(for: node)
-                    statusText = "正在验证账号（\(node.name)）…"
-                    let newSession = try await backend.signIn(
-                        email: email, password: password, anisette: anisette,
-                        twoFactorCode: { [weak self] in
-                            await self?.requestTwoFactorCode()
-                        })
-                    persist(newSession)
-                    hasStaleSessionPrompt = false
-                    UserDefaults.standard.set(true, forKey: Self.seenKey)
-                    LCV22LogWrite("ID 登录成功：\(newSession.email)（\(node.name)，身份 \(identity)）",
-                                  category: .signing)
+        // 错误分流（V40）：只有真 -29004 换身份；节点连不上换下一台
+        // （不占身份名额）；密码错/账号/网络等其它错误立即停并报真实
+        // 错误。最多两台服务器各 20 个身份（上游口径），可取消。
+        var exhaustedServers = 0
+        var triedIdentities = 0
+        for node in pool.candidates() {
+            if exhaustedServers >= 2 { break }
+            var identity = 0
+            var resynced = false
+            while identity < 20 {
+                if cancelRequested {
+                    lastError = nil
+                    statusText = nil
+                    LCV22LogWrite("ID 登录已取消（已试 \(triedIdentities) 个身份）", category: .signing)
                     return
+                }
+                identity += 1
+                do {
+                    statusText = "连接 \(node.name)（身份 \(identity)/20，已试 \(triedIdentities) 个）…"
+                    var anisette = try await LCAnisetteV3.shared.fetchHeaders(for: node)
+                    while true {
+                        do {
+                            statusText = "正在验证账号（\(node.name)，身份 \(identity)/20）…"
+                            let newSession = try await backend.signIn(
+                                email: email, password: password, anisette: anisette,
+                                twoFactorCode: { [weak self] in
+                                    await self?.requestTwoFactorCode()
+                                })
+                            persist(newSession)
+                            hasStaleSessionPrompt = false
+                            UserDefaults.standard.set(true, forKey: Self.seenKey)
+                            pool.markGood(node)
+                            LCV22LogWrite("ID 登录成功（\(node.name)，身份 \(identity)）",
+                                          category: .signing)
+                            return
+                        } catch LCHostSignError.needsResync(let sim) where !resynced {
+                            resynced = true
+                            statusText = "Apple 要求 resync（hsc 434），同身份重试…"
+                            LCV22LogWrite("ID 登录 hsc 434 resync：\(node.name) 身份 \(identity)",
+                                          category: .signing, level: .warning)
+                            anisette = try await LCAnisetteV3.shared.resyncHeaders(for: node, sim: sim)
+                            continue
+                        }
+                    }
                 } catch LCHostSignError.environmentMismatch {
-                    statusText = "身份被 Apple 拒绝（-29004），换新身份重试…"
-                    LCV22LogWrite("ID 登录身份被拒 -29004：\(node.name) 身份 \(identity)/20，换身份",
+                    triedIdentities += 1
+                    statusText = "身份被 Apple 拒绝（-29004，已试 \(triedIdentities) 个），换新身份…"
+                    LCV22LogWrite("ID 登录身份被拒 ec=-29004：\(node.name) 身份 \(identity)/20，换身份",
                                   category: .signing, level: .warning)
                     LCAnisetteV3.shared.rotateIdentity(for: node)
                     continue
                 } catch LCHostSignError.cancelled {
                     lastError = nil
                     return
+                } catch let error as LCAnisetteError {
+                    // 节点自身故障：换下一台，不轮身份、不误报密码问题。
+                    LCV22LogWrite("ID 登录节点故障：\(node.name) \(error.localizedDescription)，换节点",
+                                  category: .signing, level: .warning)
+                    pool.markBad(node)
+                    break
                 } catch {
                     lastError = error.localizedDescription
-                    LCV22LogWrite("ID 登录失败：\(error.localizedDescription)",
+                    LCV22LogWrite("ID 登录失败（已试 \(triedIdentities) 个身份）：\(error.localizedDescription)",
                                   category: .signing, level: .error)
                     return
                 }
             }
-            pool.markBad(node)
+            if identity >= 20 { exhaustedServers += 1; pool.markBad(node) }
         }
-        lastError = "两台服务器各试了 20 个设备身份都被 Apple 拒绝（-29004），与账号密码无关。稍后再试或换节点。"
-        LCV22LogWrite("ID 登录失败：身份重试耗尽（2 服务器 × 20 身份）",
+        lastError = "已试 \(triedIdentities) 个设备身份都被 Apple 拒绝（-29004），与账号密码无关。稍后再试或在下面换节点。"
+        LCV22LogWrite("ID 登录失败：身份重试耗尽（共 \(triedIdentities) 个身份）",
                       category: .signing, level: .error)
         // password 是值类型参数，函数返回即释放；全程不落盘、不上传
     }
