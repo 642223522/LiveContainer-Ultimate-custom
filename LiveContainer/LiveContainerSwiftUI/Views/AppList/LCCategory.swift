@@ -45,6 +45,11 @@ final class LCCategoryManager: ObservableObject {
 
     var allCategories: [String] { categories }
 
+    /// V43: 容器页当前选中分组收进 manager，改名/删除时在这里
+    /// 同步（改名跟随新名、删除回全部），容器页不再各存一份
+    /// 选中态导致改名后选中失效、删除后残留选中。
+    @Published var selectedCategory: String? = nil
+
     static func uniqueId(for app: LCAppModel) -> String? {
         guard let bundleId = app.appInfo.bundleIdentifier(),
               let relativePath = app.appInfo.relativeBundlePath else {
@@ -78,6 +83,9 @@ final class LCCategoryManager: ObservableObject {
     func removeCategory(_ name: String) {
         categories.removeAll { $0 == name }
         assignments = assignments.filter { $0.value != name }
+        if selectedCategory == name {
+            selectedCategory = nil
+        }
     }
 
     func renameCategory(_ oldName: String, to newName: String) {
@@ -86,6 +94,9 @@ final class LCCategoryManager: ObservableObject {
               let index = categories.firstIndex(of: oldName) else { return }
         categories[index] = trimmed
         assignments = assignments.mapValues { $0 == oldName ? trimmed : $0 }
+        if selectedCategory == oldName {
+            selectedCategory = trimmed
+        }
     }
 }
 
@@ -161,7 +172,10 @@ struct LCCategoryManageView: View {
                 }
 
                 Section {
-                    ForEach(sharedModel.apps, id: \.self) { app in
+                    // V43: 解锁后隐藏应用一并归类，未解锁不露出。
+                    ForEach(sharedModel.isHiddenAppUnlocked
+                            ? sharedModel.apps + sharedModel.hiddenApps
+                            : sharedModel.apps, id: \.self) { app in
                         HStack {
                             Text(app.displayName)
                                 .lineLimit(1)

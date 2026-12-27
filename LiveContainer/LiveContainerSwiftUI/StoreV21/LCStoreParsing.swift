@@ -130,7 +130,8 @@ enum LCStoreParsingUtil {
     static func fileName(from url: URL, fallback: String) -> String {
         let name = url.lastPathComponent
         let lower = name.lowercased()
-        if (lower.hasSuffix(".ipa") || lower.hasSuffix(".gnoixplugin")
+        if (lower.hasSuffix(".ipa") || lower.hasSuffix(".tipa")
+            || lower.hasSuffix(".gnoixplugin")
             || lower.hasSuffix(".fhgplugin") || lower.hasSuffix(".zip")),
            name.count > 4 { return name }
         let safe = fallback
