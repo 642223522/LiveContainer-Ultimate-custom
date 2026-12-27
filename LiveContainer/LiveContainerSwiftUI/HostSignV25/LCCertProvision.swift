@@ -42,19 +42,34 @@ enum LCCertProvisioner {
         LCV22LogWrite("证书确保：团队现有证书 \(certs.count) 张", category: .signing)
 
         // 1) 本机 p12 复用：团队一致 + 序列号还在门户列表 + 未过期。
-        if let local = localIdentity(expectedTeamID: team.id),
-           let serial = certSerial(p12Data: local.p12Data, password: local.password),
-           let listed = certs.first(where: { normalizedSerial($0.serial) == normalizedSerial(serial) }),
-           (listed.expiry ?? .distantFuture) > Date() {
-            LCV22LogWrite("证书确保：复用本机已有证书", category: .signing)
-            syncToJITLessStorage(local)
-            return local
+        let local = localIdentity(expectedTeamID: team.id)
+        LCV22LogWrite("证书确保：本机 p12 \(local == nil ? "无/团队不符" : "有")",
+                      category: .signing)
+        if let local,
+           let serial = certSerial(p12Data: local.p12Data, password: local.password) {
+            let listed = certs.first {
+                normalizedSerial($0.serial) == normalizedSerial(serial)
+            }
+            LCV22LogWrite("证书确保：本机证书序列号在门户列表 \(listed == nil ? "不在（已被吊销/换过）" : "在")",
+                          category: .signing)
+            if let listed, (listed.expiry ?? .distantFuture) > Date() {
+                LCV22LogWrite("证书确保：复用本机已有证书，不新申请", category: .signing)
+                syncToJITLessStorage(local)
+                return local
+            }
         }
 
         // 2) 本机持久私钥：门户里有公钥匹配的现成证书直接拿来用
         //    （不新申请、不占名额）；匹配的已过期则走新申请。
-        let privateKey = try loadOrGeneratePrivateKey(teamID: team.id)
-        if let matched = matchingCertificate(privateKey: privateKey, in: certs),
+        // 私钥来源顺序：持久私钥（钥匙串/镜像）→ 本机 p12 里
+        // 抽出的私钥（回存为持久私钥）→ 都没有才生成新私钥。
+        // V50 前登出清私钥、覆盖前旧私钥无镜像，是每次重申请
+        // 的根因；这里把 p12 里的私钥也救回来参与匹配。
+        let privateKey = try loadOrGeneratePrivateKey(teamID: team.id, localP12: local)
+        let matchedCert = matchingCertificate(privateKey: privateKey, in: certs)
+        LCV22LogWrite("证书确保：本机私钥与门户证书公钥匹配 \(matchedCert == nil ? "无" : "有")",
+                      category: .signing)
+        if let matched = matchedCert,
            (matched.expiry ?? .distantFuture) > Date(),
            let content = matched.certContent {
             let identity = try store(certDER: content, privateKey: privateKey, teamID: team.id)
@@ -131,8 +146,10 @@ enum LCCertProvisioner {
 
     // MARK: 私钥
 
-    private static func loadOrGeneratePrivateKey(teamID: String) throws -> SecKey {
+    private static func loadOrGeneratePrivateKey(teamID: String,
+                                                 localP12: LCDevSigningIdentity?) throws -> SecKey {
         if let data = LCKeychain.read(account: keyAccount(teamID: teamID)) {
+            LCV22LogWrite("证书确保：持久私钥在（钥匙串/镜像）", category: .signing)
             let attributes: [String: Any] = [
                 kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
                 kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
@@ -141,9 +158,24 @@ enum LCCertProvisioner {
             if let key = SecKeyCreateWithData(data as CFData, attributes as CFDictionary, &error) {
                 return key
             }
-            LCV22LogWrite("证书确保：钥匙串里存的私钥读不出来，重新生成",
+            LCV22LogWrite("证书确保：钥匙串里存的私钥读不出来，试从本机 p12 抽",
                           category: .signing, level: .warning)
         }
+        // 本机 p12 里抽私钥：覆盖/登出丢了持久私钥时救回来，
+        // 回存镜像后以后都走持久私钥复用。
+        if let localP12,
+           let identity = try? PKCS12Parser.identity(with: localP12.p12Data,
+                                                     password: localP12.password) {
+            var key: SecKey?
+            if SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess, let key,
+               let external = SecKeyCopyExternalRepresentation(key, nil) as Data? {
+                LCKeychain.write(external, account: keyAccount(teamID: teamID))
+                LCV22LogWrite("证书确保：私钥从本机 p12 抽出并回存镜像", category: .signing)
+                return key
+            }
+        }
+        LCV22LogWrite("证书确保：本机无可用私钥，生成新私钥（将新申请证书）",
+                      category: .signing, level: .warning)
         let attributes: [String: Any] = [
             kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
             kSecAttrKeySizeInBits as String: 2048,
@@ -157,6 +189,11 @@ enum LCCertProvisioner {
             throw LCHostSignError.server("导出证书私钥失败，没法保存复用")
         }
         LCKeychain.write(external as Data, account: keyAccount(teamID: teamID))
+        // 必写必读：回读校验镜像/钥匙串真存上了，存不上如实
+        // 报错，不让下次登录又生成新私钥白占证书名额。
+        guard LCKeychain.read(account: keyAccount(teamID: teamID)) == (external as Data) else {
+            throw LCHostSignError.server("证书私钥保存失败（回读校验不过），已中止申请，避免白占证书名额")
+        }
         return key
     }
 
@@ -196,6 +233,9 @@ enum LCCertProvisioner {
         LCUtils.appGroupUserDefault.set("", forKey: "LCCertificatePassword")
         LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
         UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
+        let mirrored = LCKeychain.read(account: "host.certificate.p12") == p12
+        LCV22LogWrite("证书确保：p12 已存签名存储，镜像回读 \(mirrored ? "一致" : "不一致")",
+                      category: .signing, level: mirrored ? .info : .warning)
         return LCDevSigningIdentity(p12Data: p12, password: "", teamID: teamID)
     }
 

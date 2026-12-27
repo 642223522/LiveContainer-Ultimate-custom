@@ -1187,7 +1187,7 @@ struct LCDevCertificatesView: View {
                     Label("团队证书已满（当前 \(model.certs.count) 张），没法再生成新证书。",
                           systemImage: "exclamationmark.triangle.fill")
                         .foregroundColor(.orange)
-                    Text("在下面团队证书里左滑选一张吊销，吊销后会自动续上生成。吊销前看清来源：用那张证书签的 App 会立刻打不开。")
+                    Text("本机没有可复用的私钥，只能吊销一张再生成。优先吊销标「咱们之前生成的」那张，别吊 SideStore 的——用被吊销证书签的 App 会立刻打不开。左滑吊销后会自动续上生成。")
                         .font(.subheadline).foregroundColor(.secondary)
                 }
             }
@@ -1244,8 +1244,20 @@ struct LCDevCertificatesView: View {
                             if LCCertIsInUse(cert, inUseSerial: certInfo.serial) {
                                 Text("本机在用").font(.caption).foregroundColor(.green)
                             }
-                            if cert.machineName != nil || cert.name.contains("SideStore") {
-                                Text("来源：\(cert.machineName ?? "SideStore")")
+                            // V50: 来源标清，满了引导吊咱们旧的，
+                            // 不误吊 SideStore 的。
+                            if cert.machineName == "FengHeGuai" {
+                                Text("咱们之前生成的")
+                                    .font(.caption).foregroundColor(.orange)
+                            } else if cert.name.contains("SideStore")
+                                        || (cert.machineName ?? "").contains("SideStore") {
+                                Text("来源：SideStore")
+                                    .font(.caption).foregroundColor(.secondary)
+                            } else if let machine = cert.machineName {
+                                Text("来源：\(machine)")
+                                    .font(.caption).foregroundColor(.secondary)
+                            } else {
+                                Text("来源未知")
                                     .font(.caption).foregroundColor(.secondary)
                             }
                         }

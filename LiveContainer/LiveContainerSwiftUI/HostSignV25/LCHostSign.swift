@@ -363,20 +363,13 @@ final class LCHostSignManager: ObservableObject {
         twoFactorPrompt = nil
     }
 
-    /// 登出：删全部会话票据含钥匙串 adi.pb 身份（V39 规格），
-    /// V43 连带清已导入签名证书（host.certificate.* 与
-    /// LCCertificateData/Password/UpdateDate，含 standard
-    /// defaults 里设置页写的那份密码），不留可继续签名的私钥。
+    /// 登出：只删会话票据。V50 修：证书 p12 与生成私钥必须保留
+    /// （同试通身份口径）——V43 登出连带清证书私钥，导致每次
+    /// 重登都生成新私钥、新申请一张证书，免费团队 2 张很快满。
+    /// 保留后重登先复用本机证书/私钥匹配门户证书，不占名额。
     func signOut() {
         LCKeychain.delete(account: Self.sessionAccount)
-        LCKeychain.delete(account: "host.certificate.p12")
-        LCKeychain.delete(account: "host.certificate.password")
-        LCCertProvisioner.purgeGeneratedKeys()
         certLimitReached = false
-        for key in ["LCCertificateData", "LCCertificatePassword", "LCCertificateUpdateDate"] {
-            LCUtils.appGroupUserDefault.removeObject(forKey: key)
-            UserDefaults.standard.removeObject(forKey: key)
-        }
         // V49 用户定：登出不清试通身份（adi.pb 保留），重登先用
         // 保存的身份，身份真失效（-29004）才轮换。只清票据。
         session = nil
@@ -384,7 +377,7 @@ final class LCHostSignManager: ObservableObject {
         lastError = nil
         statusText = nil
         UserDefaults.standard.set(true, forKey: Self.seenKey)
-        LCV22LogWrite("ID 已登出，票据与已导入证书已清除（试通身份保留）", category: .signing)
+        LCV22LogWrite("ID 已登出，票据已清除（试通身份与签名证书私钥保留，重登复用）", category: .signing)
     }
 
     /// 宿主 embedded.mobileprovision 解析出的 plist 字典。
