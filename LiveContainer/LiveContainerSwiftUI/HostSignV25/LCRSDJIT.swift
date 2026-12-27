@@ -446,7 +446,6 @@ struct LCCellularGuideSheet: View {
                 .font(.subheadline)
                 .multilineTextAlignment(.center)
             ProgressView()
-            }
             Text("隧道软件不限（Surge 回环 / LocalDevVPN 都行），以隧道真连通为准。")
                 .font(.caption)
                 .foregroundColor(.secondary)
