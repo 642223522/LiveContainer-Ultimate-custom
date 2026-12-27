@@ -1,10 +1,13 @@
-// LCDesktopSignPipeline.swift — 缝合怪 V43
+// LCDesktopSignPipeline.swift — 缝合怪 V43（装机通道 V48 改）
 // ID 签名安装 + 手动刷新共用流水线：
 //   解包 IPA（或复制宿主 .app）→ 门户 ensure（LCDevEnsure）→
 //   改 bundleID / 写 embedded.mobileprovision → 桌面签名
 //   （codesign signBundleForDesktop，逐 executable identifier +
-//   描述文件 entitlements）→ ZIPFoundation 打包 IPA → OTA
-//   本地安装（LCOtaInstaller，流量版 semiLocal）。
+//   描述文件 entitlements）→ ZIPFoundation 打包 IPA → 装机：
+//   优先 AFC 上传 + installation_proxy（SideRemoteInstallerService
+//   .installIPA，走已建立的隧道/Lockdown 通道，宿主被杀安装仍能
+//   完成）；无配对或 AFC 失败（明说错误码）回退 OTA 本地安装
+//   （LCOtaInstaller，流量版 semiLocal，带后台保活）。
 // 临时目录独立（tmp/LCDesktopSign-<uuid>），不撞容器安装的
 // tmp/Payload。带阶段进度与日志；不记密码/票据/证书内容/UDID。
 // 未真机验证：整链按历史 OTA（V19 真机通）+ 门户（V42）+
@@ -79,7 +82,7 @@ enum LCDesktopSignPipeline {
     }
 
     /// 手动刷新：宿主 .app 副本为源，identifier 与当前已装逐字
-    /// 相同（exact 策略），重签后 OTA 覆盖安装，数据继承。
+    /// 相同（exact 策略），重签后覆盖安装（AFC 优先、OTA 回退），数据继承。
     static func refreshHost(session: LCHostSession,
                             anisette: LCAnisetteHeaders,
                             progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome {
@@ -103,7 +106,7 @@ enum LCDesktopSignPipeline {
             // embedded.mobileprovision 为准，不编数。
             return LCRefreshOutcome(expiry: result.expiry, teamID: result.teamID)
         } catch {
-            // signAndInstall 成功时 workDir 已交给 OTA 清理；
+            // signAndInstall 成功时 workDir 已清理或交给 OTA 清理；
             // 失败路径在这里清（重复删无害）。
             try? fm.removeItem(at: workDir)
             throw error
@@ -167,21 +170,68 @@ enum LCDesktopSignPipeline {
         }.value
         let sizeMB = ((try? fm.attributesOfItem(atPath: signedIPA.path)[.size] as? NSNumber)?
             .int64Value ?? 0) / 1_048_576
-        LCV22LogWrite("ID 签名：打包完成 \(sizeMB) MB，交给 OTA 安装（\(ensured.bundleID)）",
+        LCV22LogWrite("ID 签名：打包完成 \(sizeMB) MB，开始装机（\(ensured.bundleID)）",
                       category: .signing)
 
-        await progress("正在交给系统安装…")
-        await MainActor.run {
-            LCOtaInstaller.shared.startInstall(
-                ipaURL: signedIPA, bundleID: ensured.bundleID,
-                appName: main.name, version: main.version,
-                mode: .semiLocal, owner: owner, cleanupDirectory: workDir)
-        }
+        // 已签登记提前到装机前：宿主自刷新走 AFC 时旧进程会被
+        // 系统退出（Gnoix 自更新口径，正常交接），装机后代码
+        // 可能根本跑不到。OTA 本就是交出去就不管，语义不变。
         LCDesktopSignRegistry.record(
             name: main.name, bundleID: ensured.bundleID,
             originalBundleID: main.bundleID,
             appIDIdentifier: ensured.appID.identifier,
             expiry: ensured.profile.expiry)
+
+        // 装机通道（V48）：优先 AFC + installation_proxy。
+        // exact = 装自己（手动刷新）：installIPA 内按宿主自更新
+        // 口径退后台/退进程等系统覆盖，回调可能等不到就被杀，
+        // 属预期；appendTeamSuffix = 装别的 IPA，正常等回调。
+        let isHostApp = strategy == .exact
+        let pairing = await MainActor.run { LCGnoixJITBridge.currentPairingFile() }
+        var installedViaTunnel = false
+        if let pairing, SideFFI.isIDeviceLoaded {
+            do {
+                LCV22LogWrite("AFC 装机：优先隧道通道（\(isHostApp ? "宿主自刷新" : "桌面安装")，\(ensured.bundleID)，\(sizeMB) MB）",
+                              category: .signing)
+                await progress(isHostApp
+                    ? "正在通过隧道覆盖安装，应用会自动退后台，装完从桌面重开…"
+                    : "正在通过隧道安装到桌面…")
+                try await SideRemoteInstallerService.shared.installIPA(
+                    packageURL: signedIPA, bundleID: ensured.bundleID,
+                    pairingFile: pairing
+                ) { stage, _ in
+                    Task { await progress(stage) }
+                }
+                installedViaTunnel = true
+                LCV22LogWrite("AFC 装机完成：\(main.name)（\(ensured.bundleID)）",
+                              category: .signing)
+                try? fm.removeItem(at: workDir)
+            } catch {
+                // 失败明说真实错误码，再回退 OTA（不记 UDID/票据/证书）。
+                let detail: String
+                if let ffi = error as? SideRemoteInstallerService.FFIError {
+                    detail = "code=\(ffi.code) sub=\(ffi.subCode)：\(ffi.message)"
+                } else {
+                    detail = error.localizedDescription
+                }
+                LCV22LogWrite("AFC 装机失败（\(detail)），回退 OTA semiLocal",
+                              category: .signing, level: .warning)
+                await progress("隧道装机失败，回退 OTA 安装…")
+            }
+        } else {
+            LCV22LogWrite("AFC 装机跳过：\(pairing == nil ? "无可用配对" : "IDevice.framework 未加载")，走 OTA semiLocal",
+                          category: .signing, level: .warning)
+        }
+
+        if !installedViaTunnel {
+            await progress("正在交给系统安装…")
+            await MainActor.run {
+                LCOtaInstaller.shared.startInstall(
+                    ipaURL: signedIPA, bundleID: ensured.bundleID,
+                    appName: main.name, version: main.version,
+                    mode: .semiLocal, owner: owner, cleanupDirectory: workDir)
+            }
+        }
         return LCDesktopSignResult(expiry: ensured.profile.expiry,
                                    teamID: ensured.team.id,
                                    bundleID: ensured.bundleID,

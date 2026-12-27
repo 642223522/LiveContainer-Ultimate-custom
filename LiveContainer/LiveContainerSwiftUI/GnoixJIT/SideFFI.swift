@@ -1,6 +1,9 @@
 // 缝合怪 V30 — Gnoix JIT 块移植
 // 来源：Gnoix (oilycn) Gnoix/AutoSign/Services/SideFFI.swift，commit 1568aed (v1.3.40)，AGPL-3.0。
 // 裁剪：只留隧道/DDI/debug_proxy/heartbeat/配对 host 符号；删 AFC/HouseArrest/misagent/installation_proxy 与 si_* 签名账号符号（ID 登录已删）。dlopen IDevice.framework，不静态链接。
+// 缝合怪 V48 补回 AFC + installation_proxy 符号（afc_client_connect(_rsd)/afc_make_directory/afc_file_*/afc_client_free、
+// installation_proxy_connect(_rsd)/installation_proxy_install_with_callback/installation_proxy_client_free），
+// 供 SideRemoteInstallerService.installIPA 装机通道；HouseArrest/misagent 仍未补。符号已核 Vendor/IDevice.framework 导出表。
 // 修改处以「缝合怪 V30 修改」标注；原始注释保留。许可见仓库 LICENSE 与 THIRD_PARTY_NOTICES.md。
 
 import Foundation
@@ -19,6 +22,43 @@ enum SideFFI {
     typealias FnAdapterFree = @convention(c) (OpaquePointer) -> Void
     static let adapterFree: FnAdapterFree = loadPreferIDevice("adapter_free")
     static let plistFree: FnPlistFree = loadPreferIDevice("plist_free")
+    // MARK: - AFC & installation_proxy 装机符号（缝合怪 V48 补回，声明照 Gnoix 原文）
+    typealias FnConnectRsd = @convention(c) (OpaquePointer, OpaquePointer, UnsafeMutablePointer<OpaquePointer?>) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnMakeDirectory = @convention(c) (OpaquePointer, UnsafePointer<CChar>) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnFileOpen = @convention(c) (OpaquePointer, UnsafePointer<CChar>, AfcFopenMode, UnsafeMutablePointer<OpaquePointer?>) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnFileWrite = @convention(c) (OpaquePointer, UnsafeRawPointer, Int) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnFileClose = @convention(c) (OpaquePointer) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnClientFree = @convention(c) (OpaquePointer) -> Void
+    /// Lockdown provider 版子服务连接（afc_client_connect / installation_proxy_connect 共用签名，Gnoix 原名）
+    typealias FnMisagentConnect = @convention(c) (
+        OpaquePointer,                                                         // provider (IdeviceProviderHandle)
+        UnsafeMutablePointer<OpaquePointer?>?                                  // out_client
+    ) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnInstallationProxyConnectRsd = @convention(c) (
+        OpaquePointer,
+        OpaquePointer,
+        UnsafeMutablePointer<OpaquePointer?>?
+    ) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnInstallationProxyClientFree = @convention(c) (OpaquePointer) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnInstallationProxyInstallWithCallback = @convention(c) (
+        OpaquePointer,
+        UnsafePointer<CChar>,
+        OpaquePointer?,
+        (@convention(c) (UInt64, UnsafeMutableRawPointer?) -> Void)?,
+        UnsafeMutableRawPointer?
+    ) -> UnsafeMutablePointer<IdeviceFfiError>?
+
+    static let connectRsd: FnConnectRsd = loadPreferIDevice("afc_client_connect_rsd")
+    static let makeDirectory: FnMakeDirectory = loadPreferIDevice("afc_make_directory")
+    static let fileOpen: FnFileOpen = loadPreferIDevice("afc_file_open")
+    static let fileWrite: FnFileWrite = loadPreferIDevice("afc_file_write")
+    static let fileClose: FnFileClose = loadPreferIDevice("afc_file_close")
+    static let clientFree: FnClientFree = loadPreferIDevice("afc_client_free")
+    static let afcClientConnect: FnMisagentConnect? = loadIDevice("afc_client_connect")
+    static let installationProxyConnect: FnMisagentConnect? = loadIDevice("installation_proxy_connect")
+    static let installationProxyConnectRsd: FnInstallationProxyConnectRsd = loadPreferIDevice("installation_proxy_connect_rsd")
+    static let installationProxyClientFree: FnInstallationProxyClientFree = loadPreferIDevice("installation_proxy_client_free")
+    static let installationProxyInstallWithCallback: FnInstallationProxyInstallWithCallback = loadPreferIDevice("installation_proxy_install_with_callback")
     // MARK: - lockdownd heartbeat 符号 (CoreDeviceProxy 必需)
     // loopback VPN 过来的 lockdownd 连接会被系统当成网络 host，必须持续回答 Marco/Polo；
     // 否则 CoreDeviceProxy 完成 TLS 后会在 tunnel 请求上被直接挂断。

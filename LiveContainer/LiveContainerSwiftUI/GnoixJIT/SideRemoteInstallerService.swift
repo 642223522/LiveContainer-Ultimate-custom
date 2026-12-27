@@ -1,12 +1,243 @@
 // 缝合怪 V30 — Gnoix JIT 块移植
 // 来源：Gnoix (oilycn) Gnoix/AutoSign/Services/SideRemoteInstallerService.swift，commit 1568aed (v1.3.40)，AGPL-3.0。
-// 行段抽取：隧道+DDI+ensureConnected(135-1340)、子服务自愈(2019-2065)、enableJIT+TXM 常驻调试器(3009-4232)、端口发现+双心跳+脚本运行时(4234-4909)。安装/AFC/misagent/描述文件段未搬。
+// 行段抽取：隧道+DDI+ensureConnected(135-1340)、子服务自愈(2019-2065)、enableJIT+TXM 常驻调试器(3009-4232)、端口发现+双心跳+脚本运行时(4234-4909)。
+// 缝合怪 V48 补搬安装段：退后台看门狗 GnoixInstallBackgroundHelper(5-134)、AFC 暂存+installIPA(1342-1911)、
+// connectAfc 持久通道重试(2068-2192，删蜂窝断网卡点引导段)、ensureLockdownHeartbeat+createLockdownProvider(2193-2322)，
+// 及 OTAInstallerService.swift 的 InstallKeepAlive(9-100，同 commit)。misagent/描述文件段仍未搬（装机不需要，描述文件已嵌 IPA）；
+// Gnoix OpenSSL LockdownInstallationClient 降级引擎未搬，AFC 失败由流水线回退 OTA semiLocal。
+// V48 修改：AutoSignManager.log→LCV22LogWrite(.signing)、暂存文件名/label/pending-restart 键改缝合怪口径。
 // 修改处以「缝合怪 V30 修改」标注；原始注释保留。许可见仓库 LICENSE 与 THIRD_PARTY_NOTICES.md。
 
 import Foundation
 import Darwin
 import JavaScriptCore
 import UIKit // 缝合怪 V30 修改：原文件靠宿主导出，显式 import
+import ZIPFoundation // 缝合怪 V48 修改：installIPA .app 打包段需要
+import AVFoundation // 缝合怪 V48 修改：InstallKeepAlive 后台音频保活需要
+
+
+/// 桌面安装阶段自动返回后台的兜底工具：
+/// iOS 26/27 上宿主覆盖安装 (或部分 installation_proxy 安装) 在应用停留前台时可能被 SpringBoard/installd
+/// 延迟处理，手动按 Home 后才会继续。这里统一尝试系统私有 suspend + SpringBoardServices 兜底，
+/// 并为非宿主应用增加进度停滞看门狗，避免每次都要用户手动退后台。
+enum GnoixInstallBackgroundHelper {
+    /// 仅在主线程访问，用于保证一次安装只调度一组退后台定时器，避免重复触发。
+    private static var autoBGGeneration: Int = 0
+
+    private static func log(_ message: String) {
+        NSLog("[SideRemoteInstaller] [InstallBG] %@", message)
+        LCV22LogWrite("AFC 装机：\(message)", category: .signing)
+    }
+
+    static func scheduleAutoBackground(
+        isHostApp: Bool,
+        monitorStall: Bool,
+        progressProvider: @escaping () -> UInt64 = { 0 }
+    ) {
+        let delay: TimeInterval = isHostApp ? 0.12 : 2.2
+        DispatchQueue.main.async {
+            autoBGGeneration &+= 1
+            let generation = autoBGGeneration
+            DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                guard generation == autoBGGeneration else { return }
+                let app = UIApplication.shared
+                guard app.applicationState == .active else {
+                    log("调度检查时应用已不在前台 (state=\(app.applicationState.rawValue))")
+                    return
+                }
+                if !isHostApp && monitorStall && progressProvider() > 0 {
+                    // 回调已有进度，说明 installation_proxy 正常推进，无需主动退后台
+                    log("检测到 installation_proxy 已有进度回调，取消退后台看门狗")
+                    return
+                }
+                log("开始为\(isHostApp ? "宿主" : "应用")安装自动退后台 (delay=\(delay)s)")
+                tryBackground(reason: isHostApp ? "host-first" : "stall-watchdog")
+                if isHostApp {
+                    // iOS 26/27 与 iPadOS 18 上，宿主进程停留在后台/挂起时覆盖安装不会立即开始；
+                    // 必须等旧进程退出，SpringBoard/installd 才会马上接管安装。这里在确认安装请求已送出且
+                    // 应用退到后台后主动结束旧进程，彻底消除 30 秒~1 分钟的“回桌面后没反应”等待。
+                    waitForBackgroundThenExit(generation: generation, attempt: 0)
+                }
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    guard generation == autoBGGeneration else { return }
+                    guard UIApplication.shared.applicationState == .active else {
+                        log("私有退后台已生效，应用已进入后台")
+                        return
+                    }
+                    tryBackground(reason: "retry")
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.7) {
+                        guard generation == autoBGGeneration else { return }
+                        guard UIApplication.shared.applicationState == .active else {
+                            log("重试退后台已生效，应用已进入后台")
+                            return
+                        }
+                        // 公共 API 保底：打开系统设置页会强制当前应用进入后台，安装由后台任务继续完成
+                        if let settingsURL = URL(string: UIApplication.openSettingsURLString) {
+                            log("私有后台方式未生效，打开系统设置页兜底退后台")
+                            UIApplication.shared.open(settingsURL, options: [:], completionHandler: nil)
+                        }
+                    }
+                }
+            }
+        }
+    }
+
+    /// 宿主自更新专用：确认系统已把宿主切到后台后，短暂等待安装命令落盘/送达 installation_proxy，
+    /// 随即结束旧进程。iOS 只有检测到旧 App 退出后才会立即开始覆盖安装，否则会拖到后台宽限期结束。
+    private static func waitForBackgroundThenExit(generation: Int, attempt: Int) {
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.2) {
+            guard generation == autoBGGeneration else { return }
+            let app = UIApplication.shared
+            if app.applicationState != .active {
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.45) {
+                    guard generation == autoBGGeneration,
+                          UIApplication.shared.applicationState != .active else { return }
+                    NSLog("[SideRemoteInstaller] ⏏️ 宿主旧进程已退后台，主动退出以触发系统立即覆盖安装")
+                    exit(0)
+                }
+                return
+            }
+            if attempt < 20 {
+                waitForBackgroundThenExit(generation: generation, attempt: attempt + 1)
+            }
+        }
+    }
+
+    private static func tryBackground(reason: String) {
+        let app = UIApplication.shared
+        for name in ["suspend", "_suspend"] {
+            let sel = NSSelectorFromString(name)
+            if app.responds(to: sel) {
+                log("调用 UIApplication.\(name) (reason=\(reason))")
+                app.perform(sel)
+                if app.applicationState != .active {
+                    log("UIApplication.\(name) 调用后已离开前台")
+                    return
+                }
+            } else {
+                log("UIApplication 不响应 \(name) (reason=\(reason))")
+            }
+        }
+        log("调用 UIControl.suspend (reason=\(reason))")
+        UIControl().sendAction(NSSelectorFromString("suspend"), to: app, for: nil)
+        if app.applicationState != .active {
+            log("UIControl.suspend 调用后已离开前台")
+            return
+        }
+        // SpringBoardServices 兜底：历史版本可通过该私有函数直接将前台应用切到后台
+        if let handle = dlopen("/System/Library/PrivateFrameworks/SpringBoardServices.framework/SpringBoardServices", RTLD_NOW),
+           let sym = dlsym(handle, "SBSSuspendFrontmostApplication") {
+            log("调用 SBSSuspendFrontmostApplication (reason=\(reason))")
+            typealias SuspendFn = @convention(c) () -> Void
+            let fn = unsafeBitCast(sym, to: SuspendFn.self)
+            fn()
+            if app.applicationState != .active {
+                log("SBSSuspendFrontmostApplication 调用后已离开前台")
+                return
+            }
+        } else {
+            log("SBSSuspendFrontmostApplication 不可用 (reason=\(reason))")
+        }
+        if app.applicationState == .active, let homeURL = URL(string: "sharedapplication://") {
+            log("尝试打开 sharedapplication:// (reason=\(reason))")
+            app.open(homeURL, options: [:], completionHandler: nil)
+        }
+    }
+}
+
+
+/// 极速音频后台保活引擎 (Feather / ForgeSign / SideStore 行业成熟方案)
+public final class InstallKeepAlive {
+    public static let shared = InstallKeepAlive()
+    
+    private let engine = AVAudioEngine()
+    private var samplePhase: Float = 0.0
+    private lazy var source = AVAudioSourceNode { [weak self] _, _, frameCount, audioBufferList -> OSStatus in
+        guard let self = self else { return noErr }
+        let buffers = UnsafeMutableAudioBufferListPointer(audioBufferList)
+        for buffer in buffers {
+            guard let ptr = buffer.mData?.assumingMemoryBound(to: Float.self) else { continue }
+            for frame in 0..<Int(frameCount) {
+                self.samplePhase += 0.01
+                if self.samplePhase > 2.0 * Float.pi {
+                    self.samplePhase -= 2.0 * Float.pi
+                }
+                ptr[frame] = sin(self.samplePhase) * 0.0001
+            }
+        }
+        return noErr
+    }
+    
+    private static let audioSessionQueue = DispatchQueue(label: "lc.install.audio", qos: .userInitiated)
+    private(set) var isActive = false
+    private var watchdog: Task<Void, Never>?
+    private var sourceAttached = false
+    
+    public func start() {
+        guard !isActive else { return }
+        isActive = true
+        NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
+        NotificationCenter.default.addObserver(self, selector: #selector(handleInterruption), name: AVAudioSession.interruptionNotification, object: nil)
+
+        watchdog?.cancel()
+        watchdog = Task { [weak self] in
+            try? await Task.sleep(nanoseconds: 10 * 60 * 1_000_000_000)
+            guard !Task.isCancelled else { return }
+            self?.stop()
+        }
+
+        Self.audioSessionQueue.async { [weak self] in
+            guard let self, self.isActive else { return }
+            do {
+                let session = AVAudioSession.sharedInstance()
+                try session.setCategory(.playback, mode: .default, options: [.mixWithOthers])
+                try session.setActive(true, options: .notifyOthersOnDeactivation)
+                if !self.sourceAttached {
+                    self.engine.attach(self.source)
+                    self.engine.connect(self.source, to: self.engine.mainMixerNode, format: nil)
+                    self.sourceAttached = true
+                }
+                self.engine.mainMixerNode.outputVolume = 0.05
+                try self.engine.start()
+                NSLog("[InstallKeepAlive] 🔊 突破静音检测的后台音频保活引擎启动成功")
+            } catch {
+                NSLog("[InstallKeepAlive] ⚠️ 启动保活失败: %@", error.localizedDescription)
+                self.isActive = false
+            }
+        }
+    }
+    
+    @objc private func handleInterruption(notification: Notification) {
+        guard let userInfo = notification.userInfo,
+              let typeValue = userInfo[AVAudioSessionInterruptionTypeKey] as? UInt,
+              let type = AVAudioSession.InterruptionType(rawValue: typeValue) else { return }
+        if type == .ended {
+            if let optionsValue = userInfo[AVAudioSessionInterruptionOptionKey] as? UInt,
+               AVAudioSession.InterruptionOptions(rawValue: optionsValue).contains(.shouldResume) {
+                Self.audioSessionQueue.async { [weak self] in
+                    guard let self, self.isActive else { return }
+                    try? AVAudioSession.sharedInstance().setActive(true)
+                    try? self.engine.start()
+                }
+            }
+        }
+    }
+    
+    public func stop() {
+        guard isActive else { return }
+        isActive = false
+        watchdog?.cancel()
+        watchdog = nil
+        NotificationCenter.default.removeObserver(self, name: AVAudioSession.interruptionNotification, object: nil)
+        Self.audioSessionQueue.async { [weak self] in
+            guard let self else { return }
+            self.engine.stop()
+            try? AVAudioSession.sharedInstance().setActive(false)
+            NSLog("[InstallKeepAlive] ⏹ 后台音频保活已停止")
+        }
+    }
+}
+
 
 /// 基于 iOS 17+ 原生 RemotePairing CDTunnel + RSD 协议栈的端内直装引擎
 public final class SideRemoteInstallerService {
@@ -1295,6 +1526,722 @@ public final class SideRemoteInstallerService {
         }
         return validClient
     }
+
+    // MARK: - AFC 暂存推送 (标准生产模式：解包 IPA 并推送 <AppName>.app 目录至 /PublicStaging/<AppName>.app)
+    
+    private struct BundleEntry {
+        let relativePath: String
+        let isDirectory: Bool
+        let size: Int
+    }
+
+    private func bundleEntries(_ root: String) throws -> [BundleEntry] {
+        let fm = FileManager.default
+        guard let walker = fm.enumerator(atPath: root) else { throw fail("无法枚举目录: \(root)") }
+        var entries: [BundleEntry] = []
+        for case let relative as String in walker {
+            let path = (root as NSString).appendingPathComponent(relative)
+            var isDir: ObjCBool = false
+            guard fm.fileExists(atPath: path, isDirectory: &isDir) else { continue }
+            // 直接读取属性，不解析软链接，避免外部链接或损坏链接引发异常
+            let size = isDir.boolValue ? 0
+                : ((try? fm.attributesOfItem(atPath: path)[.size]) as? Int) ?? 0
+            entries.append(BundleEntry(relativePath: relative, isDirectory: isDir.boolValue, size: size))
+        }
+        return entries
+    }
+
+
+    private func makeDirectory(_ afc: OpaquePointer, _ path: String) throws {
+        NSLog("[SideRemoteInstaller] [AFC] 正在创建目录: %@", path)
+        let err = path.withCString { SideFFI.makeDirectory(afc, $0) }
+        if let err = err {
+            if let ffiErr = ffiError(err, "创建目录失败: \(path)") {
+                // AFC_E_OBJECT_EXISTS = 8，如果目录已存在，记录并安全跳过
+                if ffiErr.code == 8 || ffiErr.subCode == 8 || ffiErr.message.contains("ObjectExists") || ffiErr.message.contains("exists") {
+                    NSLog("[SideRemoteInstaller] [AFC] 目录已存在，跳过: %@", path)
+                    return
+                }
+                NSLog("[SideRemoteInstaller] [AFC] ⚠️ 创建目录返回错误: %@, %@", path, ffiErr.description)
+                throw ffiErr
+            }
+        }
+        NSLog("[SideRemoteInstaller] [AFC] 目录创建成功: %@", path)
+    }
+
+    private func uploadFile(_ afc: OpaquePointer, localPath: String, remotePath: String) throws -> Int {
+        let fileURL = URL(fileURLWithPath: localPath)
+        let localHandle = try FileHandle(forReadingFrom: fileURL)
+        defer { try? localHandle.close() }
+        
+        var file: OpaquePointer?
+        let openErr = remotePath.withCString { SideFFI.fileOpen(afc, $0, AfcWrOnly, &file) }
+        try check(openErr, "afc_file_open 失败: \(remotePath)")
+        guard let file else { throw fail("AFC 文件句柄为空: \(remotePath)") }
+        defer { _ = SideFFI.fileClose(file) }
+
+        let chunkSize = 256 * 1024
+        var totalWritten = 0
+        while true {
+            var writeError: Error?
+            var bytesRead = 0
+            autoreleasepool {
+                let chunkData = localHandle.readData(ofLength: chunkSize)
+                bytesRead = chunkData.count
+                if bytesRead > 0 {
+                    chunkData.withUnsafeBytes { raw in
+                        guard let base = raw.baseAddress else { return }
+                        let err = SideFFI.fileWrite(file, base, bytesRead)
+                        if let ffi = ffiError(err, "afc_file_write 写入失败: \(remotePath) (偏移: \(totalWritten), 大小: \(bytesRead))") {
+                            writeError = ffi
+                        }
+                    }
+                    totalWritten += bytesRead
+                }
+            }
+            if let err = writeError { throw err }
+            if bytesRead < chunkSize { break }
+        }
+        return totalWritten
+    }
+
+    private func uploadBundle(
+        _ afc: OpaquePointer,
+        bundlePath: String,
+        remoteRoot: String,
+        onProgress: ((Double) -> Void)? = nil
+    ) throws {
+
+
+        let entries = try bundleEntries(bundlePath)
+        
+        // 1. 预先建立根目录与所有子目录层级 (精细打点)
+        NSLog("[SideRemoteInstaller] [AFC] mkdir root: %@", remoteRoot)
+        try makeDirectory(afc, remoteRoot)
+        NSLog("[SideRemoteInstaller] [AFC] mkdir root finished")
+        
+        let dirEntries = entries.filter { $0.isDirectory }.sorted {
+            $0.relativePath.components(separatedBy: "/").count < $1.relativePath.components(separatedBy: "/").count
+        }
+        for entry in dirEntries {
+            let dirPath = "\(remoteRoot)/\(entry.relativePath)"
+            try makeDirectory(afc, dirPath)
+        }
+        NSLog("[SideRemoteInstaller] [AFC] 所有子目录创建完成，共 %d 个", dirEntries.count)
+        
+        let files = entries.filter { !$0.isDirectory }
+        let totalBytes = files.reduce(0) { $0 + UInt64($1.size) }
+        var uploadedBytes: UInt64 = 0
+        var lastLogDate = Date()
+        
+        NSLog("[SideRemoteInstaller] [AFC] 开始推送文件，共 %d 个文件，总计 %llu 字节", files.count, totalBytes)
+        
+        for file in files {
+            let localPath = (bundlePath as NSString).appendingPathComponent(file.relativePath)
+            let remotePath = "\(remoteRoot)/\(file.relativePath)"
+            
+            let bytes = try uploadFile(afc, localPath: localPath, remotePath: remotePath)
+            uploadedBytes += UInt64(bytes)
+            
+            let frac = min(1.0, Double(uploadedBytes) / Double(max(1, totalBytes)))
+            onProgress?(frac)
+            
+            if Date().timeIntervalSince(lastLogDate) > 0.8 || uploadedBytes >= totalBytes {
+                NSLog("[SideRemoteInstaller] [AFC] 推送进度: %.1f%% (%llu/%llu 字节, %@)",
+                      frac * 100, uploadedBytes, totalBytes, file.relativePath)
+                lastLogDate = Date()
+            }
+        }
+        NSLog("[SideRemoteInstaller] [AFC] 所有文件推送完成！")
+    }
+
+    private final class ProgressBox {
+        let callback: (String, Double) -> Void
+        let startTime = Date()
+        var maxProgress: UInt64 = 0
+        var isCompleted: Bool = false
+        var lastLoggedProgress: UInt64 = 0 // 缝合怪 V48 修改：落盘日志节流用
+        init(callback: @escaping (String, Double) -> Void) {
+            self.callback = callback
+        }
+    }
+
+    // MARK: - 端内安装入口 (标准 iOS 官方 IPA 直装通道)
+    public func installIPA(
+        packageURL: URL,
+        bundleID: String,
+        pairingFile: PairingFile,
+        onProgress: @escaping (String, Double) -> Void
+    ) async throws {
+        beginInstallOperation()
+        defer { endInstallOperation() }
+        onProgress("正在准备应用安装包...", 0.05)
+        
+        let fileManager = FileManager.default
+        let finalIPAURL: URL
+        var tempStagingIPA: URL? = nil
+        
+        if packageURL.pathExtension.lowercased() == "ipa" {
+            finalIPAURL = packageURL
+            NSLog("[SideRemoteInstaller] 直接使用标准 IPA 安装包: %@", finalIPAURL.path)
+        } else {
+            // 输入为 .app 散装目录，打包为标准规范的 Payload/*.app IPA 压缩包以保证 Unix 权限与软链接完整性
+            NSLog("[SideRemoteInstaller] 检测到输入为 App 目录，正在打包为标准 IPA 安装包: %@", packageURL.path)
+            onProgress("正在打包应用安装包...", 0.08)
+            let tempDir = fileManager.temporaryDirectory.appendingPathComponent("lc_ipa_\(UUID().uuidString)")
+            let payloadDir = tempDir.appendingPathComponent("Payload")
+            try fileManager.createDirectory(at: payloadDir, withIntermediateDirectories: true)
+            var appDirName = packageURL.lastPathComponent
+            if let underscoreIdx = appDirName.firstIndex(of: "_"), appDirName.hasSuffix(".app") {
+                let prefix = String(appDirName[..<underscoreIdx])
+                if UUID(uuidString: prefix) != nil {
+                    appDirName = String(appDirName[appDirName.index(after: underscoreIdx)...])
+                }
+            }
+            let destApp = payloadDir.appendingPathComponent(appDirName)
+            try fileManager.copyItem(at: packageURL, to: destApp)
+            
+            let tempIPA = fileManager.temporaryDirectory.appendingPathComponent("install_\(UUID().uuidString).ipa")
+            try fileManager.zipItem(at: tempDir, to: tempIPA, shouldKeepParent: false)
+            try? fileManager.removeItem(at: tempDir)
+            
+            finalIPAURL = tempIPA
+            tempStagingIPA = tempIPA
+        }
+        defer {
+            if let tmp = tempStagingIPA {
+                try? fileManager.removeItem(at: tmp)
+            }
+        }
+        
+        LCV22LogWrite("AFC 装机：目标应用 Bundle ID: \(bundleID)", category: .signing)
+        
+        // 3. 建立或复用持久 RSD 隧道与 AFC 传输通道。
+        //    缝合怪 V48 修改：Gnoix 的 OpenSSL Lockdown 62078 降级引擎未搬，
+        //    通道顺序为原生 Lockdown 62078（有经典凭证时优先）→ RSD 隧道 AFC；
+        //    两者都失败抛错，流水线回退 OTA semiLocal。
+        var afcHandle: OpaquePointer? = nil
+        var lockdownProvider: OpaquePointer? = nil
+        var useLockdownProvider = false
+        defer {
+            if let afcHandle {
+                SideFFI.clientFree(afcHandle)
+            }
+            if let lockdownProvider {
+                SideFFI.ideviceProviderFree(lockdownProvider)
+            }
+        }
+
+        // 0. 优先尝试原生 IDevice Lockdown 62078 内核 TCP 直连（afc_client_connect + installation_proxy_connect）：
+        //    实测 ::ffff:<en0/bridge100>:62078 仅需毫秒级，彻底避免 20MB IPA 在 jktcp 用户态协议栈上超时卡死，
+        //    也不与 TXMDebugger 的 CoreDeviceProxy RSD 隧道互相干扰。
+        if pairingFile.hasLockdownCredentials,
+           let afcLockdownFn = SideFFI.afcClientConnect,
+           SideFFI.installationProxyConnect != nil {
+            onProgress("正在连接原生 Lockdown 62078 通道...", 0.14)
+            LCV22LogWrite("AFC 装机：优先尝试原生 IDevice Lockdown 62078 直连通道...", category: .signing)
+            var candidateProvider: OpaquePointer? = nil
+            do {
+                let provider = try createLockdownProvider(pairing: pairingFile)
+                candidateProvider = provider
+                var lcAfc: OpaquePointer? = nil
+                if let connErr = ffiError(afcLockdownFn(provider, &lcAfc), "Lockdown AFC 连接失败") {
+                    throw connErr
+                }
+                guard let validAfc = lcAfc else {
+                    throw fail("Lockdown AFC 句柄为空")
+                }
+                lockdownProvider = provider
+                candidateProvider = nil
+                afcHandle = validAfc
+                useLockdownProvider = true
+                LCV22LogWrite("AFC 装机：✅ 原生 Lockdown 62078 AFC 传输通道已就绪", category: .signing)
+                NSLog("[SideRemoteInstaller] ✅ 原生 Lockdown 62078 AFC 客户端连接成功！")
+            } catch {
+                if let candidateProvider {
+                    SideFFI.ideviceProviderFree(candidateProvider)
+                }
+                // 缝合怪 V48 修改：失败真实错误码落盘（不记 UDID/凭证）
+                if let ffi = error as? FFIError {
+                    LCV22LogWrite("AFC 装机：Lockdown 62078 通道失败 code=\(ffi.code) sub=\(ffi.subCode)：\(ffi.message)", category: .signing, level: .warning)
+                } else {
+                    LCV22LogWrite("AFC 装机：Lockdown 62078 通道失败：\(error.localizedDescription)", category: .signing, level: .warning)
+                }
+                if isInvalidHostIDError(error) {
+                    if !pairingFile.hasRemotePairingCredentials {
+                        flagPairingCredentialRejected()
+                        throw error
+                    }
+                    NSLog("[SideRemoteInstaller] ⚠️ 原生 Lockdown 62078 凭证被拒 (InvalidHostID)，同一文件含 RemotePairing 凭证，继续回退 RSD 隧道: %@", error.localizedDescription)
+                    LCV22LogWrite("AFC 装机：Lockdown 凭证已被设备拒绝，回退同一文件的 RemotePairing RSD 通道...", category: .signing)
+                } else {
+                    NSLog("[SideRemoteInstaller] 原生 Lockdown 62078 AFC 未就绪 (%@)，回退 RSD 通道...", error.localizedDescription)
+                    LCV22LogWrite("AFC 装机：原生 Lockdown 62078 未就绪，回退 RSD 隧道...", category: .signing)
+                }
+            }
+        }
+
+        if afcHandle == nil {
+            // 缝合怪 V48 修改：删 Gnoix OpenSSL LockdownInstallationClient 降级段
+            // （整机另一引擎，未搬）；RSD 通道失败直接抛错，流水线回退 OTA semiLocal。
+            guard pairingFile.hasRemotePairingCredentials || pairingFile.hasLockdownCredentials else {
+                throw fail("配对文件缺少有效凭证，无法建立 RSD 隧道")
+            }
+            onProgress("正在连接 iOS 17 RSD 隧道 (CoreDeviceProxy / RemotePairing)...", 0.15)
+            LCV22LogWrite("AFC 装机：正在建立或复用 RSD 隧道 (CoreDeviceProxy / RemotePairing)...", category: .signing)
+            afcHandle = try await connectAfcWithPersistence(pairing: pairingFile, onProgress: onProgress)
+            guard self.isConnected else {
+                throw fail("设备未连接")
+            }
+            LCV22LogWrite("AFC 装机：✅ RSD 隧道与 AFC 传输通道已就绪", category: .signing)
+            NSLog("[SideRemoteInstaller] RSD AFC 客户端连接成功！")
+        }
+        guard let afc = afcHandle else {
+            throw fail("AFC 传输通道未就绪")
+        }
+        
+        let isHostApp = bundleID.caseInsensitiveCompare(Bundle.main.bundleIdentifier ?? "") == .orderedSame
+        let isRSDTransport = !useLockdownProvider && self.adapter != nil && self.handshake != nil
+        // 仅安装第三方应用时才为 RSD 通道启动后台音频保活，避免宿主自己在后台被挂起而中断状态回读。
+        // 宿主自更新严禁保活：旧宿主进程只要继续停留在后台运行，SpringBoard/installation_proxy 就无法
+        // 立即终止旧实例并完成覆盖安装，iPad RSD 上会表现为几分钟毫无反应/安装不结束。
+        var didStartRSDKeepAlive = false
+        if isRSDTransport && !isHostApp {
+            InstallKeepAlive.shared.start()
+            didStartRSDKeepAlive = true
+            NSLog("[SideRemoteInstaller] 🔊 RSD 安装第三方应用，启动后台音频保活")
+            try? await Task.sleep(nanoseconds: 150_000_000)
+        }
+        defer {
+            if didStartRSDKeepAlive {
+                InstallKeepAlive.shared.stop()
+            }
+        }
+        
+        // 确保 PublicStaging 目录存在 (注意：AFC jail 相对路径绝无前导斜杠)
+        // 使用固定文件名覆盖写入，避免多次安装/续签在 /PublicStaging 持续堆积 50MB+ 历史临时包
+        let stagingDir = "PublicStaging"
+        try? makeDirectory(afc, stagingDir)
+        let remoteIPAFileName = "\(stagingDir)/fengheguai_staging.ipa"
+        
+        NSLog("[SideRemoteInstaller] 🚀 开始向设备暂存区流式高速推送完整 IPA: %@", remoteIPAFileName)
+        LCV22LogWrite("AFC 装机：正在向设备暂存区流式推送安装包: \(remoteIPAFileName)", category: .signing)
+        
+        let fileAttrs = try? fileManager.attributesOfItem(atPath: finalIPAURL.path)
+        let totalBytes = (fileAttrs?[.size] as? Int) ?? 0
+        guard totalBytes > 0 else {
+            throw fail("待安装的 IPA 文件为空或不可读: \(finalIPAURL.lastPathComponent)")
+        }
+        let localFileHandle = try FileHandle(forReadingFrom: finalIPAURL)
+        defer { try? localFileHandle.close() }
+        
+        var remoteFileHandle: OpaquePointer?
+        let openErr = remoteIPAFileName.withCString { SideFFI.fileOpen(afc, $0, AfcWrOnly, &remoteFileHandle) }
+        try check(openErr, "afc_file_open 失败: \(remoteIPAFileName)")
+        guard let remoteFileHandle else { throw fail("AFC 文件句柄为空: \(remoteIPAFileName)") }
+        var remoteClosed = false
+        defer {
+            if !remoteClosed {
+                _ = SideFFI.fileClose(remoteFileHandle)
+            }
+        }
+        
+        let chunkSize = 256 * 1024
+        var offset = 0
+        while true {
+            var writeError: Error?
+            var bytesRead = 0
+            autoreleasepool {
+                let chunkData = localFileHandle.readData(ofLength: chunkSize)
+                bytesRead = chunkData.count
+                if bytesRead > 0 {
+                    chunkData.withUnsafeBytes { raw in
+                        guard let base = raw.baseAddress else { return }
+                        let writeErr = SideFFI.fileWrite(remoteFileHandle, base, bytesRead)
+                        if let ffi = ffiError(writeErr, "afc_file_write 写入失败: \(remoteIPAFileName)") {
+                            writeError = ffi
+                        }
+                    }
+                    offset += bytesRead
+                    let frac = min(1.0, Double(offset) / Double(max(1, totalBytes)))
+                    let currentP = 0.20 + frac * 0.55
+                    onProgress("正在向设备写入安装包 (\(Int(frac * 100))%)...", currentP)
+                }
+            }
+            if let err = writeError { throw err }
+            if bytesRead < chunkSize { break }
+        }
+        
+        // 显式关闭远端文件并校验写入字节数，确保传输未截断后再触发 installd
+        let closeErr = SideFFI.fileClose(remoteFileHandle)
+        remoteClosed = true
+        try check(closeErr, "afc_file_close 失败: \(remoteIPAFileName)")
+        
+        guard offset == totalBytes else {
+            throw fail("IPA 推送字节数校验失败：本地 \(totalBytes) 字节，实际写入 \(offset) 字节，已中止安装以防损坏")
+        }
+        
+        let mbText = String(format: "%.1f MB", Double(offset) / (1024.0 * 1024.0))
+        NSLog("[SideRemoteInstaller] IPA 包推送并校验完成 (大小: %ld 字节 / %@)，就绪于: %@", offset, mbText, remoteIPAFileName)
+        LCV22LogWrite("AFC 装机：✅ IPA 安装包推送并校验完成 (\(mbText), \(offset) 字节)", category: .signing)
+        
+        // 5. 调用 installation_proxy 完成桌面安装 (按 SideStore / idevice 规范传 nil，底层自动采用标准 Developer ClientOptions)
+        onProgress("正在调用系统服务完成桌面安装...", 0.80)
+        LCV22LogWrite("AFC 装机：正在调用系统 installation_proxy 服务写入桌面...", category: .signing)
+        
+        if isHostApp {
+            NSLog("[SideRemoteInstaller] 💡 检测到目标为宿主应用自身（缝合怪），启用自刷新交接保护机制...")
+            LCV22LogWrite("AFC 装机：💡 检测到目标为宿主应用自身（缝合怪）", category: .signing)
+            LCV22LogWrite("AFC 装机：ℹ️ iOS installd 正在物理覆盖写入桌面。系统将在写入后自动退出前台应用，此为正常更新交接机制，退回桌面后重新点击图标即可生效！", category: .signing)
+            
+            UserDefaults.standard.set(true, forKey: "LC_HostResignCompletedPendingRestart")
+            UserDefaults.standard.synchronize()
+        }
+        
+        // 非宿主应用安装：申请后台执行任务以便接收进度并完成收尾。
+        // 宿主自更新：绝不能继续持有后台任务/音频保活，否则旧进程停留在后台会阻塞系统终止旧实例并覆盖安装；
+        // 退回桌面后让系统立即挂起旧进程，SpringBoard 即可马上完成覆盖安装。
+        var bgTask: UIBackgroundTaskIdentifier = .invalid
+        if !isHostApp {
+            bgTask = UIApplication.shared.beginBackgroundTask(withName: "SideAppInstallation") {
+                NSLog("[SideRemoteInstaller] ⚠️ 安装后台任务已到期")
+                if bgTask != .invalid {
+                    UIApplication.shared.endBackgroundTask(bgTask)
+                    bgTask = .invalid
+                }
+            }
+        }
+        defer {
+            if bgTask != .invalid {
+                UIApplication.shared.endBackgroundTask(bgTask)
+                bgTask = .invalid
+            }
+        }
+        
+        let contextBox = ProgressBox(callback: onProgress)
+        let contextPtr = Unmanaged.passRetained(contextBox).toOpaque()
+        defer {
+            Unmanaged<ProgressBox>.fromOpaque(contextPtr).release()
+        }
+        
+        connectionLock.lock()
+        let rsdAdapter = self.adapter
+        let rsdHandshake = self.handshake
+        connectionLock.unlock()
+        let capturedLockdownProvider = lockdownProvider
+        let capturedUseLockdown = useLockdownProvider
+        let installErr: UnsafeMutablePointer<IdeviceFfiError>? = await withCheckedContinuation { continuation in
+            let ipaPath = remoteIPAFileName
+            DispatchQueue.global(qos: .userInitiated).async {
+                NSLog("[SideRemoteInstaller] 正在专用后台线程连接 installation_proxy (Lockdown模式=%d)...", capturedUseLockdown ? 1 : 0)
+                var ip: OpaquePointer?
+                let connErr: UnsafeMutablePointer<IdeviceFfiError>?
+                if capturedUseLockdown {
+                    if let provider = capturedLockdownProvider, let connectFn = SideFFI.installationProxyConnect {
+                        connErr = connectFn(provider, &ip)
+                    } else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                } else {
+                    guard let adapter = rsdAdapter, let handshake = rsdHandshake else {
+                        continuation.resume(returning: nil)
+                        return
+                    }
+                    connErr = SideFFI.installationProxyConnectRsd(adapter, handshake, &ip)
+                }
+                if let connErr = connErr {
+                    continuation.resume(returning: connErr)
+                    return
+                }
+                guard let ip = ip else {
+                    continuation.resume(returning: nil)
+                    return
+                }
+                defer { _ = SideFFI.installationProxyClientFree(ip) }
+                
+                NSLog("[SideRemoteInstaller] installation_proxy 连接成功，发送安装请求: %@", ipaPath)
+                
+                // 宿主自身更新必须尽快退后台释放前台锁；非宿主安装若 2.2s 无任何进度回调也自动兜底退后台
+                GnoixInstallBackgroundHelper.scheduleAutoBackground(
+                    isHostApp: isHostApp,
+                    monitorStall: true,
+                    progressProvider: { contextBox.maxProgress }
+                )
+                
+                // RSD 长等待心跳日志：用于确认进程在后台是否仍保持活跃以及 installation_proxy 是否收到进度回调
+                let waitTimer = DispatchSource.makeTimerSource(queue: DispatchQueue.global(qos: .utility))
+                waitTimer.schedule(deadline: .now() + 3, repeating: 3)
+                waitTimer.setEventHandler {
+                    let elapsed = String(format: "%.1f", Date().timeIntervalSince(contextBox.startTime))
+                    NSLog("[SideRemoteInstaller] installation_proxy 等待中 elapsed=%@s maxProgress=%llu%% (host=%@)", elapsed, contextBox.maxProgress, isHostApp ? "yes" : "no")
+                }
+                waitTimer.resume()
+                defer { waitTimer.cancel() }
+                
+                // 关键修正：options 必须传递 nil！若传递非空外部 plist 指针将触发 Rust 底层 Tag 解引用 panic
+                let requestStart = Date()
+                NSLog("[SideRemoteInstaller] 已提交 installation_proxy 安装请求，开始等待系统安装回调: %@", ipaPath)
+                let err = ipaPath.withCString { p in
+                    SideFFI.installationProxyInstallWithCallback(ip, p, nil, { progress, ctx in
+                        guard let ctx = ctx else { return }
+                        let box = Unmanaged<ProgressBox>.fromOpaque(ctx).takeUnretainedValue()
+                        let elapsed = String(format: "%.2f", Date().timeIntervalSince(box.startTime))
+                        NSLog("[SideRemoteInstaller] installation_proxy 回调进度: %llu%% (+%@s)", progress, elapsed)
+                        // 缝合怪 V48 修改：落盘日志每 10% 一条（NSLog 保留全量），免刷爆日志页
+                        if progress >= 100 || progress >= box.lastLoggedProgress + 10 {
+                            box.lastLoggedProgress = progress
+                            LCV22LogWrite("AFC 装机：系统安装进度: \(progress)% (+\(elapsed)s)", category: .signing)
+                        }
+                        box.maxProgress = max(box.maxProgress, progress)
+                        if progress >= 100 {
+                            box.isCompleted = true
+                        }
+                        let frac = 0.80 + (Double(progress) / 100.0) * 0.20
+                        box.callback("正在安装至主屏幕 (\(progress)%)...", frac)
+                    }, contextPtr)
+                }
+                let totalElapsed = String(format: "%.2f", Date().timeIntervalSince(requestStart))
+                NSLog("[SideRemoteInstaller] installation_proxy 安装请求返回 (耗时 %@s, maxProgress=%llu%%, err=%@)", totalElapsed, contextBox.maxProgress, err == nil ? "nil" : "non-nil")
+                continuation.resume(returning: err)
+            }
+        }
+        
+        // 关键防护：如果 installation_proxy 报告进度已经达到 100% (或者 >= 70% 且返回的是 EOF/通道正常关闭)，
+        // 则表示 iOS 系统的 installd 守护进程已经完成了主屏幕注册与桌面写入。
+        if contextBox.isCompleted || contextBox.maxProgress >= 100 {
+            NSLog("[SideRemoteInstaller] 🎉 installation_proxy 回调进度已达 100%%，应用已成功安装至主屏幕！")
+            LCV22LogWrite("AFC 装机：🎉 installation_proxy 回调 100%，已成功写入桌面！", category: .signing)
+        } else if let err = installErr {
+            let ffi = ffiError(err, "桌面安装写入失败")
+            let errMsg = (ffi?.message ?? "").lowercased()
+            if contextBox.maxProgress >= 70 && (errMsg.contains("eof") || errMsg.contains("closed") || errMsg.contains("reset") || errMsg.contains("broken pipe")) {
+                NSLog("[SideRemoteInstaller] 🎉 installation_proxy 进度已达 %llu%% 且收到连接结束信号 (%@)，应用已成功安装！", contextBox.maxProgress, errMsg)
+                LCV22LogWrite("AFC 装机：🎉 进度已达 \(contextBox.maxProgress)%，通道正常关闭，已成功写入桌面！", category: .signing)
+            } else {
+                LCV22LogWrite("AFC 装机：❌ installation_proxy 报错: \(ffi?.description ?? "未知错误")", category: .signing)
+                // 错误指针已经被 ffiError 消费并释放，绝不能再传给 check/ffiError，否则二次释放触发 SIGSEGV。
+                if let ffi {
+                    throw ffi
+                }
+                throw fail("桌面安装写入失败：未知错误")
+            }
+        }
+        
+        NSLog("[SideRemoteInstaller] 🎉 installation_proxy 安装调用成功！")
+        LCV22LogWrite("AFC 装机：🎉 全部安装流程完成！", category: .signing)
+        onProgress("🎉 安装成功！已成功写入主屏幕桌面！", 1.0)
+        
+        if isHostApp {
+            LCV22LogWrite("AFC 装机：🎉 宿主重签覆盖写入完成！即将退出旧实例，请从设备桌面重新打开缝合怪。", category: .signing)
+            if didStartRSDKeepAlive {
+                InstallKeepAlive.shared.stop()
+            }
+            try? await Task.sleep(nanoseconds: 1_200_000_000)
+            exit(0)
+        }
+    }
+    
+
+    // 缝合怪 V48 修改：原名 connectAfcWithPersistenceAndGlitchSupport，蜂窝卡点段删后改名。
+    private func connectAfcWithPersistence(
+        pairing: PairingFile,
+        onProgress: @escaping (String, Double) -> Void
+    ) async throws -> OpaquePointer {
+        var lastError: Error?
+        
+        // 1. 优先直接复用现有持久通道或常规直连
+        do {
+            let afc = try connectSubServiceWithAutoHeal(pairing: pairing, serviceName: "AFC") { adapter, handshake, outClient in
+                SideFFI.connectRsd(adapter, handshake, outClient)
+            }
+            NSLog("[SideRemoteInstaller] 🎉 直接建立/复用 RSD AFC 传输通道成功！")
+            return afc
+        } catch {
+            lastError = error
+            NSLog("[SideRemoteInstaller] 初次建立 AFC 通道未通过: %@", error.localizedDescription)
+            disconnect()
+            if isInvalidHostIDError(error) {
+                flagPairingCredentialRejected()
+                throw error
+            }
+            if let ffi = error as? FFIError, ffi.isPairVerifyExpiredOrMismatched {
+                throw ffi
+            }
+        }
+        
+        // 1.1 若检测到本地 VPN 回环通道已激活，短暂等待路由收敛后重试一次
+        if LoopbackVPNManager.shared.is10_7_LoopbackActive {
+            try? await Task.sleep(nanoseconds: 300_000_000)
+            do {
+                let afc = try connectSubServiceWithAutoHeal(pairing: pairing, serviceName: "AFC") { adapter, handshake, outClient in
+                    SideFFI.connectRsd(adapter, handshake, outClient)
+                }
+                return afc
+            } catch {
+                lastError = error
+                disconnect()
+                if isInvalidHostIDError(error) {
+                    flagPairingCredentialRejected()
+                    throw error
+                }
+                if let ffi = error as? FFIError, ffi.isPairVerifyExpiredOrMismatched {
+                    throw ffi
+                }
+            }
+        }
+        
+        // 缝合怪 V48 修改：删 Gnoix 蜂窝断网卡点引导段（原 2. 节，AutoSignManager/CellularNetworkChecker 交互）；
+        // 蜂窝引导走咱们 LCCellularGuide（流水线入口已过），此处只留持久通道重试。
+        // 2. 最终兜底重试
+        do {
+            return try connectSubServiceWithAutoHeal(pairing: pairing, serviceName: "AFC") { adapter, handshake, outClient in
+                SideFFI.connectRsd(adapter, handshake, outClient)
+            }
+        } catch {
+            lastError = error
+            disconnect()
+            if isInvalidHostIDError(error) {
+                flagPairingCredentialRejected()
+                throw error
+            }
+            throw lastError ?? error
+        }
+    }
+
+    /// 确保免 VPN / 局域网 Lockdown 62078 会话具备活跃的 com.apple.mobile.heartbeat（Marco/Polo）。
+    /// 遵循 connectionLock -> txmSessionsLock 锁序，startHeartbeat / stop() 均在锁外执行避免阻塞。
+
+    private func ensureLockdownHeartbeat(provider: OpaquePointer, deviceIP: String, forceRefresh: Bool = false) {
+        let osVer = ProcessInfo.processInfo.operatingSystemVersion
+        let supportsHeartbeat = (osVer.majorVersion > 17)
+            || (osVer.majorVersion == 17 && osVer.minorVersion >= 4)
+        guard supportsHeartbeat else { return }
+
+        var oldHBToStop: LockdownHeartbeat? = nil
+        connectionLock.lock()
+        let current = self.heartbeat
+        if !forceRefresh, let current, current.isAlive, current.deviceIP == deviceIP {
+            connectionLock.unlock()
+            return
+        }
+        if hasActiveTXMSession(), let current, current.isAlive {
+            connectionLock.unlock()
+            return
+        }
+        if let current {
+            oldHBToStop = current
+            self.heartbeat = nil
+        }
+        connectionLock.unlock()
+
+        oldHBToStop?.stop()
+
+        guard let newHeartbeat = startHeartbeat(provider, deviceIP: deviceIP) else {
+            return
+        }
+
+        var discardNewHB = false
+        connectionLock.lock()
+        if let existing = self.heartbeat, existing.isAlive {
+            discardNewHB = true
+        } else {
+            self.heartbeat = newHeartbeat
+            if self.connectedDeviceIP == nil {
+                self.connectedDeviceIP = deviceIP
+            }
+        }
+        connectionLock.unlock()
+
+        if discardNewHB {
+            newHeartbeat.stop()
+        }
+    }
+
+    /// 建立传统 Lockdown (62078) Provider 句柄，专供 iOS 16 ~ 17.3.1 等未开放 CoreDeviceProxy 的系统直连 misagent 服务
+    private func createLockdownProvider(pairing: PairingFile, forceRefreshHeartbeat: Bool = false) throws -> OpaquePointer {
+        guard pairing.hasLockdownCredentials else {
+            throw fail("配对文件不含传统 Lockdown 证书")
+        }
+        let tmpDir = FileManager.default.temporaryDirectory.appendingPathComponent("SideRemoteInstaller")
+        try? FileManager.default.createDirectory(at: tmpDir, withIntermediateDirectories: true)
+        let pairingPath = tmpDir.appendingPathComponent("pairing_record_lockdown.plist").path
+
+        var plistDict: [String: Any] = [:]
+        if let raw = pairing.rawData,
+           let parsed = (try? PropertyListSerialization.propertyList(from: raw, options: [], format: nil)) as? [String: Any] {
+            plistDict = parsed
+        } else {
+            if let hc = pairing.hostCertificateData { plistDict["HostCertificate"] = hc }
+            if let hk = pairing.hostPrivateKeyData { plistDict["HostPrivateKey"] = hk }
+            if let dc = pairing.deviceCertificateData { plistDict["DeviceCertificate"] = dc }
+            if let rc = pairing.rootCertificateData { plistDict["RootCertificate"] = rc }
+            if let buid = pairing.systemBUID { plistDict["SystemBUID"] = buid }
+            if let hid = pairing.hostID { plistDict["HostID"] = hid }
+        }
+        let data = try PropertyListSerialization.data(fromPropertyList: plistDict, format: .xml, options: 0)
+        try data.write(to: URL(fileURLWithPath: pairingPath), options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+        // 第 0 批 hotd0g：临时配对 plist 用后即删
+        defer { try? FileManager.default.removeItem(atPath: pairingPath) }
+
+        var candidateIPs: [String] = NetworkInterface.directLockdownCandidates().map { "::ffff:\($0.address)" }
+        if !candidateIPs.contains("10.7.0.1") {
+            candidateIPs.append("10.7.0.1")
+        }
+        if let uip = LoopbackVPNManager.shared.getActiveUtunInfo().ipAddress {
+            let parts = uip.split(separator: ".")
+            if parts.count == 4 {
+                let gw = "\(parts[0]).\(parts[1]).\(parts[2]).1"
+                if !candidateIPs.contains(gw) { candidateIPs.append(gw) }
+            }
+            if !candidateIPs.contains(uip) { candidateIPs.append(uip) }
+        }
+        if !CellularNetworkChecker.shared.isNoWiFi {
+            for host in getTunnelHostCandidates() where !candidateIPs.contains(host) {
+                candidateIPs.append(host)
+            }
+        }
+        if !candidateIPs.contains("127.0.0.1") {
+            candidateIPs.append("127.0.0.1")
+        }
+
+        var lastError: Error?
+        for ip in candidateIPs {
+            guard LoopbackVPNManager.isHostPortReachable(host: ip, ports: [Int(Self.lockdownPort)], timeoutSeconds: 0.3) else {
+                continue
+            }
+            var pf: OpaquePointer?
+            let readErr = pairingPath.withCString { p in
+                SideFFI.idevicePairingFileRead(p, &pf)
+            }
+            if let err = ffiError(readErr, "无法读取 Lockdown 凭证") {
+                lastError = err
+                continue
+            }
+            guard let pairingHandle = pf else { continue }
+
+            let provResult: (provider: OpaquePointer?, error: UnsafeMutablePointer<IdeviceFfiError>?)
+            do {
+                provResult = try makeTcpProvider(deviceIP: ip, pairingFile: pairingHandle, label: "FengHeGuai")
+            } catch {
+                SideFFI.idevicePairingFileFree(pairingHandle)
+                lastError = error
+                continue
+            }
+            if let err = ffiError(provResult.error, "idevice_tcp_provider_new 失败") {
+                SideFFI.idevicePairingFileFree(pairingHandle)
+                lastError = err
+                continue
+            }
+            if let provider = provResult.provider {
+                NSLog("[SideRemoteInstaller] ✅ 已建立原生 Lockdown Provider 直连 (%@:62078)", ip)
+                ensureLockdownHeartbeat(provider: provider, deviceIP: ip, forceRefresh: forceRefreshHeartbeat)
+                return provider
+            }
+        }
+        throw lastError ?? fail("无法通过 62078 端口建立原生 Lockdown 会话")
+    }
+
 
     // MARK: - 端内一键挂载 JIT (通过 RemotePairing CDTunnel + debugserver 直接激活 CS_DEBUGGED)
     public func enableJIT(pid: pid_t = getpid(), pairing: PairingFile? = nil) async throws {
