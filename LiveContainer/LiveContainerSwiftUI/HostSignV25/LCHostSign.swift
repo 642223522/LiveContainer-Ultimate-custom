@@ -446,7 +446,7 @@ final class LCHostSignManager: ObservableObject {
                 return LCPortalSignedApp(
                     name: local?.name ?? (appID.name.isEmpty ? appID.identifier : appID.name),
                     identifier: appID.identifier,
-                    expiry: local?.expiry ?? profile?.expiry ?? appID.expiry,
+                    expiry: (local?.expiry ?? nil) ?? profile?.expiry ?? appID.expiry,
                     isLocal: local != nil)
             }.sorted { ($0.expiry ?? .distantFuture) < ($1.expiry ?? .distantFuture) }
             portalSignedAppsError = nil
