@@ -67,12 +67,58 @@ struct LCV23JITIconBadge: View {
     }
 }
 
+// MARK: - Dynamic color (设置「动态颜色」开关的消费方)
+
+/// app 主色：先读 appInfo.cachedColor/cachedColorDark，缺失按旧
+/// LCAppBanner 的 1×1 平均色算法（hue 保真、brightness 抬到
+/// 0.3、近黑低饱和回退 systemRed）算并回填缓存。无图标返回 nil，
+/// 调用方回退现状色。只在 dynamicColors 开时调用，关时零计算。
+enum LCV23DynamicColor {
+    static func mainColor(model: LCAppModel, darkModeIcon: Bool) -> UIColor? {
+        let appInfo = model.appInfo
+        if darkModeIcon, let cached = appInfo.cachedColorDark { return cached }
+        if !darkModeIcon, let cached = appInfo.cachedColor { return cached }
+        guard let icon = appInfo.iconIsDarkIcon(darkModeIcon),
+              let cgImage = icon.cgImage else { return nil }
+        var pixelData = [UInt8](repeating: 0, count: 4)
+        guard let context = CGContext(
+            data: &pixelData, width: 1, height: 1,
+            bitsPerComponent: 8, bytesPerRow: 4,
+            space: CGColorSpaceCreateDeviceRGB(),
+            bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue
+        ) else { return nil }
+        context.draw(cgImage, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+        let average = UIColor(red: CGFloat(pixelData[0]) / 255,
+                              green: CGFloat(pixelData[1]) / 255,
+                              blue: CGFloat(pixelData[2]) / 255, alpha: 1)
+        var hue: CGFloat = 0, saturation: CGFloat = 0
+        var brightness: CGFloat = 0, alpha: CGFloat = 0
+        average.getHue(&hue, saturation: &saturation,
+                       brightness: &brightness, alpha: &alpha)
+        let color = (brightness < 0.1 && saturation < 0.1)
+            ? UIColor.systemRed
+            : UIColor(hue: hue, saturation: saturation,
+                      brightness: max(brightness, 0.3), alpha: 1)
+        if darkModeIcon { appInfo.cachedColorDark = color }
+        else { appInfo.cachedColor = color }
+        return color
+    }
+}
+
 // MARK: - Grid cell (V19)
 
 struct LCV23AppGridCell: View {
     @ObservedObject var model: LCAppModel
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
+    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
+
+    private var cardColor: Color {
+        guard dynamicColors,
+              let main = LCV23DynamicColor.mainColor(model: model, darkModeIcon: darkModeIcon)
+        else { return .clear }
+        return Color(uiColor: main).opacity(0.18)
+    }
 
     var body: some View {
         VStack(spacing: 6) {
@@ -123,6 +169,7 @@ struct LCV23AppGridCell: View {
             .frame(height: 30, alignment: .top)
         }
         .frame(maxWidth: .infinity)
+        .background(RoundedRectangle(cornerRadius: 16).fill(cardColor))
         .contentShape(Rectangle())
     }
 }
@@ -133,7 +180,16 @@ struct LCV23AppListCard: View {
     @ObservedObject var model: LCAppModel
     @ObservedObject private var sizeCache = LCV23AppSizeCache.shared
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
+    @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     let onLaunch: () -> Void
+
+    /// 开=主色（卡底 0.3 透明、启动按钮实染）；关/无图标=nil 走现状。
+    private var mainColor: Color? {
+        guard dynamicColors,
+              let main = LCV23DynamicColor.mainColor(model: model, darkModeIcon: darkModeIcon)
+        else { return nil }
+        return Color(uiColor: main)
+    }
 
     var body: some View {
         HStack(spacing: 12) {
@@ -192,43 +248,19 @@ struct LCV23AppListCard: View {
             Button(action: onLaunch) {
                 Text("启动")
                     .font(.system(size: 14, weight: .semibold))
+                    .foregroundStyle(mainColor != nil ? Color.white : Color.accentColor)
                     .padding(.horizontal, 16)
                     .padding(.vertical, 7)
-                    .background(Capsule().fill(Color.accentColor.opacity(0.15)))
+                    .background(Capsule().fill(mainColor ?? Color.accentColor.opacity(0.15)))
             }
             .buttonStyle(.plain)
         }
         .padding(12)
         .background(
             RoundedRectangle(cornerRadius: 18)
-                .fill(Color(uiColor: UIColor.secondarySystemBackground))
+                .fill(mainColor?.opacity(0.3)
+                      ?? Color(uiColor: UIColor.secondarySystemBackground))
         )
         .contentShape(Rectangle())
-    }
-}
-
-// MARK: - Scope chip (V19 label capsule)
-
-struct LCV23ScopeChip: View {
-    let title: String
-    let selected: Bool
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            Text(title)
-                .font(.system(size: 14, weight: selected ? .semibold : .regular))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 7)
-                .background(
-                    Capsule().fill(selected
-                        ? Color(uiColor: UIColor.label)
-                        : Color(uiColor: UIColor.secondarySystemBackground))
-                )
-                .foregroundColor(selected
-                    ? Color(uiColor: UIColor.systemBackground)
-                    : Color(uiColor: UIColor.label))
-        }
-        .buttonStyle(.plain)
     }
 }

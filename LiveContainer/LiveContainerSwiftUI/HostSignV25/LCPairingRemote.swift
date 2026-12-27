@@ -3,8 +3,9 @@
 //    自动分类、各存各槽（Keychain pairing.classic / pairing.remote，
 //    V25/V26 单槽自动迁移），互不覆盖；界面只显示键名不显示内容，
 //    凭证值不进日志。双通道检测：经典免 VPN 直连优先，不通自动
-//    回退 VPN 回环 10.7.0.1:62078，结论分开、生效通道标明；
-//    ⚡️ 发光唯一依据 isChannelLive（有经典凭证 + 任一口真通）。
+//    回退 VPN 回环 10.7.0.1:62078，结论分开、生效通道标明。
+//    ⚡️ 发光只认内置 JIT 隧道真连上（LCRSDJITManager.isConnected），
+//    本文件探口结论不点亮 ⚡️。
 // V30：隧道本体在 GnoixJIT/（Gnoix 引擎），双槽在此合并供其使用；
 // 本文件仍只存凭证、探经典回环口。
 // （原远程 Anisette/刷新服务器区只服务 ID 登录，已随 ID 登录整块删除。）
@@ -269,6 +270,8 @@ final class LCPairingManager: ObservableObject {
         // 凭证变了，旧探测结论作废，⚡️ 先灭，等重新检测。
         directProbe = LCChannelProbe()
         vpnProbe = LCChannelProbe()
+        // 旧凭证连的隧道不能再算数：断开置 idle，下次用新凭证重连。
+        Task { await LCRSDJITManager.shared.disconnect() }
     }
 
     func deletePairing(_ channel: LCPairingChannel) {
@@ -282,6 +285,8 @@ final class LCPairingManager: ObservableObject {
         }
         lastError = nil
         lastNotice = nil
+        // 凭证删了，隧道同步断开置 idle，不留假连通/假发光。
+        Task { await LCRSDJITManager.shared.disconnect() }
     }
     /// 兼容旧调用：两槽全删。
     func deletePairing() {
@@ -363,9 +368,6 @@ final class LCPairingManager: ObservableObject {
         return .none
     }
 
-    /// ⚡️ 发光的唯一依据：通道真通。没配对/没测/测了不通 = 不亮。
-    var isChannelLive: Bool { effectiveChannel != .none }
-
     /// 两条路由都探，结论分开存；生效判定按直连 > VPN 回环自动选。
     func checkChannels() async {
         guard !isCheckingChannels else { return }
@@ -385,16 +387,6 @@ final class LCPairingManager: ObservableObject {
             detail: vpnResult.detail, checkedAt: now)
         LCV22LogWrite("配对通道检测：直连\(directResult.reachable ? "通" : "不通")，回环\(vpnResult.reachable ? "通" : "不通")", category: .pairing)
         isCheckingChannels = false
-    }
-
-    /// 图标/页面出现时用：没测过或结论超过 30 秒才重探，避免狂探。
-    func refreshChannelsIfStale(maxAge: TimeInterval = 30) async {
-        if let checkedAt = vpnProbe.checkedAt,
-           Date().timeIntervalSince(checkedAt) < maxAge,
-           directProbe.checkedAt != nil {
-            return
-        }
-        await checkChannels()
     }
 
     /// 兼容旧调用名。
@@ -564,8 +556,8 @@ struct LCChannelCheckSection: View {
         } header: {
             Text("回环双通道检测")
         } footer: {
-            Text("⚡️ 只在通道真通时发光：有经典配对凭证 + 直连或 VPN 回环任一口通。"
-                + "没配对、没检测都不亮；远程配对走隧道，⚡️ 只认隧道真连上。"
+            Text("⚡️ 发光只认内置 JIT 隧道真连上（远程 JIT 区连接成功）；"
+                + "本区探口只说明经典回环口通不通，不点亮 ⚡️。"
                 + "探测只证明口有监听，不证明配对一定能装机/续签。")
         }
         // V30: 进页不自动探口，点「检测双通道」才测。

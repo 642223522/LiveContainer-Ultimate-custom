@@ -355,7 +355,22 @@ extension LCUtils {
                 await UIApplication.shared.open(URL(string: launchURLStr)!)
             }
             
-        } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC || jitEnabler == .BuiltInScript {
+        } else if jitEnabler == .BuiltInScript {
+            // 内置 JIT：宿主内 RSD attach 本进程（经典模式客人随后
+            // 同 pid 接管），不带脚本（脚本仅 StikDebug/StosDebug
+            // 生效），也不跳外部 StikDebug。没配对直接报错，
+            // 不许静默落 stikjit://。
+            guard await MainActor.run(body: { LCRSDJITManager.shared.hasRemotePairing }) else {
+                onServerMessage?("内置 JIT 还没导入配对文件：先去设置导入经典/远程配对（任一），再带 JIT 启动。")
+                LCV22LogWrite("JIT 启动失败：内置 JIT 无配对，未导入配对文件", category: .pairing, level: .warning)
+                return false
+            }
+            onServerMessage?("内置 JIT：RSD 隧道连接/挂载 DDI/attach 中…")
+            let ok = await LCRSDJITManager.shared.attach(pid: Int(getpid()))
+            onServerMessage?(ok ? "JIT 已 attach，点右上角启动。"
+                                : "JIT attach 失败，看 ⚡️ 页远程 JIT 状态。")
+            return ok
+        } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC {
             // V24: script arrives already resolved by LCAppModel
             // (per-app choice, else ⚡️ selection). Only an empty
             // hand-off (other callers) resolves here, so the ⚡️
@@ -363,17 +378,6 @@ extension LCUtils {
             let effectiveScript = (script?.isEmpty == false)
                 ? (script ?? "")
                 : LCV24ResolvedJITScript(perAppID: nil, localBase64: nil).base64
-            // V28: 内置 JIT + 远程配对 = 宿主内 RSD attach 本进程
-            // （经典模式客人随后同 pid 接管），不跳外部 StikDebug。
-            if jitEnabler == .BuiltInScript,
-               await MainActor.run(body: { LCRSDJITManager.shared.hasRemotePairing }) {
-                onServerMessage?("内置 JIT：RSD 隧道连接/挂载 DDI/attach 中…")
-                let ok = await LCRSDJITManager.shared.attach(
-                    pid: Int(getpid()), scriptBase64: effectiveScript)
-                onServerMessage?(ok ? "JIT 已 attach，点右上角启动。"
-                                    : "JIT attach 失败，看 ⚡️ 页远程 JIT 状态。")
-                return ok
-            }
             var components = URLComponents()
             components.scheme = "stikjit"
             components.host = "enable-jit"
@@ -383,7 +387,7 @@ extension LCUtils {
             }
             components.queryItems = queryItems
             let launchURLStr = components.string ?? "stikjit://enable-jit"
-            LCV22LogWrite("JIT 启动：script-data \(effectiveScript.count) 字符，经内置 JIT attach 客人进程（启动器 \(jitEnabler.displayName)）", category: .jit)
+            LCV22LogWrite("JIT 启动：script-data \(effectiveScript.count) 字符，经 StikDebug attach 客人进程（启动器 \(jitEnabler.displayName)）", category: .jit)
             let launchURL : URL
             if jitEnabler == .StikJITLC {
                 let encodedStr = Data(launchURLStr.utf8).base64EncodedString()

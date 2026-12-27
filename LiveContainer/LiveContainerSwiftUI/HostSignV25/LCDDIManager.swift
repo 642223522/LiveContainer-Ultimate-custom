@@ -1,8 +1,9 @@
 // LCDDIManager.swift — 缝合怪 V25（待合并）
 // DDI 拉取到本地（⚡️页）：按系统选变体，从 doronz88/DeveloperDiskImage
 // 开源镜像下载到 Application Support 并缓存。咱们此前没内置 DDI、靠外部
-// StikDebug；本模块让宿主自己拉。挂载需经典配对+RSD，LCDDIMounter 是接缝：
-// 未配对时只下载不挂载，UI 明说，不假装已挂载。
+// StikDebug；本模块让宿主自己拉。本模块只管拉取/缓存，挂载走
+// LCRSDJITManager.mountDDI（⚡️页远程 JIT 区「挂载 DDI（经隧道）」），
+// 拉取完成不等于已挂载，UI 明说。
 
 import Foundation
 
@@ -52,20 +53,12 @@ enum LCDDIState: Equatable {
     }
 }
 
-/// 挂载接缝：实现方用经典配对 + RSD 通道挂载（image_mounter / cryptexd）。
-protocol LCDDIMounter {
-    func isMounted(variant: LCDDIVariant) async throws -> Bool
-    func mount(variant: LCDDIVariant, assetsDir: URL) async throws
-}
-
 @MainActor
 final class LCDDIManager: ObservableObject {
     static let shared = LCDDIManager()
 
     @Published private(set) var state: LCDDIState = .idle
     let variant = LCDDIVariant.forCurrentDevice()
-    /// 合并时注入真挂载器；nil = 无配对通道，只拉取。
-    var mounter: LCDDIMounter?
 
     private init() { refreshState() }
 
@@ -92,7 +85,11 @@ final class LCDDIManager: ObservableObject {
     }
 
     func refreshState() {
-        if case .downloading = state { return }
+        // 进页刷新只对齐缓存有无，不许把已挂载/挂载中打回「已拉到本地」。
+        switch state {
+        case .downloading, .mounting, .mounted: return
+        default: break
+        }
         state = isDownloaded ? .downloaded : .notDownloaded
     }
 
@@ -114,25 +111,8 @@ final class LCDDIManager: ObservableObject {
                 return
             }
             state = .downloaded
-            await mountIfPossible()
         } catch {
             state = .failed("拉取失败：\(error.localizedDescription)")
-        }
-    }
-
-    /// 有挂载器（已配对）才挂；没有就停在「已拉到本地」。
-    func mountIfPossible() async {
-        guard isDownloaded, let mounter else { return }
-        state = .mounting
-        do {
-            if try await mounter.isMounted(variant: variant) {
-                state = .mounted
-                return
-            }
-            try await mounter.mount(variant: variant, assetsDir: assetsDir)
-            state = .mounted
-        } catch {
-            state = .failed("挂载失败：\(error.localizedDescription)（文件已在本地）")
         }
     }
 
@@ -141,6 +121,9 @@ final class LCDDIManager: ObservableObject {
     func deleteCache() {
         try? FileManager.default.removeItem(at: assetsDir)
         state = .notDownloaded
+        // 同步清 RSD 侧已挂载标记（状态退回隧道已通），
+        // 不然下次 attach 早退谎报 DDI 还挂着。
+        LCRSDJITManager.shared.noteDDICacheDeleted()
     }
 
     // MARK: - 下载

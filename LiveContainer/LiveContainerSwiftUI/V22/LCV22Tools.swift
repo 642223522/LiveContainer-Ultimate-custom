@@ -5,8 +5,8 @@
 //  缝合怪 V22（LC 3.8.16 底座）工具集，单文件三件套：
 //  1) 运行日志：LCV22Log / LCV22LogView / 全局函数 LCV22LogWrite
 //  2) JIT 脚本：LCV22JITScript / LCV22JITScriptStore / LCV22JITScriptsView
-//     V23 内置为 Ultimate/Gnoix/原版真脚本，选中后经 script-data
-//     交给 StikDebug attach 到客人进程执行（非进程内真 JIT）。
+//     预置 Ultimate/Gnoix/原版真脚本，选中后经 script-data 交给
+//     StikDebug/StosDebug attach 到客人进程执行；内置 JIT 不执行脚本。
 //
 //  iOS 15+，仅系统框架（Foundation / SwiftUI / UIKit / Network / Combine）。
 //  未真机验证（无 Mac 构建环境），接入工程后需编译 + 真机各验一遍。
@@ -591,10 +591,11 @@ struct LCV22LogView: View {
 
 // MARK: - 3) JIT 脚本：模型与内置预设（V23 真脚本）
 
-/// 一条 JIT 脚本。内置脚本 isBuiltIn = true，只读；
+/// 一条 JIT 脚本。预置脚本 isBuiltIn = true，只读；
 /// 自定义脚本由用户编辑，持久化在 UserDefaults。
-/// V23：内置脚本为 Ultimate（三合一）/ Gnoix / 原版的真脚本，
-/// 客人启动时以 script-data 交给 StikDebug 在客人进程执行。
+/// 预置脚本为 Ultimate（三合一）/ Gnoix / 原版的真脚本，客人
+/// 启动时以 script-data 交给 StikDebug/StosDebug 执行；
+/// 内置 JIT attach 不执行脚本。
 struct LCV22JITScript: Identifiable, Codable, Equatable {
     var id: String
     var name: String
@@ -604,9 +605,9 @@ struct LCV22JITScript: Identifiable, Codable, Equatable {
 }
 
 extension LCV22JITScript {
-    /// V23 内置预设：Ultimate（三合一）+ Gnoix 的真脚本，逐字导入。
-    /// 选中后经 stikjit://enable-jit 的 script-data（base64）交给
-    /// StikDebug，由它 attach 到客人进程执行——不是进程内真 JIT。
+    /// 预置脚本：Ultimate（三合一）+ Gnoix 的真脚本，逐字导入。
+    /// 选中后经 script-data（base64）交给 StikDebug/StosDebug，
+    /// 由它 attach 到客人进程执行；内置 JIT 不执行。
     static func decoded(_ base64: String) -> String {
         guard let data = Data(base64Encoded: base64),
               let text = String(data: data, encoding: .utf8) else { return "" }
@@ -672,7 +673,8 @@ extension LCV22JITScript {
             name: "新自定义脚本",
             summary: "",
             body: """
-            // 自定义 JIT 脚本：选中后以 script-data 交给 StikDebug，
+            // 自定义 JIT 脚本：选中后以 script-data 交给 StikDebug/StosDebug
+            // （内置 JIT 不执行脚本），
             // 在客人进程的调试会话里执行（send_command / log 等 API
             // 与 universal.js 相同）。可复制内置脚本再改。
             log("custom JIT script loaded");
@@ -825,7 +827,7 @@ final class LCV22JITScriptStore: ObservableObject {
 }
 
 /// 当前选中的 JIT 脚本（全局访问器，任意线程可读）。
-/// 后续接通 StikDebug 时，执行链路从这里取脚本正文。
+/// StikDebug/StosDebug 启动链路从这里取脚本正文；内置 JIT 不取。
 func LCV22SelectedJITScript() -> LCV22JITScript {
     LCV22JITScriptStore.shared.selectedScript
 }
@@ -887,7 +889,8 @@ func LCV24ResolvedJITScript(perAppID: String?,
 
 // MARK: - 3) JIT 脚本：SwiftUI 选择页与编辑器
 
-/// 内置 JIT 脚本页：点选当前脚本，查看 / 编辑 / 新建 / 删除自定义脚本。
+/// JIT 脚本页（仅 StikDebug/StosDebug 生效）：点选当前脚本，
+/// 查看 / 编辑 / 新建 / 删除自定义脚本。
 struct LCV22JITScriptsView: View {
     @ObservedObject private var store = LCV22JITScriptStore.shared
     @State private var editingScript: LCV22JITScript?
@@ -899,7 +902,7 @@ struct LCV22JITScriptsView: View {
             // ⚡️ 页本体（LCV22JITPageView）在 LCV22UI.swift，本子任务 一行
             // 加进 ⚡️ 页 Form 即可，届时这里可留可删。
             Section {
-                Text("选中脚本在客人启动时经内置 JIT attach 执行。选「跟随应用设置」则不覆盖，用每个应用自己的脚本。")
+                Text("选中脚本仅在启动器为 StikDebug / StosDebug（含另一个缝合怪版）时，客人启动时交给它 attach 执行；内置 JIT 不执行脚本。选「跟随应用设置」则不覆盖，用每个应用自己的脚本。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                 HStack {
@@ -916,7 +919,7 @@ struct LCV22JITScriptsView: View {
                     scriptRow(script)
                 }
             } header: {
-                Text("内置脚本（Ultimate / 优化版 / 原版）")
+                Text("预置脚本（Ultimate / 优化版 / 原版）")
             }
 
             Section {
@@ -937,11 +940,11 @@ struct LCV22JITScriptsView: View {
             } header: {
                 Text("自定义脚本")
             } footer: {
-                Text("点一行即选中；点「查看」打开正文，内置脚本只读，可复制为自定义后修改。")
+                Text("点一行即选中；点「查看」打开正文，预置脚本只读，可复制为自定义后修改。")
             }
         }
         .listStyle(.insetGrouped)
-        .navigationTitle("内置 JIT 脚本")
+        .navigationTitle("JIT 脚本")
         .navigationBarTitleDisplayMode(.inline)
         .sheet(item: $editingScript) { script in
             LCV22JITScriptEditorView(script: script)
@@ -978,7 +981,7 @@ struct LCV22JITScriptsView: View {
     }
 }
 
-/// 脚本查看 / 编辑页。内置脚本只读（可复制为自定义），自定义脚本可改名、改说明、改正文、删除。
+/// 脚本查看 / 编辑页。预置脚本只读（可复制为自定义），自定义脚本可改名、改说明、改正文、删除。
 struct LCV22JITScriptEditorView: View {
     let initial: LCV22JITScript
 
@@ -1017,7 +1020,7 @@ struct LCV22JITScriptEditorView: View {
             // height (internal scroll), read-only built-ins use a
             // ScrollView+Text (a disabled TextEditor cannot scroll).
             VStack(alignment: .leading, spacing: 12) {
-                Text(isReadOnly ? "内置脚本（只读）" : "自定义脚本")
+                Text(isReadOnly ? "预置脚本（只读）" : "自定义脚本")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                 TextField("名称", text: $name)
@@ -1050,7 +1053,7 @@ struct LCV22JITScriptEditorView: View {
                     RoundedRectangle(cornerRadius: 8)
                         .stroke(Color(uiColor: UIColor.separator), lineWidth: 0.5)
                 )
-                Text("保存并选中后，客人启动时经内置 JIT attach 执行。")
+                Text("保存并选中后，仅启动器为 StikDebug / StosDebug 时客人启动才执行；内置 JIT 不执行脚本。")
                     .font(.footnote)
                     .foregroundColor(.secondary)
                 HStack(spacing: 16) {
