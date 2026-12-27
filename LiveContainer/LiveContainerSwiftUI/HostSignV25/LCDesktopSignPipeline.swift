@@ -24,7 +24,7 @@ private func LCSignBundleForDesktop(
     _ identifiers: NSDictionary,
     _ entitlements: NSDictionary,
     _ completionHandler: @convention(block) (Bool, NSError?) -> Void
-) -> NSProgress
+) -> Progress
 
 struct LCDesktopSignResult {
     let expiry: Date?
