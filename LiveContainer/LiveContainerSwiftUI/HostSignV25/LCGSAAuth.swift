@@ -1204,7 +1204,8 @@ struct LCDevDownloadedProfile {
 enum LCDevCapability: CaseIterable {
     case appGroups, iCloud, push, associatedDomains, healthKit, homeKit,
          wirelessAccessory, dataProtection, interAppAudio, passbook,
-         vpn, networkExtensions, multipath, hotspot, nfc, personalVPN
+         vpn, networkExtensions, multipath, hotspot, nfc, personalVPN,
+         increasedMemoryLimit, extendedVirtualAddressing, increasedDebuggingMemoryLimit
     var key: String {
         switch self {
         case .appGroups: return "APG3427HIY"
@@ -1223,6 +1224,18 @@ enum LCDevCapability: CaseIterable {
         case .hotspot: return "com.apple.developer.networking.HotspotConfiguration"
         case .nfc: return "com.apple.developer.nfc.readersession.formats"
         case .personalVPN: return "com.apple.developer.networking.vpn.api"
+        case .increasedMemoryLimit: return "INCREASED_MEMORY_LIMIT"
+        case .extendedVirtualAddressing: return "EXTENDED_VIRTUAL_ADDRESSING"
+        case .increasedDebuggingMemoryLimit: return "INCREASED_DEBUGGING_MEMORY_LIMIT"
+        }
+    }
+    /// 英文原名副标题（内存三项门户口径名，其余 nil）。
+    var subtitle: String? {
+        switch self {
+        case .increasedMemoryLimit: return "Increased Memory Limit"
+        case .extendedVirtualAddressing: return "Extended Virtual Addressing"
+        case .increasedDebuggingMemoryLimit: return "Increased Debugging Memory Limit"
+        default: return nil
         }
     }
     var label: String {
@@ -1243,6 +1256,9 @@ enum LCDevCapability: CaseIterable {
         case .hotspot: return "Hotspot Configuration"
         case .nfc: return "NFC 标签读取"
         case .personalVPN: return "Personal VPN"
+        case .increasedMemoryLimit: return "提高内存上限"
+        case .extendedVirtualAddressing: return "扩展虚拟寻址"
+        case .increasedDebuggingMemoryLimit: return "提高调试内存上限"
         }
     }
 }

@@ -1063,7 +1063,7 @@ private struct LCDevAppIDDetailView: View {
             }
             Section {
                 ForEach(LCDevCapability.allCases, id: \.key) { capability in
-                    Toggle(capability.label, isOn: Binding(
+                    Toggle(isOn: Binding(
                         get: { current.features[capability.key] ?? false },
                         set: { newValue in
                             Task { await model.perform { portal, teamID, anisette in
@@ -1072,7 +1072,14 @@ private struct LCDevAppIDDetailView: View {
                                     extra: [capability.key: newValue], anisette: anisette)
                             } }
                         }
-                    ))
+                    )) {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(capability.label)
+                            if let subtitle = capability.subtitle {
+                                Text(subtitle).font(.caption).foregroundColor(.secondary)
+                            }
+                        }
+                    }
                     .disabled(model.busy || current.id.isEmpty)
                 }
             } header: {
