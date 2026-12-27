@@ -1406,7 +1406,7 @@ struct LCDeveloperPortal {
                   anisette: LCAnisetteHeaders) async throws {
         _ = try await devRequest(endpoint: "addAppId", teamID: teamID,
                                  extra: ["identifier": identifier,
-                                         "name": Self.normalizeName(name)],
+                                         "name": Self.registrationName(name, identifier: identifier, fallback: "App")],
                                  anisette: anisette)
     }
 
@@ -1421,6 +1421,14 @@ struct LCDeveloperPortal {
                      extra: [String: Any],
                      anisette: LCAnisetteHeaders) async throws {
         var fields = extra
+        if let rawName = fields["name"] as? String {
+            let normalized = Self.normalizeName(rawName)
+            if normalized.isEmpty {
+                fields.removeValue(forKey: "name")
+            } else {
+                fields["name"] = normalized
+            }
+        }
         fields["appIdId"] = appIDID
         _ = try await devRequest(endpoint: "updateAppId", teamID: teamID,
                                  extra: fields, anisette: anisette)
@@ -1441,7 +1449,7 @@ struct LCDeveloperPortal {
     func addGroup(teamID: String, name: String, identifier: String,
                   anisette: LCAnisetteHeaders) async throws {
         _ = try await devRequest(endpoint: "addApplicationGroup", teamID: teamID,
-                                 extra: ["name": Self.normalizeName(name),
+                                 extra: ["name": Self.registrationName(name, identifier: identifier, fallback: "Group"),
                                          "identifier": identifier],
                                  anisette: anisette)
     }
@@ -1459,7 +1467,9 @@ struct LCDeveloperPortal {
         let plist = try await devRequest(endpoint: "listDevices", teamID: teamID, anisette: anisette)
         return ((plist["devices"] as? [[String: Any]]) ?? []).map {
             let udid = ($0["deviceNumber"] as? String) ?? ""
-            return LCDevDevice(id: ($0["deviceId"] as? String) ?? udid,
+            // 缺 deviceId 就留空（UI 禁用删除），绝不拿 UDID 冒充
+            // deviceId 发给 deleteDevice。
+            return LCDevDevice(id: ($0["deviceId"] as? String) ?? "",
                                name: ($0["name"] as? String) ?? udid,
                                udid: udid,
                                status: $0["status"] as? String)
@@ -1468,8 +1478,10 @@ struct LCDeveloperPortal {
 
     func addDevice(teamID: String, name: String, udid: String,
                    anisette: LCAnisetteHeaders) async throws {
+        let normalized = Self.normalizeName(name)
         _ = try await devRequest(endpoint: "addDevice", teamID: teamID,
-                                 extra: ["name": name, "deviceNumber": udid],
+                                 extra: ["name": normalized.isEmpty ? "Device" : normalized,
+                                         "deviceNumber": udid],
                                  anisette: anisette)
     }
 
@@ -1532,8 +1544,20 @@ struct LCDeveloperPortal {
                                  anisette: anisette)
     }
 
-    /// 上游 normalize_app_names：只留字母数字空格。
-    private static func normalizeName(_ name: String) -> String {
+    /// 上游 normalize_app_names：只留字母数字空格（两端空白去掉）。
+    /// internal：权限页改名校验要用同一口径判断能不能提交。
+    static func normalizeName(_ name: String) -> String {
         String(name.filter { $0.isLetter || $0.isNumber || $0 == " " })
+            .trimmingCharacters(in: .whitespaces)
+    }
+
+    /// 注册名字可空：规范化后为空就拿标识最后一段当默认名，
+    /// 再不行用 fallback，不把空名字发给门户。
+    private static func registrationName(_ name: String, identifier: String,
+                                         fallback: String) -> String {
+        let normalized = normalizeName(name)
+        if !normalized.isEmpty { return normalized }
+        let last = normalizeName(identifier.split(separator: ".").last.map(String.init) ?? "")
+        return last.isEmpty ? fallback : last
     }
 }

@@ -8,6 +8,7 @@
 //
 
 import SwiftUI
+import Security
 
 /// 搜索栏右侧签名胶囊：未登录显示「登录」，已登录显示真实
 /// 剩余天数（读 embedded.mobileprovision 到期，不编数；
@@ -46,6 +47,9 @@ struct LCHostSignCapsule: View {
 struct LCHostSignView: View {
     @ObservedObject private var sign = LCHostSignManager.shared
     @ObservedObject private var pool = LCAnisetteNodePool.shared
+    // V43: 门户/权限/证书三页共享一个模型，切团队三页同步，
+    // 不再每页各建一份各拉各的。
+    @StateObject private var portalModel = LCDevPortalModel()
     @State private var email = ""
     @State private var password = ""
 
@@ -76,17 +80,17 @@ struct LCHostSignView: View {
             Section {
                 if sign.isLoggedIn {
                     NavigationLink {
-                        LCDeveloperPortalView()
+                        LCDeveloperPortalView(model: portalModel)
                     } label: {
                         Label("开发者门户", systemImage: "hammer")
                     }
                     NavigationLink {
-                        LCDevPermissionsView()
+                        LCDevPermissionsView(model: portalModel)
                     } label: {
                         Label("权限", systemImage: "lock.shield")
                     }
                     NavigationLink {
-                        LCDevCertificatesView()
+                        LCDevCertificatesView(model: portalModel)
                     } label: {
                         Label("证书", systemImage: "checkmark.seal")
                     }
@@ -424,7 +428,50 @@ private struct LCTwoFactorSheet: View {
     }
 }
 
-// MARK: - 开发者门户 / 权限（V42 二级菜单）
+// MARK: - 开发者门户 / 权限 / 证书（V42 二级菜单，V43 断线修复）
+
+/// 本机当前签名证书信息：读 App Group 签名存储（签名引擎读那里，
+/// 导出也以它为准），Team 走 LCUtils，序列号从 p12 里解出来与
+/// 团队证书列表对照标记「本机在用」。解不出序列号就返回 nil，
+/// 不猜。
+private func LCCurrentCertInfo() -> (teamID: String?, serial: String?) {
+    guard let data = LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"),
+          let password = LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword")
+    else { return (nil, nil) }
+    return (LCUtils.getCertTeamId(withKeyData: data, password: password),
+            LCCertSerial(data: data, password: password))
+}
+
+private func LCCertSerial(data: Data, password: String) -> String? {
+    let options = [kSecImportExportPassphrase as String: password] as CFDictionary
+    var items: CFArray?
+    guard SecPKCS12Import(data as CFData, options, &items) == errSecSuccess,
+          let entries = items as? [[String: Any]],
+          let identityRef = entries.first?[kSecImportItemIdentity as String]
+    else { return nil }
+    let identity = identityRef as! SecIdentity
+    var certificate: SecCertificate?
+    guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
+          let certificate,
+          let serialCF = SecCertificateCopySerialNumberData(certificate, nil)
+    else { return nil }
+    return (serialCF as Data).map { String(format: "%02X", $0) }.joined()
+}
+
+/// 序列号对照口径：只留十六进制位、大写、去前导零（门户返回的
+/// serialNumber 与证书内序列号格式可能差前导零/大小写）。
+private func LCNormalizedSerial(_ serial: String?) -> String? {
+    guard let serial else { return nil }
+    let hex = serial.uppercased().filter { $0.isHexDigit }
+    let trimmed = String(hex.drop(while: { $0 == "0" }))
+    return trimmed.isEmpty ? nil : trimmed
+}
+
+private func LCCertIsInUse(_ cert: LCDevCert, inUseSerial: String?) -> Bool {
+    guard let mine = LCNormalizedSerial(inUseSerial),
+          let theirs = LCNormalizedSerial(cert.serial) else { return false }
+    return mine == theirs
+}
 
 @MainActor
 final class LCDevPortalModel: ObservableObject {
@@ -437,49 +484,133 @@ final class LCDevPortalModel: ObservableObject {
     @Published var certs: [LCDevCert] = []
     @Published var busy = false
     @Published var error: String?
+    /// 成功提示（如描述文件到期），与 error 分开，刷新时清掉。
+    @Published var notice: String?
+    /// 至少跑完一次 loadAll（成功或失败），空状态文案靠它区分
+    /// 「还没加载」和「加载完确实没有」。
+    @Published var hasLoaded = false
 
     private var portal: LCDeveloperPortal? {
         LCHostSignManager.shared.session.map { LCDeveloperPortal(session: $0) }
     }
 
-    func loadAll() async {
-        guard let portal, !busy else { return }
-        busy = true; error = nil
-        defer { busy = false }
+    /// 五张表各自独立加载：一张失败不连带其余，失败逐条汇总进
+    /// error 显示，不再 try? 吞成 (0)。失败的表保留旧数据。
+    func loadAll(force: Bool = false) async {
+        guard let portal else {
+            error = "还没有登录会话，先回 ID 页登录再进门户。"
+            hasLoaded = true
+            return
+        }
+        guard !busy || force else { return }
+        busy = true; error = nil; notice = nil
+        defer { busy = false; hasLoaded = true }
+        let anisette: LCAnisetteHeaders
         do {
-            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
-            teams = try await portal.listTeams(anisette: anisette)
-            if teamID == nil || !teams.contains(where: { $0.id == teamID }) {
-                teamID = teams.first?.id
-            }
-            guard let teamID else { return }
-            async let appIDsTask = portal.listAppIDs(teamID: teamID, anisette: anisette)
-            async let groupsTask = portal.listGroups(teamID: teamID, anisette: anisette)
-            async let devicesTask = portal.listDevices(teamID: teamID, anisette: anisette)
-            async let profilesTask = portal.listProfiles(teamID: teamID, anisette: anisette)
-            async let certsTask = portal.listCertificates(teamID: teamID, anisette: anisette)
-            appIDs = try await appIDsTask
-            groups = (try? await groupsTask) ?? []
-            devices = (try? await devicesTask) ?? []
-            profiles = (try? await profilesTask) ?? []
-            certs = (try? await certsTask) ?? []
+            anisette = try await LCAnisetteV3.shared.fetchHeaders()
         } catch {
-            self.error = error.localizedDescription
+            self.error = "拿不到 Anisette 头，门户列表没加载：\(error.localizedDescription)"
+            return
+        }
+        do {
+            teams = try await portal.listTeams(anisette: anisette)
+        } catch {
+            self.error = "团队列表加载失败：\(error.localizedDescription)"
+            return
+        }
+        if teamID == nil || !teams.contains(where: { $0.id == teamID }) {
+            teamID = teams.first?.id
+        }
+        guard let teamID else {
+            appIDs = []; groups = []; devices = []; profiles = []; certs = []
+            error = "这个账号下没有开发者团队，门户里没有可管理的内容。免费账号一般会自动有一个个人团队；没有的话先在 SideStore 里登录一次，再回来刷新。"
+            return
+        }
+        async let appIDsResult = capture { try await portal.listAppIDs(teamID: teamID, anisette: anisette) }
+        async let groupsResult = capture { try await portal.listGroups(teamID: teamID, anisette: anisette) }
+        async let devicesResult = capture { try await portal.listDevices(teamID: teamID, anisette: anisette) }
+        async let profilesResult = capture { try await portal.listProfiles(teamID: teamID, anisette: anisette) }
+        async let certsResult = capture { try await portal.listCertificates(teamID: teamID, anisette: anisette) }
+        var failures: [String] = []
+        switch await appIDsResult {
+        case .success(let value): appIDs = value
+        case .failure(let failure): failures.append("App IDs 加载失败：\(failure.localizedDescription)")
+        }
+        switch await groupsResult {
+        case .success(let value): groups = value
+        case .failure(let failure): failures.append("App Groups 加载失败：\(failure.localizedDescription)")
+        }
+        switch await devicesResult {
+        case .success(let value): devices = value
+        case .failure(let failure): failures.append("设备列表加载失败：\(failure.localizedDescription)")
+        }
+        switch await profilesResult {
+        case .success(let value): profiles = value
+        case .failure(let failure): failures.append("描述文件列表加载失败：\(failure.localizedDescription)")
+        }
+        switch await certsResult {
+        case .success(let value): certs = value
+        case .failure(let failure): failures.append("证书列表加载失败：\(failure.localizedDescription)")
+        }
+        if !failures.isEmpty {
+            error = failures.joined(separator: "\n")
         }
     }
 
-    func perform(_ action: @escaping (LCDeveloperPortal, String, LCAnisetteHeaders) async throws -> Void) async {
-        guard let portal, let teamID, !busy else { return }
+    nonisolated private func capture<T>(_ operation: @escaping () async throws -> T) async -> Result<T, Error> {
+        do { return .success(try await operation()) }
+        catch { return .failure(error) }
+    }
+
+    /// 写操作：成功后先放 busy 再 loadAll 刷新列表（旧版 busy 还
+    /// 占着就调 loadAll，被 guard 挡回去，写成功了列表也不动）。
+    /// 回传成败，调用方成功后才清输入框。
+    @discardableResult
+    func perform(_ action: @escaping (LCDeveloperPortal, String, LCAnisetteHeaders) async throws -> Void) async -> Bool {
+        guard let portal else {
+            error = "还没有登录会话，先回 ID 页登录再操作。"
+            return false
+        }
+        guard let teamID else {
+            error = "还没有选中团队，先刷新拿到团队再操作。"
+            return false
+        }
+        guard !busy else {
+            error = "正在处理上一个操作，等它完成再试。"
+            return false
+        }
         busy = true; error = nil
-        defer { busy = false }
         do {
             let anisette = try await LCAnisetteV3.shared.fetchHeaders()
             try await action(portal, teamID, anisette)
         } catch {
             self.error = error.localizedDescription
+            busy = false
+            return false
+        }
+        busy = false
+        await loadAll(force: true)
+        return true
+    }
+
+    /// 描述文件注册/拉取入口：选 App ID 后调 downloadProfileExpiry
+    /// 向门户注册/拉取，到期回显到 notice（门户没返回到期就如实说）。
+    func registerProfile(for appID: LCDevAppID) async {
+        guard !appID.id.isEmpty else {
+            error = "这个 App ID 缺标识，不能生成描述文件。"
             return
         }
-        await loadAll()
+        var expiry: Date?? = nil
+        let ok = await perform { portal, teamID, anisette in
+            expiry = try await portal.downloadProfileExpiry(
+                teamID: teamID, appIDID: appID.id, anisette: anisette)
+        }
+        guard ok else { return }
+        if let expiryValue = expiry ?? nil {
+            notice = "描述文件已注册/拉取（\(appID.identifier)），到期 \(expiryValue.formatted(date: .abbreviated, time: .omitted))。"
+        } else {
+            notice = "描述文件已注册/拉取（\(appID.identifier)），门户没返回到期时间。"
+        }
     }
 }
 
@@ -496,12 +627,17 @@ private struct LCDevTeamHeader: View {
                         Text(team.name).tag(team.id)
                     }
                 }
+                // 刷新/写操作进行中不许切团队，免得列表串队。
+                .disabled(model.busy)
             } else if let team = model.teams.first {
                 HStack {
                     Text(team.name)
                     Spacer()
                     Text(team.id).font(.caption).foregroundColor(.secondary)
                 }
+            } else if model.hasLoaded && !model.busy {
+                Text("没有团队数据。账号可能没有开发者团队，或会话失效——回 ID 页重新登录后再刷新。")
+                    .font(.subheadline).foregroundColor(.secondary)
             }
             Button {
                 Task { await model.loadAll() }
@@ -509,6 +645,10 @@ private struct LCDevTeamHeader: View {
                 Label(model.busy ? "刷新中…" : "刷新", systemImage: "arrow.clockwise")
             }
             .disabled(model.busy)
+            if let notice = model.notice {
+                Text(notice).font(.subheadline).foregroundColor(.green)
+                    .textSelection(.enabled)
+            }
             if let error = model.error {
                 Text(error).font(.subheadline).foregroundColor(.red)
                     .textSelection(.enabled)
@@ -518,97 +658,161 @@ private struct LCDevTeamHeader: View {
 }
 
 /// 开发者门户：App Groups / 设备 / 描述文件 / 证书（注册、删除先确认）。
+/// model 由 ID 页 @StateObject 持有、三页共享，切团队三页同步。
 struct LCDeveloperPortalView: View {
-    @StateObject private var model = LCDevPortalModel()
+    @ObservedObject var model: LCDevPortalModel
     @State private var newGroupName = ""
     @State private var newGroupID = ""
     @State private var newDeviceName = ""
     @State private var newDeviceUDID = ""
+    @State private var profileAppIDID = ""
     @State private var pendingDelete: (title: String, message: String, action: () -> Void)?
 
+    private var selectedProfileAppID: LCDevAppID? {
+        model.appIDs.first { !$0.id.isEmpty && $0.id == profileAppIDID }
+    }
+
     var body: some View {
-        List {
+        let inUseSerial = LCCurrentCertInfo().serial
+        return List {
             LCDevTeamHeader(model: model)
             Section(header: Text("App Groups（\(model.groups.count)）")) {
-                ForEach(model.groups) { group in
+                ForEach(Array(model.groups.enumerated()), id: \.offset) { _, group in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(group.name.isEmpty ? group.identifier : group.name)
                         Text(group.identifier).font(.caption).foregroundColor(.secondary)
+                        if group.id.isEmpty {
+                            Text("缺标识，不能删除").font(.caption).foregroundColor(.orange)
+                        }
                     }
                     .swipeActions {
-                        Button("删除", role: .destructive) {
-                            pendingDelete = ("删除 App Group？",
-                                "删掉 \(group.identifier) 后，用这个组的 App 共享数据会断开，描述文件也要重新生成。确定删除？",
-                                { Task { await model.perform { portal, teamID, anisette in
-                                    try await portal.deleteGroup(teamID: teamID, groupID: group.id, anisette: anisette)
-                                } } })
+                        if !group.id.isEmpty {
+                            Button("删除", role: .destructive) {
+                                pendingDelete = ("删除 App Group？",
+                                    "删掉 \(group.identifier) 后，用这个组的 App 共享数据会断开，描述文件也要重新生成。确定删除？",
+                                    { Task { await model.perform { portal, teamID, anisette in
+                                        try await portal.deleteGroup(teamID: teamID, groupID: group.id, anisette: anisette)
+                                    } } })
+                            }
                         }
                     }
                 }
-                TextField("新组名字", text: $newGroupName)
+                TextField("新组名字（可空，自动生成）", text: $newGroupName)
                 TextField("新组标识（group.xxx）", text: $newGroupID)
                     .textInputAutocapitalization(.never).disableAutocorrection(true)
                 Button("注册 App Group") {
-                    let name = newGroupName, id = newGroupID
-                    newGroupName = ""; newGroupID = ""
-                    Task { await model.perform { portal, teamID, anisette in
-                        try await portal.addGroup(teamID: teamID, name: name, identifier: id, anisette: anisette)
-                    } }
-                }
-                .disabled(newGroupID.isEmpty || model.busy)
-            }
-            Section(header: Text("设备（\(model.devices.count)）")) {
-                ForEach(model.devices) { device in
-                    VStack(alignment: .leading, spacing: 2) {
-                        Text(device.name)
-                        Text(device.udid).font(.caption).foregroundColor(.secondary)
-                    }
-                    .swipeActions {
-                        Button("删除", role: .destructive) {
-                            pendingDelete = ("删除设备？",
-                                "把 \(device.name) 从团队删掉后，这台设备上用免费签名装的 App 会失效；免费账号设备名额有限，删了不一定能马上加回。确定删除？",
-                                { Task { await model.perform { portal, teamID, anisette in
-                                    try await portal.deleteDevice(teamID: teamID, deviceID: device.id, anisette: anisette)
-                                } } })
+                    let name = newGroupName
+                    let id = newGroupID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task {
+                        if await model.perform({ portal, teamID, anisette in
+                            try await portal.addGroup(teamID: teamID, name: name, identifier: id, anisette: anisette)
+                        }) {
+                            if newGroupName == name { newGroupName = "" }
+                            if newGroupID.trimmingCharacters(in: .whitespacesAndNewlines) == id { newGroupID = "" }
                         }
                     }
                 }
-                TextField("新设备名字", text: $newDeviceName)
+                .disabled(newGroupID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
+            }
+            Section(header: Text("设备（\(model.devices.count)）")) {
+                ForEach(Array(model.devices.enumerated()), id: \.offset) { _, device in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(device.name)
+                        Text(device.udid).font(.caption).foregroundColor(.secondary)
+                        if device.id.isEmpty {
+                            Text("缺设备标识，不能删除（不会拿 UDID 冒充标识发送）")
+                                .font(.caption).foregroundColor(.orange)
+                        }
+                    }
+                    .swipeActions {
+                        if !device.id.isEmpty {
+                            Button("删除", role: .destructive) {
+                                pendingDelete = ("删除设备？",
+                                    "把 \(device.name) 从团队删掉后，这台设备上用免费签名装的 App 会失效；免费账号设备名额有限，删了不一定能马上加回。确定删除？",
+                                    { Task { await model.perform { portal, teamID, anisette in
+                                        try await portal.deleteDevice(teamID: teamID, deviceID: device.id, anisette: anisette)
+                                    } } })
+                            }
+                        }
+                    }
+                }
+                TextField("新设备名字（可空，自动生成）", text: $newDeviceName)
                 TextField("新设备 UDID", text: $newDeviceUDID)
                     .textInputAutocapitalization(.never).disableAutocorrection(true)
                 Button("注册设备") {
-                    let name = newDeviceName, udid = newDeviceUDID
-                    newDeviceName = ""; newDeviceUDID = ""
-                    Task { await model.perform { portal, teamID, anisette in
-                        try await portal.addDevice(teamID: teamID, name: name, udid: udid, anisette: anisette)
-                    } }
+                    let name = newDeviceName
+                    let udid = newDeviceUDID.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task {
+                        if await model.perform({ portal, teamID, anisette in
+                            try await portal.addDevice(teamID: teamID, name: name, udid: udid, anisette: anisette)
+                        }) {
+                            if newDeviceName == name { newDeviceName = "" }
+                            if newDeviceUDID.trimmingCharacters(in: .whitespacesAndNewlines) == udid { newDeviceUDID = "" }
+                        }
+                    }
                 }
-                .disabled(newDeviceUDID.isEmpty || model.busy)
+                .disabled(newDeviceUDID.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
             }
             Section(header: Text("描述文件（\(model.profiles.count)）")) {
-                ForEach(model.profiles) { profile in
+                ForEach(Array(model.profiles.enumerated()), id: \.offset) { _, profile in
                     VStack(alignment: .leading, spacing: 2) {
                         Text(profile.name)
                         Text(profile.expiry.map { "到期 \($0.formatted(date: .abbreviated, time: .omitted))" } ?? profile.uuid)
                             .font(.caption).foregroundColor(.secondary)
-                    }
-                    .swipeActions {
-                        Button("删除", role: .destructive) {
-                            pendingDelete = ("删除描述文件？",
-                                "删掉后用它签的 App 下次刷新会重新生成；已装的 App 不受影响直到签名过期。确定删除？",
-                                { Task { await model.perform { portal, teamID, anisette in
-                                    try await portal.deleteProfile(teamID: teamID, profileID: profile.id, anisette: anisette)
-                                } } })
+                        if profile.id.isEmpty {
+                            Text("缺标识，不能删除").font(.caption).foregroundColor(.orange)
                         }
                     }
+                    .swipeActions {
+                        if !profile.id.isEmpty {
+                            Button("删除", role: .destructive) {
+                                pendingDelete = ("删除描述文件？",
+                                    "删掉后用它签的 App 下次刷新会重新生成；已装的 App 不受影响直到签名过期。确定删除？",
+                                    { Task { await model.perform { portal, teamID, anisette in
+                                        try await portal.deleteProfile(teamID: teamID, profileID: profile.id, anisette: anisette)
+                                    } } })
+                            }
+                        }
+                    }
+                }
+                if model.appIDs.filter({ !$0.id.isEmpty }).isEmpty {
+                    Text("还没有可用的 App ID，先在「权限」页注册一个，再回来生成描述文件。")
+                        .font(.caption).foregroundColor(.secondary)
+                } else {
+                    Picker("App ID", selection: $profileAppIDID) {
+                        Text("选择 App ID").tag("")
+                        ForEach(model.appIDs.filter { !$0.id.isEmpty }) { appID in
+                            Text(appID.identifier).tag(appID.id)
+                        }
+                    }
+                    .disabled(model.busy)
+                    Button {
+                        if let appID = selectedProfileAppID {
+                            Task { await model.registerProfile(for: appID) }
+                        }
+                    } label: {
+                        Label("注册/拉取描述文件", systemImage: "doc.badge.plus")
+                    }
+                    .disabled(model.busy || selectedProfileAppID == nil)
+                    Text("选一个 App ID，向门户注册/拉取它的描述文件，到期时间显示在页面上方。")
+                        .font(.caption).foregroundColor(.secondary)
                 }
             }
             Section(header: Text("证书（\(model.certs.count)）")) {
                 ForEach(model.certs) { cert in
                     VStack(alignment: .leading, spacing: 2) {
-                        Text(cert.name)
-                        Text(cert.expiry.map { "到期 \($0.formatted(date: .abbreviated, time: .omitted))" } ?? (cert.status ?? ""))
-                            .font(.caption).foregroundColor(.secondary)
+                        HStack {
+                            Text(cert.name)
+                            if LCCertIsInUse(cert, inUseSerial: inUseSerial) {
+                                Text("本机在用").font(.caption).foregroundColor(.green)
+                            }
+                        }
+                        Text([
+                            cert.expiry.map { "到期 \($0.formatted(date: .abbreviated, time: .omitted))" },
+                            cert.serial.map { "序列号 \($0)" },
+                            cert.status,
+                        ].compactMap { $0 }.joined(separator: " · "))
+                        .font(.caption).foregroundColor(.secondary)
                     }
                 }
             }
@@ -616,6 +820,9 @@ struct LCDeveloperPortalView: View {
         .navigationTitle("开发者门户")
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.loadAll() }
+        .onChange(of: model.appIDs) { _ in
+            if selectedProfileAppID == nil { profileAppIDID = "" }
+        }
         .confirmationDialog(pendingDelete?.title ?? "",
                             isPresented: Binding(get: { pendingDelete != nil },
                                                  set: { if !$0 { pendingDelete = nil } }),
@@ -630,7 +837,7 @@ struct LCDeveloperPortalView: View {
 
 /// 权限：团队 + 刷新 + App ID 列表，点进详情看/改 entitlements。
 struct LCDevPermissionsView: View {
-    @StateObject private var model = LCDevPortalModel()
+    @ObservedObject var model: LCDevPortalModel
     @State private var newName = ""
     @State private var newIdentifier = ""
     @State private var pendingDelete: LCDevAppID?
@@ -639,30 +846,40 @@ struct LCDevPermissionsView: View {
         List {
             LCDevTeamHeader(model: model)
             Section(header: Text("App IDs（\(model.appIDs.count)）")) {
-                ForEach(model.appIDs) { appID in
+                ForEach(Array(model.appIDs.enumerated()), id: \.offset) { _, appID in
                     NavigationLink {
                         LCDevAppIDDetailView(model: model, appID: appID)
                     } label: {
                         VStack(alignment: .leading, spacing: 2) {
                             Text(appID.name.isEmpty ? appID.identifier : appID.name)
                             Text(appID.identifier).font(.caption).foregroundColor(.secondary)
+                            if appID.id.isEmpty {
+                                Text("缺标识，不能删除/改权限").font(.caption).foregroundColor(.orange)
+                            }
                         }
                     }
                     .swipeActions {
-                        Button("删除", role: .destructive) { pendingDelete = appID }
+                        if !appID.id.isEmpty {
+                            Button("删除", role: .destructive) { pendingDelete = appID }
+                        }
                     }
                 }
-                TextField("新 App ID 名字", text: $newName)
+                TextField("新 App ID 名字（可空，自动生成）", text: $newName)
                 TextField("新 App ID 标识（com.xxx）", text: $newIdentifier)
                     .textInputAutocapitalization(.never).disableAutocorrection(true)
                 Button("注册 App ID") {
-                    let name = newName, id = newIdentifier
-                    newName = ""; newIdentifier = ""
-                    Task { await model.perform { portal, teamID, anisette in
-                        try await portal.addAppID(teamID: teamID, name: name, identifier: id, anisette: anisette)
-                    } }
+                    let name = newName
+                    let id = newIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
+                    Task {
+                        if await model.perform({ portal, teamID, anisette in
+                            try await portal.addAppID(teamID: teamID, name: name, identifier: id, anisette: anisette)
+                        }) {
+                            if newName == name { newName = "" }
+                            if newIdentifier.trimmingCharacters(in: .whitespacesAndNewlines) == id { newIdentifier = "" }
+                        }
+                    }
                 }
-                .disabled(newIdentifier.isEmpty || model.busy)
+                .disabled(newIdentifier.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || model.busy)
             }
         }
         .navigationTitle("权限")
@@ -704,22 +921,38 @@ private struct LCDevAppIDDetailView: View {
 
     var body: some View {
         List {
+            // 错误放页首，权限 footer 说的「上面显示」才对得上，
+            // 改名/开关失败也不用滚到底才看见。
+            if let error = model.error {
+                Section {
+                    Text(error).font(.subheadline).foregroundColor(.red)
+                        .textSelection(.enabled)
+                }
+            }
             Section(header: Text("App ID")) {
                 HStack {
                     Text("标识").foregroundColor(.secondary)
                     Spacer()
                     Text(current.identifier).textSelection(.enabled)
                 }
+                if current.id.isEmpty {
+                    Text("缺标识，不能改名/改权限").font(.caption).foregroundColor(.orange)
+                }
                 HStack {
                     TextField("名字", text: $name)
                     Button("改名") {
-                        let newName = name
-                        Task { await model.perform { portal, teamID, anisette in
-                            try await portal.updateAppID(teamID: teamID, appIDID: current.id,
-                                                         extra: ["name": newName], anisette: anisette)
-                        } }
+                        let submitted = LCDeveloperPortal.normalizeName(name)
+                        Task {
+                            if await model.perform({ portal, teamID, anisette in
+                                try await portal.updateAppID(teamID: teamID, appIDID: current.id,
+                                                             extra: ["name": submitted], anisette: anisette)
+                            }) {
+                                name = submitted
+                            }
+                        }
                     }
-                    .disabled(name.isEmpty || name == current.name || model.busy)
+                    .disabled(LCDeveloperPortal.normalizeName(name).isEmpty
+                              || name == current.name || model.busy || current.id.isEmpty)
                 }
                 if let expiry = current.expiry {
                     HStack {
@@ -741,7 +974,7 @@ private struct LCDevAppIDDetailView: View {
                             } }
                         }
                     ))
-                    .disabled(model.busy)
+                    .disabled(model.busy || current.id.isEmpty)
                 }
             } header: {
                 Text("权限")
@@ -763,11 +996,6 @@ private struct LCDevAppIDDetailView: View {
                     }
                 }
             }
-            if let error = model.error {
-                Section {
-                    Text(error).font(.subheadline).foregroundColor(.red)
-                }
-            }
         }
         .navigationTitle(current.name.isEmpty ? "App ID" : current.name)
         .navigationBarTitleDisplayMode(.inline)
@@ -776,39 +1004,39 @@ private struct LCDevAppIDDetailView: View {
 
 /// 证书（V42 二级菜单）：团队证书列表 + 本机当前签名证书
 /// （导入 .p12 / 使用 SideStore 的证书 / 导出 / 吊销先确认）。
-/// 私钥只进钥匙串（导入同时写现有免 JIT 证书存储供签名引擎读，
-/// 与设置页导入同一口径）；导出由用户在分享面板选去向；
-/// 日志不记证书内容/密码。
+/// 存储口径与设置页导入一致：App Group 签名存储是签名引擎读的
+/// 一份（导出以它为准），同时同步钥匙串两键；密码不进日志。
 struct LCDevCertificatesView: View {
-    @StateObject private var model = LCDevPortalModel()
+    @ObservedObject var model: LCDevPortalModel
     @State private var importing = false
     @State private var pendingImport: Data?
     @State private var importPassword = ""
     @State private var showPasswordPrompt = false
     @State private var exportURL: URL?
     @State private var pendingRevoke: LCDevCert?
+    @State private var pendingSideStoreCallback = false
+    @State private var certRefreshTick = 0
     @State private var message: String?
 
-    private var currentCertTeamID: String? {
-        guard let data = LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"),
-              let password = LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword")
-        else { return nil }
-        return LCUtils.getCertTeamId(withKeyData: data, password: password)
-    }
-
     var body: some View {
-        List {
+        // tick 只为触发重读签名存储（导入后/SideStore 回传回来时）。
+        let _ = certRefreshTick
+        let certInfo = LCCurrentCertInfo()
+        return List {
             LCDevTeamHeader(model: model)
             Section(header: Text("当前签名证书")) {
-                if let teamID = currentCertTeamID {
+                if let teamID = certInfo.teamID {
                     HStack {
                         Label("本机证书（Team \(teamID)）", systemImage: "checkmark.seal.fill")
                         Spacer()
                         Text("使用中").font(.caption).foregroundColor(.green)
                     }
+                    if let serial = certInfo.serial {
+                        Text("序列号 \(serial)").font(.caption).foregroundColor(.secondary)
+                    }
                     Button("导出证书（.p12）") { exportCurrentCert() }
                 } else {
-                    Text("本机还没有导入证书。导入 .p12，或在 SideStore 里导出它的证书再导入这里使用。")
+                    Text("本机还没有导入证书。导入 .p12，或直接使用 SideStore 的证书。")
                         .font(.subheadline).foregroundColor(.secondary)
                 }
                 Button {
@@ -816,8 +1044,14 @@ struct LCDevCertificatesView: View {
                 } label: {
                     Label("导入 .p12 证书", systemImage: "square.and.arrow.down")
                 }
+                Button {
+                    importFromSideStore()
+                } label: {
+                    Label("使用 SideStore 的证书", systemImage: "arrow.down.doc")
+                }
                 if let message {
                     Text(message).font(.subheadline).foregroundColor(.secondary)
+                        .textSelection(.enabled)
                 }
             }
             Section(header: Text("团队证书（\(model.certs.count)）")) {
@@ -825,6 +1059,9 @@ struct LCDevCertificatesView: View {
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
                             Text(cert.name)
+                            if LCCertIsInUse(cert, inUseSerial: certInfo.serial) {
+                                Text("本机在用").font(.caption).foregroundColor(.green)
+                            }
                             if cert.machineName != nil || cert.name.contains("SideStore") {
                                 Text("来源：\(cert.machineName ?? "SideStore")")
                                     .font(.caption).foregroundColor(.secondary)
@@ -836,9 +1073,12 @@ struct LCDevCertificatesView: View {
                             cert.status,
                         ].compactMap { $0 }.joined(separator: " · "))
                         .font(.caption).foregroundColor(.secondary)
+                        if (cert.serial ?? "").isEmpty {
+                            Text("缺序列号，不能吊销").font(.caption).foregroundColor(.orange)
+                        }
                     }
                     .swipeActions {
-                        if cert.serial != nil {
+                        if let serial = cert.serial, !serial.isEmpty {
                             Button("吊销", role: .destructive) { pendingRevoke = cert }
                         }
                     }
@@ -848,20 +1088,41 @@ struct LCDevCertificatesView: View {
         .navigationTitle("证书")
         .navigationBarTitleDisplayMode(.inline)
         .task { await model.loadAll() }
-        .fileImporter(isPresented: $importing,
-                      allowedContentTypes: [.p12]) { result in
-            if case .success(let url) = result,
-               let data = try? Data(contentsOf: url) {
-                pendingImport = data
-                showPasswordPrompt = true
+        .onAppear { certRefreshTick += 1 }
+        .onReceive(NotificationCenter.default.publisher(
+            for: UIApplication.didBecomeActiveNotification)) { _ in
+            certRefreshTick += 1
+            if pendingSideStoreCallback {
+                pendingSideStoreCallback = false
+                if let teamID = LCCurrentCertInfo().teamID {
+                    message = "已收到回传的证书，当前签名证书 Team \(teamID)。"
+                } else {
+                    message = "还没收到 SideStore 回传的证书。若刚在 SideStore 里取消了，点「使用 SideStore 的证书」重试；或在 SideStore 里导出 .p12 手动导入。"
+                }
             }
         }
+        .betterFileImporter(isPresented: $importing, types: [.p12], multiple: false, callback: { urls in
+            guard let url = urls.first else {
+                message = "没选到文件，重新选一次。"
+                return
+            }
+            let scoped = url.startAccessingSecurityScopedResource()
+            defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+            do {
+                pendingImport = try Data(contentsOf: url)
+                showPasswordPrompt = true
+            } catch {
+                message = "读不了选中的文件：\(error.localizedDescription)"
+            }
+        }, onDismiss: {
+            importing = false
+        })
         .alert("证书密码", isPresented: $showPasswordPrompt) {
             SecureField("p12 密码", text: $importPassword)
             Button("导入") { finishImport() }
             Button("取消", role: .cancel) { pendingImport = nil; importPassword = "" }
         } message: {
-            Text("密码只存钥匙串，不进日志。")
+            Text("密码会存进钥匙串，同时写入 App Group 签名存储（签名引擎从那里读，与设置页导入同一口径），不进日志。")
         }
         .sheet(item: Binding(get: { exportURL.map { ExportItem(url: $0) } },
                              set: { if $0 == nil { exportURL = nil } })) { item in
@@ -872,7 +1133,7 @@ struct LCDevCertificatesView: View {
                                                  set: { if !$0 { pendingRevoke = nil } }),
                             titleVisibility: .visible) {
             Button("吊销", role: .destructive) {
-                if let cert = pendingRevoke, let serial = cert.serial {
+                if let cert = pendingRevoke, let serial = cert.serial, !serial.isEmpty {
                     Task { await model.perform { portal, teamID, anisette in
                         try await portal.revokeCertificate(teamID: teamID, serial: serial, anisette: anisette)
                     } }
@@ -892,32 +1153,110 @@ struct LCDevCertificatesView: View {
 
     private func finishImport() {
         defer { pendingImport = nil; importPassword = "" }
-        guard let data = pendingImport else { return }
-        guard LCUtils.getCertTeamId(withKeyData: data, password: importPassword) != nil else {
-            message = "证书打不开：密码不对或文件不是有效的 .p12。"
+        guard let data = pendingImport else {
+            message = "没有待导入的证书文件，重新选一次。"
             return
         }
-        // 私钥进钥匙串；同时写现有免 JIT 证书存储（签名引擎读那里，
-        // 与设置页导入同一口径）。
-        LCKeychain.write(data, account: "host.certificate.p12")
-        LCKeychain.write(Data(importPassword.utf8), account: "host.certificate.password")
+        applyImportedCert(data: data, password: importPassword, source: "")
+    }
+
+    /// 使用 SideStore 的证书（照设置页 importCertificateFromSideStore）：
+    /// 内置 SideStore 在时钥匙串直读；不在时走 sidestore:// 回调，
+    /// 回传由设置页的 URL 处理写入签名存储，回来时本页重读回显。
+    private func importFromSideStore() {
+        if UserDefaults.sideStoreExist() {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrAccount as String: "signingCertificate",
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+                kSecAttrService as String: "com.kdt.livecontainer",
+                kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            ]
+            var item: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &item)
+            guard status == errSecSuccess, let data = item as? Data else {
+                message = status == errSecItemNotFound
+                    ? "内置 SideStore 的钥匙串里没找到证书（可能还没在 SideStore 里登录签名）。先去 SideStore 里签一次，或导出 .p12 手动导入。"
+                    : "读 SideStore 证书失败（Keychain 状态 \(status)）。"
+                return
+            }
+            let passwordQuery: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrAccount as String: "signingCertificatePassword",
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+                kSecAttrService as String: "com.kdt.livecontainer",
+                kSecAttrSynchronizable as String: kSecAttrSynchronizableAny,
+            ]
+            var passwordItem: CFTypeRef?
+            var password = ""
+            if SecItemCopyMatching(passwordQuery as CFDictionary, &passwordItem) == errSecSuccess,
+               let passwordData = passwordItem as? Data,
+               let decoded = String(data: passwordData, encoding: .utf8) {
+                password = decoded
+            }
+            applyImportedCert(data: data, password: password, source: "SideStore ")
+            return
+        }
+        guard let url = URL(string: "sidestore://certificate?callback_template=livecontainer%3A%2F%2Fcertificate%3Fcert%3D%24%28BASE64_CERT%29%26password%3D%24%28PASSWORD%29") else {
+            message = "拼不出 SideStore 回调地址，没法打开 SideStore。"
+            return
+        }
+        pendingSideStoreCallback = true
+        message = "正在打开 SideStore，在那边确认后证书会回传回来。"
+        Task {
+            let opened = await UIApplication.shared.open(url)
+            if !opened {
+                pendingSideStoreCallback = false
+                message = "打不开 SideStore（可能没装独立版 SideStore）。可以先在 SideStore 里导出 .p12，再用上面的「导入 .p12 证书」。"
+            }
+        }
+    }
+
+    /// 导入落盘统一口径：先验 Team 与本机一致（照设置页校验），
+    /// 写签名存储 + LCAppGroupID，同步钥匙串两键并读回核对，
+    /// 同步失败如实写 message（签名/导出都以签名存储为准）。
+    private func applyImportedCert(data: Data, password: String, source: String) {
+        guard let certTeam = LCUtils.getCertTeamId(withKeyData: data, password: password) else {
+            message = "\(source)证书打不开：密码不对或文件不是有效的 .p12。"
+            return
+        }
+        guard certTeam == LCSharedUtils.teamIdentifier() else {
+            message = "\(source)证书 Team（\(certTeam)）与本机签名 Team（\(LCSharedUtils.teamIdentifier() ?? "读不到")）不一致，没导入。用它签的 App 在这台设备上装不了。"
+            return
+        }
         LCUtils.appGroupUserDefault.set(data, forKey: "LCCertificateData")
-        LCUtils.appGroupUserDefault.set(importPassword, forKey: "LCCertificatePassword")
+        LCUtils.appGroupUserDefault.set(password, forKey: "LCCertificatePassword")
         LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
-        message = "证书已导入并设为当前签名证书。"
-        LCV22LogWrite("证书页：已导入 p12 并设为当前证书", category: .signing)
+        UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
+        LCKeychain.write(data, account: "host.certificate.p12")
+        LCKeychain.write(Data(password.utf8), account: "host.certificate.password")
+        let keychainOK = LCKeychain.read(account: "host.certificate.p12") == data
+            && LCKeychain.read(account: "host.certificate.password") == Data(password.utf8)
+        message = keychainOK
+            ? "\(source)证书已导入并设为当前签名证书（Team \(certTeam)）。"
+            : "\(source)证书已写入签名存储并设为当前证书（Team \(certTeam)），但钥匙串同步读回不一致；签名照常走签名存储，导出也以签名存储为准。"
+        certRefreshTick += 1
+        LCV22LogWrite("证书页：已导入\(source.isEmpty ? "" : " SideStore")证书并设为当前证书", category: .signing)
     }
 
     private func exportCurrentCert() {
-        guard let data = LCKeychain.read(account: "host.certificate.p12")
-                ?? LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData") else {
+        // 导出以签名存储为准（设置页导入只写那里时也不会导出旧的），
+        // 钥匙串只作兜底。
+        guard let data = LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData")
+                ?? LCKeychain.read(account: "host.certificate.p12") else {
             message = "没有可导出的证书。"
             return
         }
         let url = FileManager.default.temporaryDirectory
             .appendingPathComponent("certificate.p12")
-        try? data.write(to: url)
-        exportURL = url
+        do {
+            try data.write(to: url, options: .atomic)
+            exportURL = url
+        } catch {
+            message = "导出失败，写临时文件出错：\(error.localizedDescription)"
+        }
     }
 }
 

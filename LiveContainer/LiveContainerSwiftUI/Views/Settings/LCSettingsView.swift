@@ -387,6 +387,9 @@ struct LCSettingsView: View {
         LCUtils.appGroupUserDefault.set(certificateData, forKey: "LCCertificateData")
         LCUtils.appGroupUserDefault.set(certificatePassword, forKey: "LCCertificatePassword")
         LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
+        // V43: 同步钥匙串两键，与证书页导入同一口径，免得两处存储不一致。
+        LCKeychain.write(certificateData, account: "host.certificate.p12")
+        LCKeychain.write(Data(certificatePassword.utf8), account: "host.certificate.password")
         certificateDataFound = true
 
         UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
@@ -466,6 +469,9 @@ struct LCSettingsView: View {
         LCUtils.appGroupUserDefault.set(certificateData, forKey: "LCCertificateData")
         LCUtils.appGroupUserDefault.set(password, forKey: "LCCertificatePassword")
         LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
+        // V43: 同步钥匙串两键，与证书页导入同一口径，免得两处存储不一致。
+        LCKeychain.write(certificateData, account: "host.certificate.p12")
+        LCKeychain.write(Data(password.utf8), account: "host.certificate.password")
         certificateDataFound = true
     }
     
