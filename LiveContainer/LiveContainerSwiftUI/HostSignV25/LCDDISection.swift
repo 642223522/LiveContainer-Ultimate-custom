@@ -32,8 +32,7 @@ struct LCDDISection: View {
         } header: {
             Text("开发者镜像")
         } footer: {
-            Text("拉取后存本机，只拉取不等于已挂载；挂载走上面远程 JIT 区的「挂载 DDI（经隧道）」。"
-                + "删除本地 DDI 会同步清掉已挂载状态（隧道保持连接，下次带 JIT 启动重新挂）。")
+            Text("只拉取不等于已挂载。")
         }
         .onAppear { ddi.refreshState() }
     }

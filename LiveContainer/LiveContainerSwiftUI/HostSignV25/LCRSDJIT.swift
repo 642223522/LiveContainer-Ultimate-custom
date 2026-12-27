@@ -331,9 +331,7 @@ struct LCRSDSection: View {
         } header: {
             Text("远程 JIT")
         } footer: {
-            Text("idevice 引擎（隧道/DDI/attach/TXM 常驻）。"
-                + "不自动连：点上面按钮或带 JIT 启动时才连；⚡️ 发光只认隧道真连上。"
-                + "带 JIT 启动客人时宿主内 attach。")
+            Text("不自动连，点按钮或带 JIT 启动时才连。")
         }
         .cellularGuideSheet()
     }

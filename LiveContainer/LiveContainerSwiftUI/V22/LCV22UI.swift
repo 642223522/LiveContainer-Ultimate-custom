@@ -697,9 +697,7 @@ struct LCV22JITPageView: View {
                     }
                 }
             } header: { Text("JIT") } footer: {
-                Text("多任务（pid）JIT 只支持内置 JIT、StikDebug、StosDebug（含另一个缝合怪版）；"
-                    + "SideStore、JitStreamer-EB、SideJITServer 不支持多任务，选了会在多任务启动时直接报错，"
-                    + "不会偷偷改走 StikDebug。")
+                Text("多任务 JIT 只支持内置 JIT、StikDebug、StosDebug。")
             }
             Section {
                 NavigationLink { LCV22JITScriptsView() } label: {
@@ -716,8 +714,8 @@ struct LCV22JITPageView: View {
                 .disabled(jitEnabler == .BuiltInScript)
             } footer: {
                 Text(jitEnabler == .BuiltInScript
-                     ? "当前启动器是内置 JIT：脚本不执行，脚本入口已禁用。脚本仅在启动器为 StikDebug / StosDebug（含另一个缝合怪版）时生效。"
-                     : "脚本仅在启动器为 StikDebug / StosDebug（含另一个缝合怪版）时生效；内置 JIT 不执行脚本。")
+                     ? "内置 JIT 不执行脚本，入口已禁用。"
+                     : "脚本仅 StikDebug / StosDebug 生效。")
             }
             // V24: patches do NOT live in the ⚡️ page — they are
             // the top-toolbar module next to ⚡️.

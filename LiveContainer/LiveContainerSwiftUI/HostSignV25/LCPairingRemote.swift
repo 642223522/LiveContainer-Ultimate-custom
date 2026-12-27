@@ -556,9 +556,7 @@ struct LCChannelCheckSection: View {
         } header: {
             Text("回环双通道检测")
         } footer: {
-            Text("⚡️ 发光只认内置 JIT 隧道真连上（远程 JIT 区连接成功）；"
-                + "本区探口只说明经典回环口通不通，不点亮 ⚡️。"
-                + "探测只证明口有监听，不证明配对一定能装机/续签。")
+            Text("⚡️ 发光只认隧道真连上。")
         }
         // V30: 进页不自动探口，点「检测双通道」才测。
     }
@@ -630,9 +628,7 @@ struct LCPairingSection: View {
         } header: {
             Text("设备配对（双槽：经典 + 远程）")
         } footer: {
-            Text("经典与远程两份同时保存、互不覆盖，各自导入/删除。"
-                + "原始文件只存钥匙串，界面只显示键名，凭证内容不进日志。"
-                + "通道检测在 ⚡️ 页。")
+            Text("经典与远程两份同时保存、互不覆盖。")
         }
         .fileImporter(
             isPresented: Binding(get: { importTarget != nil },

@@ -254,7 +254,7 @@ struct LCHostSignView: View {
         } header: {
             Text("登录")
         } footer: {
-            Text("走公共 Anisette 节点（默认 iLoader，其次 jkcoxson，不用 Gnoix 官方节点）。身份被 Apple 拒绝（-29004）会自动换新身份重试，每台服务器最多 20 个、最多两台；试通的身份保存复用。")
+            Text("公共 Anisette 节点，身份被拒会自动换新重试。")
         }
     }
 
@@ -341,11 +341,6 @@ struct LCHostSignView: View {
             }
         }
 
-        Section {
-            Text("自动刷新不开，只手动（点「本机已签应用」右边的刷新图标）：只换新描述文件原地刷新，不重装。登出只清会话票据，试通身份与签名证书保留，重登直接复用。")
-                .font(.caption)
-                .foregroundColor(.secondary)
-        }
     }
 
 }
@@ -417,7 +412,7 @@ struct LCAnisetteNodeListView: View {
         } header: {
             Text("Anisette 节点")
         } footer: {
-            Text("公开清单 26 个节点（servers.sidestore.io 清单 22 个 + iLoader/StikStore 等），默认 iLoader → jkcoxson，健康活的优先、自动换活；Android ADI 节点（含 ani.sidestore.io 家族）Apple 会拒票据，默认不选，只能手动固定。自定义节点填地址保存，参与检测与轮换，左滑删除。身份重试最多两台服务器各 20 个。")
+            Text("点一行固定该节点；Android ADI 节点默认不选。自定义节点左滑删除。")
         }
         }
         .task { await pool.checkHealth() }
@@ -484,7 +479,7 @@ private struct LCTwoFactorSheet: View {
                     } header: {
                         Text("验证码发到哪里")
                     } footer: {
-                        Text("选完才发送。受信任设备会弹出 Apple 的验证码窗口；短信/语音发到账号的受信任电话。")
+                        Text("选完才发送。")
                     }
                 }
                 Section {
@@ -1152,7 +1147,7 @@ private struct LCDevAppIDDetailView: View {
             } header: {
                 Text("权限")
             } footer: {
-                Text("开关走门户 updateAppId；免费账号有些权限 Apple 不给开，开了报错会在上面显示。改完描述文件要重新生成才生效。")
+                Text("改完重新生成描述文件才生效。")
             }
             let unknownKeys = current.features.keys
                 .filter { key in !LCDevCapability.allCases.contains { $0.key == key } }
@@ -1541,7 +1536,7 @@ struct LCJITLessSectionView: View {
         } header: {
             Text("lc.settings.jitLess".loc)
         } footer: {
-            Text("登录后生成的证书会自动同步到这里，免 JIT 模式直接用同一张，不用再手动导入。也可以手动导入别的证书。")
+            Text("登录生成的证书自动同步到这里。")
         }
         .onAppear { certificateDataFound = LCUtils.certificateData() != nil }
         .alert("lc.common.error".loc, isPresented: $errorShow) {
