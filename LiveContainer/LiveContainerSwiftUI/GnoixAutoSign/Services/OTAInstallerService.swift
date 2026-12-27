@@ -7,8 +7,8 @@ import AVFoundation
 import Darwin
 
 /// 极速音频后台保活引擎 (Feather / ForgeSign / SideStore 行业成熟方案)
-public final class InstallKeepAlive {
-    public static let shared = InstallKeepAlive()
+public final class GnoixInstallKeepAlive {
+    public static let shared = GnoixInstallKeepAlive()
     
     private let engine = AVAudioEngine()
     private var samplePhase: Float = 0.0
@@ -59,9 +59,9 @@ public final class InstallKeepAlive {
                 }
                 self.engine.mainMixerNode.outputVolume = 0.05
                 try self.engine.start()
-                NSLog("[InstallKeepAlive] 🔊 突破静音检测的后台音频保活引擎启动成功")
+                NSLog("[GnoixInstallKeepAlive] 🔊 突破静音检测的后台音频保活引擎启动成功")
             } catch {
-                NSLog("[InstallKeepAlive] ⚠️ 启动保活失败: %@", error.localizedDescription)
+                NSLog("[GnoixInstallKeepAlive] ⚠️ 启动保活失败: %@", error.localizedDescription)
                 self.isActive = false
             }
         }
@@ -93,7 +93,7 @@ public final class InstallKeepAlive {
             guard let self else { return }
             self.engine.stop()
             try? AVAudioSession.sharedInstance().setActive(false)
-            NSLog("[InstallKeepAlive] ⏹ 后台音频保活已停止")
+            NSLog("[GnoixInstallKeepAlive] ⏹ 后台音频保活已停止")
         }
     }
 }
@@ -796,7 +796,7 @@ public final class OTAInstallerService: ObservableObject {
         if !isHost {
             if isFullFile {
                 DispatchQueue.main.asyncAfter(deadline: .now() + 30) { [weak self] in
-                    InstallKeepAlive.shared.stop()
+                    GnoixInstallKeepAlive.shared.stop()
                     self?.endBackgroundKeepAlive()
                 }
             }
@@ -1096,7 +1096,7 @@ public final class OTAInstallerService: ObservableObject {
         }
         
         // 开启后台双重保活
-        InstallKeepAlive.shared.start()
+        GnoixInstallKeepAlive.shared.start()
         beginBackgroundKeepAlive()
         
         let ts = Int(Date().timeIntervalSince1970)
