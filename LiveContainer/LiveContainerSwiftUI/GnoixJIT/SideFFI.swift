@@ -67,6 +67,44 @@ enum SideFFI {
     static let misagentConnectRsd: FnConnectRsd? = loadIDevice("misagent_connect_rsd")
     static let misagentInstall: FnMisagentInstall? = loadIDevice("misagent_install")
     static let misagentClientFree: FnInstallationProxyClientFree? = loadIDevice("misagent_client_free")
+    // MARK: - 缝合怪 V52 Gnoix AutoSign 补回符号（声明照 Gnoix 原文）
+    struct RawAfcFileInfo {
+        var size: Int = 0
+        var blocks: Int = 0
+        var creation: Int64 = 0
+        var modified: Int64 = 0
+        var st_nlink: UnsafeMutablePointer<CChar>? = nil
+        var st_ifmt: UnsafeMutablePointer<CChar>? = nil
+        var st_link_target: UnsafeMutablePointer<CChar>? = nil
+    }
+    typealias FnAfcListDirectory = @convention(c) (OpaquePointer, UnsafePointer<CChar>, UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?>, UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnAfcGetFileInfo = @convention(c) (OpaquePointer, UnsafePointer<CChar>, UnsafeMutableRawPointer) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnAfcFileInfoFree = @convention(c) (UnsafeMutableRawPointer) -> Void
+    typealias FnAfcFileReadEntire = @convention(c) (OpaquePointer, UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>, UnsafeMutablePointer<Int>) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnAfcFileReadDataFree = @convention(c) (UnsafeMutablePointer<UInt8>?, Int) -> Void
+    typealias FnIdeviceOuterSliceFree = @convention(c) (UnsafeMutableRawPointer?, Int) -> Void
+    typealias FnHouseArrestConnectRsd = @convention(c) (OpaquePointer, OpaquePointer, UnsafeMutablePointer<OpaquePointer?>) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnHouseArrestVend = @convention(c) (OpaquePointer, UnsafePointer<CChar>, UnsafeMutablePointer<OpaquePointer?>) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnHouseArrestFree = @convention(c) (OpaquePointer) -> Void
+    typealias FnMisagentRemove = @convention(c) (OpaquePointer, UnsafePointer<CChar>?) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnMisagentCopyAll = @convention(c) (OpaquePointer, UnsafeMutablePointer<UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?>?, UnsafeMutablePointer<UnsafeMutablePointer<Int>?>?, UnsafeMutablePointer<Int>?) -> UnsafeMutablePointer<IdeviceFfiError>?
+    typealias FnMisagentFreeProfiles = @convention(c) (UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>?, UnsafeMutablePointer<Int>?, Int) -> Void
+    typealias FnInstallationProxyUninstall = @convention(c) (OpaquePointer, UnsafePointer<CChar>?, OpaquePointer?) -> UnsafeMutablePointer<IdeviceFfiError>?
+    static let afcListDirectory: FnAfcListDirectory? = loadIDevice("afc_list_directory")
+    static let afcGetFileInfo: FnAfcGetFileInfo? = loadIDevice("afc_get_file_info")
+    static let afcFileInfoFree: FnAfcFileInfoFree? = loadIDevice("afc_file_info_free")
+    static let afcFileReadEntire: FnAfcFileReadEntire? = loadIDevice("afc_file_read_entire")
+    static let afcFileReadDataFree: FnAfcFileReadDataFree? = loadIDevice("afc_file_read_data_free")
+    static let ideviceOuterSliceFree: FnIdeviceOuterSliceFree? = loadIDevice("idevice_outer_slice_free")
+    static let houseArrestConnectRsd: FnHouseArrestConnectRsd? = loadIDevice("house_arrest_client_connect_rsd")
+    static let houseArrestVendContainer: FnHouseArrestVend? = loadIDevice("house_arrest_vend_container")
+    static let houseArrestVendDocuments: FnHouseArrestVend? = loadIDevice("house_arrest_vend_documents")
+    static let houseArrestFree: FnHouseArrestFree? = loadIDevice("house_arrest_client_free")
+    static let misagentRemove: FnMisagentRemove? = loadIDevice("misagent_remove")
+    static let misagentCopyAll: FnMisagentCopyAll? = loadIDevice("misagent_copy_all")
+    static let misagentFreeProfiles: FnMisagentFreeProfiles? = loadIDevice("misagent_free_profiles")
+    static let installationProxyUninstall: FnInstallationProxyUninstall? = loadIDevice("installation_proxy_uninstall")
+
     // MARK: - lockdownd heartbeat 符号 (CoreDeviceProxy 必需)
     // loopback VPN 过来的 lockdownd 连接会被系统当成网络 host，必须持续回答 Marco/Polo；
     // 否则 CoreDeviceProxy 完成 TLS 后会在 tunnel 请求上被直接挂断。

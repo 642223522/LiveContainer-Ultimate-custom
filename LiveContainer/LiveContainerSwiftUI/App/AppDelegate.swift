@@ -100,7 +100,7 @@ class SceneDelegate: NSObject, UIWindowSceneDelegate, ObservableObject { // Make
 
 public class ViewAppIntentHandler: NSObject, ViewAppIntentHandling
 {
-    public func provideAppOptionsCollection(for intent: ViewAppIntent, with completion: @escaping (INObjectCollection<App>?, Error?) -> Void)
+    public func provideAppOptionsCollection(for intent: ViewAppIntent, with completion: @escaping (INObjectCollection<LiveContainerSwiftUI.App>?, Error?) -> Void)
     {
         completion(INObjectCollection(items:[]), nil)
     }

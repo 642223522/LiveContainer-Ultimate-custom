@@ -129,7 +129,7 @@ extension SideRemoteInstallerService {
                     guard let validClient = lockdownClient else {
                         throw fail("原生 Lockdown misagent 句柄为空")
                     }
-                    defer { _ = SideFFI.misagentClientFree(validClient) }
+                    defer { _ = SideFFI.misagentClientFree?(validClient) }
 
                     try installProfileUsingMisagentClient(validClient, profileData: profileData, pairing: pairing, channelLabel: "Lockdown") {
                         var cc: OpaquePointer? = nil
@@ -152,17 +152,17 @@ extension SideRemoteInstallerService {
         // 2. 回退 RSD misagent（或纯 RemotePairing 凭证直走此分支）
         NSLog("[SideRemoteInstaller] 正在通过 RSD 建立 misagent 会话...")
         let client = try connectSubServiceWithAutoHeal(pairing: pairing, serviceName: "misagent") { adapter, handshake, outClient in
-            SideFFI.misagentConnectRsd(adapter, handshake, outClient)
+            SideFFI.misagentConnectRsd?(adapter, handshake, outClient)
         }
         guard let adapter = self.adapter, let handshake = self.handshake else {
-            _ = SideFFI.misagentClientFree(client)
+            _ = SideFFI.misagentClientFree?(client)
             throw fail("RemotePairing CDTunnel 隧道未建立")
         }
-        defer { _ = SideFFI.misagentClientFree(client) }
+        defer { _ = SideFFI.misagentClientFree?(client) }
 
         try installProfileUsingMisagentClient(client, profileData: profileData, pairing: pairing, channelLabel: "RSD") {
             var cc: OpaquePointer? = nil
-            if SideFFI.misagentConnectRsd(adapter, handshake, &cc) == nil {
+            if SideFFI.misagentConnectRsd?(adapter, handshake, &cc) == nil {
                 return cc
             }
             return nil
@@ -175,7 +175,7 @@ extension SideRemoteInstallerService {
         var resolvedClient: OpaquePointer? = nil
         defer {
             if let c = resolvedClient {
-                _ = SideFFI.misagentClientFree(c)
+                _ = SideFFI.misagentClientFree?(c)
             }
             if let p = lockdownProvider {
                 SideFFI.ideviceProviderFree(p)
@@ -208,7 +208,7 @@ extension SideRemoteInstallerService {
 
         if resolvedClient == nil {
             resolvedClient = try connectSubServiceWithAutoHeal(pairing: pairing, serviceName: "misagent") { adapter, handshake, outClient in
-                SideFFI.misagentConnectRsd(adapter, handshake, outClient)
+                SideFFI.misagentConnectRsd?(adapter, handshake, outClient)
             }
         }
 
@@ -220,7 +220,7 @@ extension SideRemoteInstallerService {
         var outLens: UnsafeMutablePointer<Int>? = nil
         var count: Int = 0
         
-        let copyErr = SideFFI.misagentCopyAll(client, &outProfiles, &outLens, &count)
+        let copyErr = SideFFI.misagentCopyAll?(client, &outProfiles, &outLens, &count)
         try check(copyErr, "misagent_copy_all 获取描述文件列表失败")
         
         guard count > 0, let profiles = outProfiles, let lens = outLens else {
@@ -228,7 +228,7 @@ extension SideRemoteInstallerService {
             return []
         }
         defer {
-            SideFFI.misagentFreeProfiles(profiles, lens, count)
+            SideFFI.misagentFreeProfiles?(profiles, lens, count)
         }
         
         var results: [Data] = []
@@ -312,12 +312,12 @@ extension SideRemoteInstallerService {
             if usedLockdown, let provider = lockdownProvider, let lockdownMisagentFn = SideFFI.misagentConnect {
                 connectOK = (lockdownMisagentFn(provider, &client) == nil)
             } else if let adapter = self.adapter, let handshake = self.handshake {
-                connectOK = (SideFFI.misagentConnectRsd(adapter, handshake, &client) == nil)
+                connectOK = (SideFFI.misagentConnectRsd?(adapter, handshake, &client) == nil)
             } else {
                 connectOK = false
             }
             if connectOK, let client = client {
-                defer { _ = SideFFI.misagentClientFree(client) }
+                defer { _ = SideFFI.misagentClientFree?(client) }
                 if let removeFn = SideFFI.misagentRemove {
                     let profiles = try await fetchInstalledProfiles(pairing: pairing)
                     for pData in profiles {
@@ -583,5 +583,106 @@ extension SideRemoteInstallerService {
 
         NSLog("[SideRemoteInstaller] ✅ 已还原应用《%@》沙盒数据 (%d 个文件, fullContainer=%@)", bundleID, restoredCount, isFullContainer ? "YES" : "NO")
         return restoredCount
+    }
+
+    private func installProfileUsingMisagentClient(
+        _ client: OpaquePointer,
+        profileData: Data,
+        pairing: PairingFile,
+        channelLabel: String,
+        reconnectCleanClient: () -> OpaquePointer?
+    ) throws {
+        // 解析描述文件元数据与设备白名单（仅解析一次，供日志与安装后清理复用）
+        var targetUUID: String? = nil
+        var targetAppId: String? = nil
+        if let plistData = SigningEngine.shared.extractPlistFromMobileProvision(profileData),
+           let plist = (try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil)) as? [String: Any] {
+            let devs = plist["ProvisionedDevices"] as? [String] ?? []
+            let uuid = plist["UUID"] as? String ?? "未知"
+            let appID = (plist["Entitlements"] as? [String: Any])?["application-identifier"] as? String ?? "未知"
+            let certs = plist["DeveloperCertificates"] as? [Data] ?? []
+            targetUUID = plist["UUID"] as? String
+            targetAppId = (plist["Entitlements"] as? [String: Any])?["application-identifier"] as? String
+            NSLog("[SideRemoteInstaller] 准备注入描述文件 (%@): UUID=%@, AppID=%@, 包含证书数=%ld, 包含授权设备数=%ld", channelLabel, uuid, appID, certs.count, devs.count)
+            if !devs.isEmpty && !devs.contains(where: { $0.caseInsensitiveCompare(pairing.udid) == .orderedSame }) {
+                NSLog("[SideRemoteInstaller] ⚠️ 严重警告：待注入描述文件的设备白名单中不包含当前真机设备 (UDID: %@)！这会导致系统拒绝安装并报 0xe8008015", pairing.udid)
+            }
+        }
+
+        // 第一步：先直接注入新描述文件；失败则立刻抛出，绝不删除设备上当前可用的旧描述文件。
+        NSLog("[SideRemoteInstaller] %@ misagent 会话就绪，正在注入 7 天描述文件 (大小: %d 字节)...", channelLabel, profileData.count)
+        guard let installFn = SideFFI.misagentInstall else {
+            throw fail("底层 IDevice 框架中未找到 misagent_install 符号")
+        }
+
+        let installErr = profileData.withUnsafeBytes { rawBuf -> UnsafeMutablePointer<IdeviceFfiError>? in
+            guard let baseAddress = rawBuf.baseAddress?.assumingMemoryBound(to: UInt8.self) else {
+                return nil
+            }
+            return installFn(client, baseAddress, profileData.count)
+        }
+
+        try check(installErr, "misagent 描述文件安装失败")
+        NSLog("[SideRemoteInstaller] 🎉 7 天描述文件成功通过 %@ misagent 注入 iOS 系统！", channelLabel)
+
+        // 第二步（善后）：仅在新描述文件安装成功后，清理同 AppId 的旧描述文件与过期描述文件。
+        // 严格跳过 targetUUID，避免误删刚安装好的新描述文件；清理失败仅记录警告，不影响已成功的注入结果。
+        if let removeFn = SideFFI.misagentRemove {
+            var cleanClient: OpaquePointer? = nil
+            let cleanupClient: OpaquePointer
+            if let cc = reconnectCleanClient() {
+                cleanClient = cc
+                cleanupClient = cc
+            } else {
+                NSLog("[SideRemoteInstaller] ⚠️ 后置清理未能建立独立 misagent 会话，复用当前会话尝试清理旧描述文件")
+                cleanupClient = client
+            }
+            defer {
+                if let cc = cleanClient {
+                    _ = SideFFI.misagentClientFree?(cc)
+                }
+            }
+
+            var outProfiles: UnsafeMutablePointer<UnsafeMutablePointer<UInt8>?>? = nil
+            var outLens: UnsafeMutablePointer<Int>? = nil
+            var count: Int = 0
+            let copyErr = SideFFI.misagentCopyAll?(cleanupClient, &outProfiles, &outLens, &count)
+            if copyErr == nil, count > 0, let profiles = outProfiles, let lens = outLens {
+                defer { SideFFI.misagentFreeProfiles?(profiles, lens, count) }
+                for i in 0..<count {
+                    if let p = profiles[i], lens[i] > 0 {
+                        let existData = Data(bytes: p, count: lens[i])
+                        if let plistData = SigningEngine.shared.extractPlistFromMobileProvision(existData),
+                           let plist = (try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil)) as? [String: Any] {
+                            let existUUID = plist["UUID"] as? String ?? ""
+                            // 严格跳过刚安装的新描述文件
+                            if existUUID.isEmpty || (targetUUID != nil && existUUID == targetUUID!) {
+                                continue
+                            }
+                            let expDate = plist["ExpirationDate"] as? Date
+                            let isExpired = expDate != nil && expDate! < Date()
+
+                            var isSameAppId = false
+                            if let targetAppId = targetAppId,
+                               let ent = plist["Entitlements"] as? [String: Any],
+                               let existAppId = ent["application-identifier"] as? String,
+                               existAppId == targetAppId {
+                                isSameAppId = true
+                            }
+
+                            if isSameAppId || isExpired {
+                                NSLog("[SideRemoteInstaller] 安装后清理旧/过期描述文件 UUID: %@ (同AppId: %d, 已过期: %d)",
+                                      existUUID, isSameAppId ? 1 : 0, isExpired ? 1 : 0)
+                                if let rmErr = ffiError(removeFn(cleanupClient, existUUID.cString(using: .utf8)), "移除旧描述文件失败") {
+                                    NSLog("[SideRemoteInstaller] ⚠️ 清理旧描述文件 %@ 失败（不影响已注入的新描述文件）: %@", existUUID, rmErr.description)
+                                }
+                            }
+                        }
+                    }
+                }
+            } else if let err = ffiError(copyErr, "枚举旧描述文件失败") {
+                NSLog("[SideRemoteInstaller] ⚠️ 后置清理枚举描述文件失败（不影响已注入的新描述文件）: %@", err.description)
+            }
+        }
     }
 }

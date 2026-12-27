@@ -243,8 +243,8 @@ public final class InstallKeepAlive {
 public final class SideRemoteInstallerService {
     public static let shared = SideRemoteInstallerService()
     
-    private var adapter: OpaquePointer?
-    private var handshake: OpaquePointer?
+    var adapter: OpaquePointer?
+    var handshake: OpaquePointer?
     /// CoreDeviceProxy 隧道期间必须持续回答 lockdownd 的 Marco/Polo，否则系统会挂断隧道。
     private var heartbeat: LockdownHeartbeat?
     /// RemotePairing RSD 调试通道期间保持轻量 Marco/Polo 心跳，防止长时调试（如模拟器 JIT）被 remoted/lockdownd 挂断。
@@ -605,7 +605,7 @@ public final class SideRemoteInstallerService {
         public var description: String { errorDescription ?? "" }
     }
     
-    private func ffiError(_ err: UnsafeMutablePointer<IdeviceFfiError>?, _ fallback: String) -> FFIError? {
+    func ffiError(_ err: UnsafeMutablePointer<IdeviceFfiError>?, _ fallback: String) -> FFIError? {
         guard let err = err else { return nil }
         let rawAddr = UInt(bitPattern: err)
         // 在 64 位 iOS 上，合法堆对象内存地址位于 0x100000000 以上 (4GB 以上)
@@ -622,11 +622,11 @@ public final class SideRemoteInstallerService {
         return FFIError(code: code, subCode: sub, message: msg.isEmpty ? fallback : msg)
     }
     
-    private func check(_ err: UnsafeMutablePointer<IdeviceFfiError>?, _ fallback: String) throws {
+    func check(_ err: UnsafeMutablePointer<IdeviceFfiError>?, _ fallback: String) throws {
         if let error = ffiError(err, fallback) { throw error }
     }
     
-    private func fail(_ message: String) -> FFIError {
+    func fail(_ message: String) -> FFIError {
         return FFIError(code: -1, subCode: 0, message: message)
     }
 
@@ -1479,7 +1479,7 @@ public final class SideRemoteInstallerService {
         throw finalError
     }
 
-    private func connectSubServiceWithAutoHeal(
+    func connectSubServiceWithAutoHeal(
         pairing: PairingFile,
         serviceName: String,
         connector: (OpaquePointer, OpaquePointer, UnsafeMutablePointer<OpaquePointer?>) -> UnsafeMutablePointer<IdeviceFfiError>?
@@ -2202,7 +2202,7 @@ public final class SideRemoteInstallerService {
     }
 
     /// 建立传统 Lockdown (62078) Provider 句柄，专供 iOS 16 ~ 17.3.1 等未开放 CoreDeviceProxy 的系统直连 misagent 服务
-    private func createLockdownProvider(pairing: PairingFile, forceRefreshHeartbeat: Bool = false) throws -> OpaquePointer {
+    func createLockdownProvider(pairing: PairingFile, forceRefreshHeartbeat: Bool = false) throws -> OpaquePointer {
         guard pairing.hasLockdownCredentials else {
             throw fail("配对文件不含传统 Lockdown 证书")
         }
