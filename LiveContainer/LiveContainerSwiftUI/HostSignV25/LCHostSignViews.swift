@@ -182,6 +182,7 @@ struct LCHostSignView: View {
             }
         }
         .onDisappear { sign.idPageVisible = false }
+        .cellularGuideSheet()
         .onChange(of: sign.certLimitNonce) { nonce in
             guard nonce != handledCertLimitNonce else { return }
             handledCertLimitNonce = nonce

@@ -727,6 +727,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 LCOtaInstallSheet()
             }
         )
+        .background(EmptyView().cellularGuideSheet())
         .alert("ID 签名安装", isPresented: Binding(
             get: { idSignMessage != nil },
             set: { if !$0 { idSignMessage = nil } }

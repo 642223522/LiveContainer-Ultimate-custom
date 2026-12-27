@@ -79,6 +79,10 @@ final class LCRSDJITManager: ObservableObject {
     @discardableResult
     func connect() async -> Bool {
         if isConnected { return true }
+        guard await LCCellularGuide.shared.prepareIfNeeded(action: "JIT 启用") else {
+            state = .failed("已取消（蜂窝模式引导未完成）")
+            return false
+        }
         if state == .connecting || state == .mounting { return false }
         if case .attaching = state { return false }
         let gen = generation
@@ -122,6 +126,12 @@ final class LCRSDJITManager: ObservableObject {
 
     @discardableResult
     func mountDDI() async -> Bool {
+        if !mounted {
+            guard await LCCellularGuide.shared.prepareIfNeeded(action: "JIT 启用") else {
+                state = .failed("已取消（蜂窝模式引导未完成）")
+                return false
+            }
+        }
         if mounted {
             // 早退也同步状态：mounted 标记在、state 却停在
             // connected/failed 时 UI 会谎报未挂载。
@@ -310,5 +320,160 @@ struct LCRSDSection: View {
                 + "不自动连：点上面按钮或带 JIT 启动时才连；⚡️ 发光只认隧道真连上。"
                 + "带 JIT 启动客人时宿主内 attach。")
         }
+        .cellularGuideSheet()
     }
+}
+
+// MARK: - V46 蜂窝模式引导（飞行模式切换绕过）
+//
+// 蜂窝下 iOS 不接受回环 VPN 新连接（SideInstaller 同款问题）：
+// 开飞行模式 → 隧道（Surge reflect / LocalDevVPN / 任意回环
+// 隧道软件）连上 → 关飞行恢复蜂窝 → 继续。认隧道真连通
+// （10.7.0.1 lockdownd/RSD 口可达），不认软件名。Wi-Fi 或
+// 隧道已通时不打扰。ID 签名安装/手动刷新/JIT 连接三处共用。
+
+import Network
+
+@MainActor
+final class LCCellularGuide: ObservableObject {
+    static let shared = LCCellularGuide()
+
+    enum Step: Equatable {
+        case airplaneOn    // 等用户开飞行模式
+        case tunnelUp      // 等隧道连上
+        case airplaneOff   // 等关飞行恢复蜂窝
+    }
+
+    @Published private(set) var presenting = false
+    @Published private(set) var step: Step = .airplaneOn
+    @Published private(set) var actionName = ""
+
+    private var continuation: CheckedContinuation<Bool, Never>?
+    private var pollTask: Task<Void, Never>?
+    private let monitor = NWPathMonitor()
+    private let monitorQueue = DispatchQueue(label: "LCV46.cellular.guide")
+
+    private init() { monitor.start(queue: monitorQueue) }
+
+    /// 隧道真连通：回环 lockdownd(62078) 或 RSD(49152) 任一可达。
+    nonisolated static func tunnelReachable() -> Bool {
+        LoopbackVPNManager.isHostPortReachable(
+            host: "10.7.0.1", ports: [62078, 49152], timeoutSeconds: 0.6)
+    }
+
+    private var pathSatisfied: Bool { monitor.currentPath.status == .satisfied }
+    private var onCellular: Bool { monitor.currentPath.usesInterfaceType(.cellular) }
+
+    /// 蜂窝且隧道没通才引导；返回 false 表示用户取消，调用方停。
+    func prepareIfNeeded(action: String) async -> Bool {
+        guard CellularNetworkChecker.shared.isNoWiFi else { return true }
+        if await Task.detached(priority: .userInitiated, operation: { Self.tunnelReachable() }).value {
+            return true
+        }
+        guard continuation == nil else { return false }
+        actionName = action
+        step = .airplaneOn
+        presenting = true
+        LCV22LogWrite("蜂窝模式引导开始：\(action)（隧道未通，走飞行模式切换）", category: .jit)
+        return await withCheckedContinuation { cont in
+            continuation = cont
+            pollTask = Task { [weak self] in
+                while !Task.isCancelled {
+                    try? await Task.sleep(nanoseconds: 1_000_000_000)
+                    guard let self else { return }
+                    await self.advance()
+                }
+            }
+        }
+    }
+
+    private func advance() async {
+        switch step {
+        case .airplaneOn:
+            // 飞行模式开：网络路径不再 satisfied（蜂窝+Wi-Fi 都断，
+            // 回环隧道接口不算 satisfied 的主路径时也可能仍
+            // satisfied——同时认隧道已通直接跳下一步）。
+            if !pathSatisfied {
+                step = .tunnelUp
+            } else if await Task.detached(priority: .userInitiated,
+                                            operation: { Self.tunnelReachable() }).value {
+                step = .airplaneOff
+            }
+        case .tunnelUp:
+            if await Task.detached(priority: .userInitiated,
+                                    operation: { Self.tunnelReachable() }).value {
+                step = .airplaneOff
+                LCV22LogWrite("蜂窝模式引导：隧道已连上，等关飞行模式", category: .jit)
+            }
+        case .airplaneOff:
+            if pathSatisfied && (onCellular || !CellularNetworkChecker.shared.isNoWiFi) {
+                finish(true)
+            }
+        }
+    }
+
+    func cancel() { finish(false) }
+
+    private func finish(_ ok: Bool) {
+        pollTask?.cancel()
+        pollTask = nil
+        presenting = false
+        LCV22LogWrite("蜂窝模式引导\(ok ? "完成，继续" : "被用户取消")：\(actionName)",
+                      category: .jit)
+        continuation?.resume(returning: ok)
+        continuation = nil
+    }
+}
+
+struct LCCellularGuideSheet: View {
+    @ObservedObject private var guide = LCCellularGuide.shared
+
+    var body: some View {
+        VStack(spacing: 16) {
+            Image(systemName: "airplane.circle.fill")
+                .font(.system(size: 44))
+                .foregroundColor(.orange)
+            Text("蜂窝模式：\(guide.actionName)")
+                .font(.headline)
+            Text(stepText)
+                .font(.subheadline)
+                .multilineTextAlignment(.center)
+            ProgressView()
+            Text("隧道软件不限（Surge 回环 / LocalDevVPN 都行），以隧道真连通为准。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+                .multilineTextAlignment(.center)
+            Button("取消", role: .cancel) { guide.cancel() }
+        }
+        .padding(24)
+        .interactiveDismissDisabled()
+    }
+
+    private var stepText: String {
+        switch guide.step {
+        case .airplaneOn:
+            return "第 1 步：在控制中心打开飞行模式。蜂窝下系统不接受回环隧道新连接，先断开蜂窝隧道才能连上。"
+        case .tunnelUp:
+            return "第 2 步：保持飞行模式，打开你的隧道软件（Surge 回环 / LocalDevVPN）连上，正在检测隧道…"
+        case .airplaneOff:
+            return "第 3 步：隧道已连上。关闭飞行模式恢复蜂窝，检测到蜂窝回来就自动继续。"
+        }
+    }
+}
+
+/// 挂引导弹窗的修饰器：ID 页 / 容器页 / ⚡️区共用。
+struct LCCellularGuidePresenter: ViewModifier {
+    @ObservedObject private var guide = LCCellularGuide.shared
+    func body(content: Content) -> some View {
+        content.sheet(isPresented: Binding(
+            get: { guide.presenting },
+            set: { if !$0 { guide.cancel() } }
+        )) {
+            LCCellularGuideSheet()
+        }
+    }
+}
+
+extension View {
+    func cellularGuideSheet() -> some View { modifier(LCCellularGuidePresenter()) }
 }

@@ -473,6 +473,10 @@ final class LCHostSignManager: ObservableObject {
     func startManualRefresh() {
         guard !busy else { return }
         pipelineTask = Task { [weak self] in
+            guard await LCCellularGuide.shared.prepareIfNeeded(action: "手动刷新签名") else {
+                self?.pipelineTask = nil
+                return
+            }
             await self?.refreshIfNeeded(force: true)
             self?.pipelineTask = nil
         }
@@ -528,15 +532,24 @@ final class LCHostSignManager: ObservableObject {
         lastError = nil
         pipelineOwner = .appList
         statusText = "正在准备 ID 签名安装…"
-        pipelineStage = statusText
+        // pipelineStage 等蜂窝引导过完再设，免得容器页进度窗
+        // 与引导窗两个 sheet 互相吞呈现。
         pipelineTask = Task { [weak self] in
             guard let self else { return }
+            guard await LCCellularGuide.shared.prepareIfNeeded(action: "ID 签名安装") else {
+                self.busy = false
+                self.statusText = nil
+                self.pipelineStage = nil
+                self.pipelineTask = nil
+                return
+            }
             defer {
                 self.busy = false
                 self.statusText = nil
                 self.pipelineStage = nil
                 self.pipelineTask = nil
             }
+            self.pipelineStage = self.statusText
             do {
                 let anisette = try await LCAnisetteV3.shared.fetchHeaders()
                 let result = try await LCDesktopSignPipeline.installIPA(
