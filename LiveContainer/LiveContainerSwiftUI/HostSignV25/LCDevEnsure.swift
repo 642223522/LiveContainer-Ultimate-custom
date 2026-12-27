@@ -2,8 +2,9 @@
 // ID 签名安装 / 手动刷新共用的门户 ensure 编排：
 //   ensureTeam → 证书身份校验 → ensureDevice → ensureAppID
 //   （主 app + appex）→ downloadProfile。
-// 证书身份走已导入 p12 路线（证书页导入 / SideStore 证书导入），
-// 不在本模块生成新证书私钥；p12 团队必须与登录团队一致。
+// V44 证书身份走 LCCertProvisioner 自动确保（复用本机/门户匹配
+// 证书，没有才 CSR 新申请；导入 p12 仍可复用）；证书满抛
+// .certificateLimitReached 由界面跳证书页选吊销。
 // 红线：密码/票据/证书内容/UDID 不进日志；阶段进度只报环节名。
 
 import Foundation
@@ -93,10 +94,12 @@ enum LCDevEnsure {
         }
         LCV22LogWrite("ID 签名 ensure：团队 \(team.id)（共 \(teams.count) 个）", category: .signing)
 
-        // 2) 证书身份：已导入 p12，团队必须与登录团队一致。
-        //    先于设备/App ID 注册校验，免得注册一堆才发现签不了。
-        await progress("正在检查签名证书…")
-        let identity = try loadIdentity(expectedTeamID: team.id)
+        // 2) 证书身份：V44 自动确保（复用已有/匹配，没有才生成）。
+        //    先于设备/App ID 注册，免得注册一堆才发现签不了；证书
+        //    满在这里抛 .certificateLimitReached。
+        let identity = try await LCCertProvisioner.ensureIdentity(
+            session: session, portal: portal, team: team,
+            anisette: anisette, progress: progress)
 
         // 3) 设备：UDID 取配对文件（经典/远程双槽合并）。没有
         //    配对就明说需要配对，不编 UDID。
@@ -208,30 +211,6 @@ enum LCDevEnsure {
         }
     }
 
-    /// p12 来源与证书页一致：钥匙串 host.certificate.* 优先，
-    /// 其次 app group 的 LCCertificateData/Password（设置页导入
-    /// 也写那里）。无 p12 / 团队不一致都明说，不猜。
-    private static func loadIdentity(expectedTeamID: String) throws -> LCDevSigningIdentity {
-        let data = LCKeychain.read(account: "host.certificate.p12")
-            ?? LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData")
-        guard let data, !data.isEmpty else {
-            throw LCHostSignError.server(
-                "还没有签名证书。先去「证书」页导入 .p12，或使用 SideStore 的证书（在 SideStore 里导出后到证书页导入），再来签名安装/刷新。")
-        }
-        let password = LCKeychain.read(account: "host.certificate.password")
-            .flatMap { String(data: $0, encoding: .utf8) }
-            ?? LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword")
-            ?? ""
-        guard let certTeamID = LCUtils.getCertTeamId(withKeyData: data, password: password) else {
-            throw LCHostSignError.server(
-                "已导入的证书打不开（密码不对或文件损坏），去「证书」页重新导入一次")
-        }
-        guard certTeamID == expectedTeamID else {
-            throw LCHostSignError.server(
-                "证书属于团队 \(certTeamID)，与当前登录团队 \(expectedTeamID) 不一致，签了也装不上。换同团队的证书，或换对应账号登录。")
-        }
-        return LCDevSigningIdentity(p12Data: data, password: password, teamID: certTeamID)
-    }
 }
 
 // MARK: - 已签注册表

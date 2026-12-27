@@ -1178,6 +1178,10 @@ struct LCDevCert: Identifiable, Equatable {
     let status: String?
     var serial: String? = nil
     var machineName: String? = nil
+    /// V44: 证书本体 DER（certContent），自动生成复用匹配要用。
+    var certContent: Data? = nil
+    /// V44: certificateType.maxActiveCerts（门户给的上限，可能没有）。
+    var maxActiveCerts: Int? = nil
 }
 
 /// V43: downloadTeamProvisioningProfile 拉回的完整描述文件。
@@ -1350,6 +1354,9 @@ struct LCDeveloperPortal {
             let message = (plist["userString"] as? String)
                 ?? (plist["resultString"] as? String) ?? "门户请求失败"
             LCV22LogWrite("开发者门户 \(endpoint) 失败 resultCode=\(code)", category: .signing, level: .warning)
+            // V44: 7460 = 证书数量上限（上游 cert_identity 同口径），
+            // 单独分流，界面跳证书页让用户选吊销，不自动吊销。
+            if code == 7460 { throw LCHostSignError.certificateLimitReached }
             throw LCHostSignError.server("\(message)（resultCode=\(code)）")
         }
         return plist
@@ -1606,8 +1613,29 @@ struct LCDeveloperPortal {
                       expiry: $0["expirationDate"] as? Date,
                       status: $0["status"] as? String,
                       serial: $0["serialNumber"] as? String,
-                      machineName: $0["machineName"] as? String)
+                      machineName: $0["machineName"] as? String,
+                      certContent: $0["certContent"] as? Data,
+                      maxActiveCerts: (($0["certificateType"] as? [String: Any])?["maxActiveCerts"] as? NSNumber)?.intValue)
         }
+    }
+
+    /// V44 照上游 submit_development_csr：submitDevelopmentCSR +
+    /// csrContent(PEM)/machineName/machineId(大写 UUID)，响应
+    /// certRequest.certRequestId 即新证书的 certificateId，
+    /// 再 listAllDevelopmentCerts 按 id 取 certContent。
+    func submitDevelopmentCSR(teamID: String, csrPEM: String, machineName: String,
+                              anisette: LCAnisetteHeaders) async throws -> String {
+        let plist = try await devRequest(
+            endpoint: "submitDevelopmentCSR", teamID: teamID,
+            extra: ["csrContent": csrPEM,
+                    "machineName": machineName,
+                    "machineId": UUID().uuidString.uppercased()],
+            anisette: anisette)
+        guard let request = plist["certRequest"] as? [String: Any],
+              let requestID = request["certRequestId"] as? String, !requestID.isEmpty else {
+            throw LCHostSignError.server("证书申请已提交但门户没返回 certRequestId，稍后在「证书」页确认")
+        }
+        return requestID
     }
 
     /// 上游 revoke_development_cert：revokeDevelopmentCert + serialNumber。

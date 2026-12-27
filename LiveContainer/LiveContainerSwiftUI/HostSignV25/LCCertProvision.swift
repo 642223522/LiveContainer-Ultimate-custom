@@ -1,0 +1,284 @@
+// LCCertProvision.swift — 缝合怪 V44
+// 登录后自动确保证书（照 SideInstaller/isideload cert_identity 口径）：
+// 本机已有可用 p12（团队一致、序列号在门户列表、未过期）直接复用；
+// 否则用本机持久私钥（钥匙串，按团队存）先在门户证书里找公钥匹配
+// 的现成证书（SideStore 交过来的也认），没有才本地生成 RSA 2048
+// 密钥对 + PKCS#10 CSR 提交 submitDevelopmentCSR，拿回 certContent
+// 与私钥打包成 p12 写现有签名存储。证书满（resultCode 7460）抛
+// .certificateLimitReached，由界面跳证书页让用户选吊销，绝不自动
+// 吊销任何现有证书。红线：私钥/证书内容/密码不进日志。
+
+import Foundation
+import Security
+
+enum LCCertProvisioner {
+
+    private static func keyAccount(teamID: String) -> String {
+        "host.certificate.key.\(teamID)"
+    }
+
+    /// 确保本机有一张可签名的证书，返回签名身份。
+    /// progress 报阶段；证书满抛 LCHostSignError.certificateLimitReached。
+    static func ensureIdentity(session: LCHostSession,
+                               portal: LCDeveloperPortal,
+                               team: LCDevTeam,
+                               anisette: LCAnisetteHeaders,
+                               progress: @escaping LCStageProgress) async throws -> LCDevSigningIdentity {
+        await progress("正在检查签名证书…")
+        let certs: [LCDevCert]
+        do {
+            certs = try await portal.listCertificates(teamID: team.id, anisette: anisette)
+        } catch {
+            // 门户列表拉不到时，本机已有同团队 p12 就先复用，不因
+            // 列表故障把能签的流程打断；没有才把错误抛出去。
+            if let local = localIdentity(expectedTeamID: team.id) {
+                LCV22LogWrite("证书确保：门户证书列表拉取失败，复用本机已有证书",
+                              category: .signing, level: .warning)
+                return local
+            }
+            throw error
+        }
+        LCV22LogWrite("证书确保：团队现有证书 \(certs.count) 张", category: .signing)
+
+        // 1) 本机 p12 复用：团队一致 + 序列号还在门户列表 + 未过期。
+        if let local = localIdentity(expectedTeamID: team.id),
+           let serial = certSerial(p12Data: local.p12Data, password: local.password),
+           let listed = certs.first(where: { normalizedSerial($0.serial) == normalizedSerial(serial) }),
+           (listed.expiry ?? .distantFuture) > Date() {
+            LCV22LogWrite("证书确保：复用本机已有证书", category: .signing)
+            return local
+        }
+
+        // 2) 本机持久私钥：门户里有公钥匹配的现成证书直接拿来用
+        //    （不新申请、不占名额）；匹配的已过期则走新申请。
+        let privateKey = try loadOrGeneratePrivateKey(teamID: team.id)
+        if let matched = matchingCertificate(privateKey: privateKey, in: certs),
+           (matched.expiry ?? .distantFuture) > Date(),
+           let content = matched.certContent {
+            let identity = try store(certDER: content, privateKey: privateKey, teamID: team.id)
+            LCV22LogWrite("证书确保：复用门户里与本机私钥匹配的证书", category: .signing)
+            return identity
+        }
+
+        // 3) 新申请：CSR 提交。满了（7460）由 devRequest 抛
+        //    .certificateLimitReached，界面跳证书页选吊销。
+        await progress("正在生成签名证书…")
+        let csr = try makeCSR(privateKey: privateKey)
+        let requestID = try await portal.submitDevelopmentCSR(
+            teamID: team.id, csrPEM: csr, machineName: "FengHeGuai", anisette: anisette)
+        let refreshed = try await portal.listCertificates(teamID: team.id, anisette: anisette)
+        guard let issued = refreshed.first(where: { $0.id == requestID }),
+              let content = issued.certContent, !content.isEmpty else {
+            throw LCHostSignError.server(
+                "证书已提交申请但回查不到新证书，稍后在「证书」页刷新确认，或重新登录一次")
+        }
+        let identity = try store(certDER: content, privateKey: privateKey, teamID: team.id)
+        LCV22LogWrite("证书确保：新证书已生成并存入签名存储（团队现有 \(refreshed.count) 张）",
+                      category: .signing)
+        return identity
+    }
+
+    /// 登出清生成的私钥（按前缀枚举钥匙串条目）。
+    static func purgeGeneratedKeys() {
+        LCKeychain.deleteAll(accountPrefix: "host.certificate.key.")
+    }
+
+    // MARK: 本机已有 p12
+
+    private static func localIdentity(expectedTeamID: String) -> LCDevSigningIdentity? {
+        let data = LCKeychain.read(account: "host.certificate.p12")
+            ?? LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData")
+        guard let data, !data.isEmpty else { return nil }
+        let password = LCKeychain.read(account: "host.certificate.password")
+            .flatMap { String(data: $0, encoding: .utf8) }
+            ?? LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword")
+            ?? ""
+        guard LCUtils.getCertTeamId(withKeyData: data, password: password) == expectedTeamID
+        else { return nil }
+        return LCDevSigningIdentity(p12Data: data, password: password, teamID: expectedTeamID)
+    }
+
+    private static func certSerial(p12Data: Data, password: String) -> String? {
+        guard let identity = try? PKCS12Parser.identity(with: p12Data, password: password)
+        else { return nil }
+        var certificate: SecCertificate?
+        guard SecIdentityCopyCertificate(identity, &certificate) == errSecSuccess,
+              let certificate,
+              let serial = SecCertificateCopySerialNumberData(certificate, nil)
+        else { return nil }
+        return (serial as Data).map { String(format: "%02X", $0) }.joined()
+    }
+
+    private static func normalizedSerial(_ serial: String?) -> String? {
+        guard let serial else { return nil }
+        let hex = serial.uppercased().filter { $0.isHexDigit }
+        let trimmed = String(hex.drop(while: { $0 == "0" }))
+        return trimmed.isEmpty ? nil : trimmed
+    }
+
+    // MARK: 私钥
+
+    private static func loadOrGeneratePrivateKey(teamID: String) throws -> SecKey {
+        if let data = LCKeychain.read(account: keyAccount(teamID: teamID)) {
+            let attributes: [String: Any] = [
+                kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+                kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            ]
+            var error: Unmanaged<CFError>?
+            if let key = SecKeyCreateWithData(data as CFData, attributes as CFDictionary, &error) {
+                return key
+            }
+            LCV22LogWrite("证书确保：钥匙串里存的私钥读不出来，重新生成",
+                          category: .signing, level: .warning)
+        }
+        let attributes: [String: Any] = [
+            kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+            kSecAttrKeySizeInBits as String: 2048,
+        ]
+        var error: Unmanaged<CFError>?
+        guard let key = SecKeyCreateRandomKey(attributes as CFDictionary, &error) else {
+            throw LCHostSignError.server(
+                "生成证书私钥失败：\(error?.takeRetainedValue().localizedDescription ?? "未知错误")")
+        }
+        guard let external = SecKeyCopyExternalRepresentation(key, &error) else {
+            throw LCHostSignError.server("导出证书私钥失败，没法保存复用")
+        }
+        LCKeychain.write(external as Data, account: keyAccount(teamID: teamID))
+        return key
+    }
+
+    private static func matchingCertificate(privateKey: SecKey,
+                                            in certs: [LCDevCert]) -> LCDevCert? {
+        guard let publicKey = SecKeyCopyPublicKey(privateKey),
+              let mine = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?
+        else { return nil }
+        for cert in certs {
+            guard let content = cert.certContent,
+                  let certificate = SecCertificateCreateWithData(nil, content as CFData),
+                  let key = SecCertificateCopyKey(certificate),
+                  let theirs = SecKeyCopyExternalRepresentation(key, nil) as Data?
+            else { continue }
+            if theirs == mine { return cert }
+        }
+        return nil
+    }
+
+    // MARK: 落盘
+
+    /// certDER + 私钥打包 p12（无密码，咱们自己的 PKCS12Parser
+    /// 读得动），写钥匙串 + App Group 签名存储（与证书页导入
+    /// 同一口径）。写完回读验团队，对不上如实报错。
+    private static func store(certDER: Data, privateKey: SecKey,
+                              teamID: String) throws -> LCDevSigningIdentity {
+        guard let keyData = SecKeyCopyExternalRepresentation(privateKey, nil) as Data? else {
+            throw LCHostSignError.server("导出证书私钥失败，证书没存下来")
+        }
+        let p12 = makeP12(certDER: certDER, privateKeyPKCS1: keyData)
+        guard LCUtils.getCertTeamId(withKeyData: p12, password: "") == teamID else {
+            throw LCHostSignError.server("新证书打包后校验不过（团队对不上），没写入签名存储")
+        }
+        LCKeychain.write(p12, account: "host.certificate.p12")
+        LCKeychain.write(Data(), account: "host.certificate.password")
+        LCUtils.appGroupUserDefault.set(p12, forKey: "LCCertificateData")
+        LCUtils.appGroupUserDefault.set("", forKey: "LCCertificatePassword")
+        LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
+        UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
+        return LCDevSigningIdentity(p12Data: p12, password: "", teamID: teamID)
+    }
+
+    // MARK: CSR（PKCS#10，DN 照上游 build_csr）
+
+    private static func makeCSR(privateKey: SecKey) throws -> String {
+        guard let publicKey = SecKeyCopyPublicKey(privateKey),
+              let publicData = SecKeyCopyExternalRepresentation(publicKey, nil) as Data?
+        else { throw LCHostSignError.server("拿不到证书公钥，CSR 生成失败") }
+        let subject = derSequence(
+            derRDN(oid: [0x55, 0x04, 0x06], value: "US", printable: true)       // C
+            + derRDN(oid: [0x55, 0x04, 0x08], value: "STATE", printable: false) // ST
+            + derRDN(oid: [0x55, 0x04, 0x07], value: "LOCAL", printable: false) // L
+            + derRDN(oid: [0x55, 0x04, 0x0A], value: "ORGNIZATION", printable: false) // O
+            + derRDN(oid: [0x55, 0x04, 0x03], value: "CN", printable: false))   // CN
+        let spki = derSequence(
+            derSequence(derOID([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]) + [0x05, 0x00])
+            + derBitString([UInt8](publicData)))
+        let cri = derSequence(
+            derInteger([0x00]) + subject + spki + [0xA0, 0x00])  // version 0, 空 attributes
+        var error: Unmanaged<CFError>?
+        guard let signature = SecKeyCreateSignature(
+                privateKey, .rsaSignatureMessagePKCS1v15SHA256,
+                Data(cri) as CFData, &error) as Data? else {
+            throw LCHostSignError.server(
+                "CSR 签名失败：\(error?.takeRetainedValue().localizedDescription ?? "未知错误")")
+        }
+        let csr = derSequence(
+            cri
+            + derSequence(derOID([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x0B]) + [0x05, 0x00])
+            + derBitString([UInt8](signature)))
+        let base64 = Data(csr).base64EncodedString()
+        var lines: [String] = []
+        var index = base64.startIndex
+        while index < base64.endIndex {
+            let next = base64.index(index, offsetBy: 64, limitedBy: base64.endIndex) ?? base64.endIndex
+            lines.append(String(base64[index..<next]))
+            index = next
+        }
+        return "-----BEGIN CERTIFICATE REQUEST-----\n"
+            + lines.joined(separator: "\n")
+            + "\n-----END CERTIFICATE REQUEST-----\n"
+    }
+
+    // MARK: p12（无 MAC、明文 keyBag+certBag，自家解析器可读）
+
+    private static func makeP12(certDER: Data, privateKeyPKCS1: Data) -> Data {
+        let privateKeyInfo = derSequence(
+            derInteger([0x00])
+            + derSequence(derOID([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x01, 0x01]) + [0x05, 0x00])
+            + derOctetString([UInt8](privateKeyPKCS1)))
+        let keyBag = derSequence(
+            derOID([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x0C, 0x0A, 0x01, 0x01])
+            + derExplicit0(privateKeyInfo))
+        let certBag = derSequence(
+            derOID([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x0C, 0x0A, 0x01, 0x03])
+            + derExplicit0(derSequence(
+                derOID([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x09, 0x16, 0x01])
+                + derExplicit0(derOctetString([UInt8](certDER))))))
+        let safeContents = derSequence(keyBag + certBag)
+        let dataOID = derOID([0x2A, 0x86, 0x48, 0x86, 0xF7, 0x0D, 0x01, 0x07, 0x01])
+        let contentInfo = derSequence(dataOID + derExplicit0(derOctetString(safeContents)))
+        let authenticatedSafe = derSequence(contentInfo)
+        let pfx = derSequence(
+            derInteger([0x03])
+            + derSequence(dataOID + derExplicit0(derOctetString(authenticatedSafe))))
+        return Data(pfx)
+    }
+
+    // MARK: DER 小工具
+
+    private static func derLength(_ length: Int) -> [UInt8] {
+        if length < 128 { return [UInt8(length)] }
+        var bytes: [UInt8] = []
+        var value = length
+        while value > 0 {
+            bytes.insert(UInt8(value & 0xff), at: 0)
+            value >>= 8
+        }
+        return [UInt8(0x80 | bytes.count)] + bytes
+    }
+
+    private static func derTLV(_ tag: UInt8, _ body: [UInt8]) -> [UInt8] {
+        [tag] + derLength(body.count) + body
+    }
+
+    private static func derSequence(_ body: [UInt8]) -> [UInt8] { derTLV(0x30, body) }
+    private static func derSet(_ body: [UInt8]) -> [UInt8] { derTLV(0x31, body) }
+    private static func derInteger(_ body: [UInt8]) -> [UInt8] { derTLV(0x02, body) }
+    private static func derOctetString(_ body: [UInt8]) -> [UInt8] { derTLV(0x04, body) }
+    private static func derExplicit0(_ body: [UInt8]) -> [UInt8] { derTLV(0xA0, body) }
+    private static func derBitString(_ body: [UInt8]) -> [UInt8] { derTLV(0x03, [0x00] + body) }
+    private static func derOID(_ body: [UInt8]) -> [UInt8] { derTLV(0x06, body) }
+
+    private static func derRDN(oid: [UInt8], value: String, printable: Bool) -> [UInt8] {
+        let string = derTLV(printable ? 0x13 : 0x0C, [UInt8](value.utf8))
+        return derSet(derSequence(derOID(oid) + string))
+    }
+}

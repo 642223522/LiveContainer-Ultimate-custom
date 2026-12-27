@@ -16,6 +16,8 @@ import Security
 /// 读不到到期显示「已登录」）。
 struct LCHostSignCapsule: View {
     @ObservedObject private var sign = LCHostSignManager.shared
+    @State private var pushIDPage = false
+    @State private var handledCertLimitNonce = 0
 
     var body: some View {
         NavigationLink {
@@ -34,6 +36,21 @@ struct LCHostSignCapsule: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(sign.isLoggedIn ? "签名剩余天数，点进 ID 页" : "登录 Apple ID")
+        // V44: 证书满且不在 ID 页（容器页签名安装触发）时自动
+        // 推 ID 页，ID 页再推证书页选吊销。
+        .background(
+            NavigationLink(isActive: $pushIDPage) {
+                LCHostSignView()
+            } label: { EmptyView() }
+            .hidden()
+        )
+        .onChange(of: sign.certLimitNonce) { nonce in
+            guard nonce != handledCertLimitNonce else { return }
+            handledCertLimitNonce = nonce
+            if sign.certLimitReached && !sign.idPageVisible {
+                pushIDPage = true
+            }
+        }
     }
 
     private var capsuleText: String {
@@ -54,6 +71,8 @@ struct LCHostSignView: View {
     @ObservedObject private var ota = LCOtaInstaller.shared
     @State private var email = ""
     @State private var password = ""
+    @State private var pushCertPage = false
+    @State private var handledCertLimitNonce = 0
 
     var body: some View {
         List {
@@ -144,6 +163,27 @@ struct LCHostSignView: View {
         }
         .navigationTitle("Apple ID")
         .navigationBarTitleDisplayMode(.inline)
+        // V44: 证书满自动跳证书二级页选吊销（每次触发只跳一次，
+        // 从证书页返回不重复跳）。
+        .background(
+            NavigationLink(isActive: $pushCertPage) {
+                LCDevCertificatesView(model: portalModel)
+            } label: { EmptyView() }
+            .hidden()
+        )
+        .onAppear {
+            sign.idPageVisible = true
+            if sign.certLimitReached && sign.certLimitNonce != handledCertLimitNonce {
+                handledCertLimitNonce = sign.certLimitNonce
+                pushCertPage = true
+            }
+        }
+        .onDisappear { sign.idPageVisible = false }
+        .onChange(of: sign.certLimitNonce) { nonce in
+            guard nonce != handledCertLimitNonce else { return }
+            handledCertLimitNonce = nonce
+            if sign.certLimitReached { pushCertPage = true }
+        }
         // V42: 2FA 弹窗（先选发送方式，选完发码，弹窗内输码）。
         .sheet(item: Binding(
             get: { sign.twoFactorPrompt.map { LCTwoFactorSheetItem(prompt: $0) } },
@@ -1053,6 +1093,7 @@ private struct LCDevAppIDDetailView: View {
 /// 一份（导出以它为准），同时同步钥匙串两键；密码不进日志。
 struct LCDevCertificatesView: View {
     @ObservedObject var model: LCDevPortalModel
+    @ObservedObject private var sign = LCHostSignManager.shared
     @State private var importing = false
     @State private var pendingImport: Data?
     @State private var importPassword = ""
@@ -1069,6 +1110,15 @@ struct LCDevCertificatesView: View {
         let certInfo = LCCurrentCertInfo()
         return List {
             LCDevTeamHeader(model: model)
+            if sign.certLimitReached {
+                Section {
+                    Label("团队证书已满（当前 \(model.certs.count) 张），没法再生成新证书。",
+                          systemImage: "exclamationmark.triangle.fill")
+                        .foregroundColor(.orange)
+                    Text("在下面团队证书里左滑选一张吊销，吊销后会自动续上生成。吊销前看清来源：用那张证书签的 App 会立刻打不开。")
+                        .font(.subheadline).foregroundColor(.secondary)
+                }
+            }
             Section(header: Text("当前签名证书")) {
                 if let teamID = certInfo.teamID {
                     HStack {
@@ -1081,9 +1131,23 @@ struct LCDevCertificatesView: View {
                     }
                     Button("导出证书（.p12）") { exportCurrentCert() }
                 } else {
-                    Text("本机还没有导入证书。导入 .p12，或直接使用 SideStore 的证书。")
+                    Text("本机还没有证书。登录后会自动生成，也可以手动点下面生成、导入 .p12，或使用 SideStore 的证书。")
                         .font(.subheadline).foregroundColor(.secondary)
                 }
+                Button {
+                    Task {
+                        if await sign.retryCertificateProvision() {
+                            message = "证书已生成并设为当前签名证书。"
+                            certRefreshTick += 1
+                            await model.loadAll(force: true)
+                        } else {
+                            message = sign.lastError ?? "证书生成失败，看上面提示。"
+                        }
+                    }
+                } label: {
+                    Label(sign.busy ? "生成中…" : "自动生成证书", systemImage: "wand.and.stars")
+                }
+                .disabled(sign.busy || !sign.isLoggedIn)
                 Button {
                     importing = true
                 } label: {
@@ -1099,7 +1163,8 @@ struct LCDevCertificatesView: View {
                         .textSelection(.enabled)
                 }
             }
-            Section(header: Text("团队证书（\(model.certs.count)）")) {
+            Section(header: Text(teamCertsHeader),
+                    footer: Text("左滑可吊销。证书满时吊销一张后会自动续上生成新证书。")) {
                 ForEach(model.certs) { cert in
                     VStack(alignment: .leading, spacing: 2) {
                         HStack {
@@ -1179,9 +1244,21 @@ struct LCDevCertificatesView: View {
                             titleVisibility: .visible) {
             Button("吊销", role: .destructive) {
                 if let cert = pendingRevoke, let serial = cert.serial, !serial.isEmpty {
-                    Task { await model.perform { portal, teamID, anisette in
-                        try await portal.revokeCertificate(teamID: teamID, serial: serial, anisette: anisette)
-                    } }
+                    Task {
+                        let ok = await model.perform { portal, teamID, anisette in
+                            try await portal.revokeCertificate(teamID: teamID, serial: serial, anisette: anisette)
+                        }
+                        // V44: 因证书满跳过来的，吊销后自动续上生成。
+                        if ok && sign.certLimitReached {
+                            if await sign.retryCertificateProvision() {
+                                message = "已吊销，证书已自动生成并设为当前签名证书。"
+                                certRefreshTick += 1
+                                await model.loadAll(force: true)
+                            } else {
+                                message = sign.lastError ?? "吊销成功，但证书生成没续上，点「自动生成证书」重试。"
+                            }
+                        }
+                    }
                 }
                 pendingRevoke = nil
             }
@@ -1189,6 +1266,14 @@ struct LCDevCertificatesView: View {
         } message: {
             Text("吊销 \(pendingRevoke?.name ?? "") 后，用这张证书签的 App（包括 SideStore/缝合怪自己，如果用的是它）会立刻打不开，要重新签名。确定吊销？")
         }
+    }
+
+    /// 当前张数（门户给了上限就一并显示，没给不编）。
+    private var teamCertsHeader: String {
+        if let max = model.certs.compactMap({ $0.maxActiveCerts }).first {
+            return "团队证书（\(model.certs.count)/\(max) 张）"
+        }
+        return "团队证书（\(model.certs.count) 张）"
     }
 
     private struct ExportItem: Identifiable {

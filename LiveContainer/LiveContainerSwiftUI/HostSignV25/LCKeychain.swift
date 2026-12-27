@@ -33,6 +33,25 @@ enum LCKeychain {
         return item as? Data
     }
 
+    /// 按 account 前缀枚举删除（V44 登出清生成的证书私钥）。
+    static func deleteAll(accountPrefix: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var items: CFTypeRef?
+        guard SecItemCopyMatching(query as CFDictionary, &items) == errSecSuccess,
+              let entries = items as? [[String: Any]] else { return }
+        for entry in entries {
+            if let account = entry[kSecAttrAccount as String] as? String,
+               account.hasPrefix(accountPrefix) {
+                delete(account: account)
+            }
+        }
+    }
+
     static func delete(account: String) {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,

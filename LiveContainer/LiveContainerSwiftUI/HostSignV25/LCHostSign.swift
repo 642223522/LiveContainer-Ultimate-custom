@@ -25,6 +25,7 @@ enum LCHostSignError: LocalizedError {
     case cancelled
     case environmentMismatch   // GSA -29004：换 Anisette 身份重试
     case needsResync(String)   // hsc 434：同身份 resync 后重试
+    case certificateLimitReached  // 门户 7460：证书满，跳证书页选吊销
     case server(String)
     var errorDescription: String? {
         switch self {
@@ -33,6 +34,8 @@ enum LCHostSignError: LocalizedError {
         case .environmentMismatch:
             return "Apple 拒绝了当前设备身份（-29004），与账号密码无关"
         case .needsResync: return "Apple 要求 Anisette resync（hsc 434）"
+        case .certificateLimitReached:
+            return "团队证书已满（门户上限），没法再生成新证书。去「证书」页选一张吊销，吊销后会自动续上生成。"
         case .server(let msg): return msg
         }
     }
@@ -123,6 +126,17 @@ final class LCHostSignManager: ObservableObject {
     func cancelSignIn() { cancelRequested = true; respondTwoFactor(.abort) }
     /// V43: ID 签名安装/手动刷新流水线阶段（非 nil 时容器页
     /// 弹进度窗、ID 页状态区显示）；owner 决定哪个页面呈现。
+    /// V44: 证书满（7460）标志 + 触发计数。界面监听 nonce 跳
+    /// 证书二级页选吊销；吊销后 retryCertificateProvision 成功
+    /// 才清标志。idPageVisible 决定由 ID 页还是容器胶囊负责跳。
+    @Published private(set) var certLimitReached = false
+    @Published private(set) var certLimitNonce = 0
+    var idPageVisible = false
+    func raiseCertLimit() {
+        certLimitReached = true
+        certLimitNonce += 1
+        LCV22LogWrite("证书已满（7460），跳证书页选吊销", category: .signing, level: .warning)
+    }
     @Published private(set) var pipelineStage: String?
     @Published private(set) var pipelineOwner: LCOtaOwner = .hostSign
     private var pipelineTask: Task<Void, Never>?
@@ -208,6 +222,11 @@ final class LCHostSignManager: ObservableObject {
                             pool.markGood(node)
                             LCV22LogWrite("ID 登录成功（\(node.name)，身份 \(identity)）",
                                           category: .signing)
+                            // V44: 登录后自动确保证书（复用/生成）；
+                            // 证书满跳证书页选吊销，其余失败如实报，
+                            // 不推翻已成功的登录。
+                            await ensureCertificateAfterLogin(
+                                session: newSession, anisette: anisette)
                             return
                         } catch LCHostSignError.needsResync(let sim) where !resynced {
                             resynced = true
@@ -249,6 +268,79 @@ final class LCHostSignManager: ObservableObject {
         // password 是值类型参数，函数返回即释放；全程不落盘、不上传
     }
 
+    /// V44 登录后自动确保证书：选团队（session.teamID 优先，
+    /// 没有取第一个并回填）→ LCCertProvisioner。证书满置标志
+    /// 跳证书页；其余失败写 lastError，登录本身保持成功。
+    private func ensureCertificateAfterLogin(session newSession: LCHostSession,
+                                             anisette: LCAnisetteHeaders) async {
+        statusText = "登录成功，正在确保证书…"
+        do {
+            let portal = LCDeveloperPortal(session: newSession)
+            let teams = try await portal.listTeams(anisette: anisette)
+            guard let team = teams.first(where: { $0.id == newSession.teamID }) ?? teams.first
+            else {
+                lastError = "登录成功，但门户里没有团队，没法生成证书。免费账号一般会自动有个人团队，稍后在「证书」页刷新看看。"
+                return
+            }
+            _ = try await LCCertProvisioner.ensureIdentity(
+                session: newSession, portal: portal, team: team, anisette: anisette,
+                progress: { [weak self] stage in self?.statusText = stage })
+            certLimitReached = false
+            if newSession.teamID != team.id {
+                persist(LCHostSession(
+                    email: newSession.email, dsid: newSession.dsid,
+                    authToken: newSession.authToken, teamID: team.id,
+                    certExpiry: newSession.certExpiry,
+                    sessionKey: newSession.sessionKey,
+                    sessionCookie: newSession.sessionCookie))
+            }
+            statusText = "登录成功，证书已就绪。"
+        } catch LCHostSignError.certificateLimitReached {
+            lastError = LCHostSignError.certificateLimitReached.errorDescription
+            raiseCertLimit()
+        } catch {
+            lastError = "登录成功，但证书自动生成失败：\(error.localizedDescription)"
+            LCV22LogWrite("登录后证书确保失败：\(error.localizedDescription)",
+                          category: .signing, level: .warning)
+        }
+    }
+
+    /// V44 证书页吊销一张后自动续上生成；也供证书页手动
+    /// 「自动生成证书」按钮用。成功清 certLimitReached。
+    @discardableResult
+    func retryCertificateProvision() async -> Bool {
+        guard let session, !busy else { return false }
+        busy = true
+        defer { busy = false; statusText = nil }
+        do {
+            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
+            let portal = LCDeveloperPortal(session: session)
+            let teams = try await portal.listTeams(anisette: anisette)
+            guard let team = teams.first(where: { $0.id == session.teamID }) ?? teams.first
+            else {
+                lastError = "门户里没有团队，没法生成证书。"
+                return false
+            }
+            _ = try await LCCertProvisioner.ensureIdentity(
+                session: session, portal: portal, team: team, anisette: anisette,
+                progress: { [weak self] stage in self?.statusText = stage })
+            certLimitReached = false
+            lastError = nil
+            statusText = "证书已生成。"
+            LCV22LogWrite("证书自动生成已完成（吊销后续上/手动触发）", category: .signing)
+            return true
+        } catch LCHostSignError.certificateLimitReached {
+            lastError = LCHostSignError.certificateLimitReached.errorDescription
+            raiseCertLimit()
+            return false
+        } catch {
+            lastError = "证书生成失败：\(error.localizedDescription)"
+            LCV22LogWrite("证书自动生成失败：\(error.localizedDescription)",
+                          category: .signing, level: .warning)
+            return false
+        }
+    }
+
     private func presentTwoFactorPrompt(_ prompt: LCTwoFactorPrompt) async -> LCTwoFactorResponse {
         statusText = prompt.sentDescription.map { "验证码已发送到\($0)，在弹窗里输入" }
             ?? "需要双重认证，在弹窗里选验证码发到哪里"
@@ -275,6 +367,8 @@ final class LCHostSignManager: ObservableObject {
         LCKeychain.delete(account: Self.sessionAccount)
         LCKeychain.delete(account: "host.certificate.p12")
         LCKeychain.delete(account: "host.certificate.password")
+        LCCertProvisioner.purgeGeneratedKeys()
+        certLimitReached = false
         for key in ["LCCertificateData", "LCCertificatePassword", "LCCertificateUpdateDate"] {
             LCUtils.appGroupUserDefault.removeObject(forKey: key)
             UserDefaults.standard.removeObject(forKey: key)
@@ -352,6 +446,9 @@ final class LCHostSignManager: ObservableObject {
             persist(updated)
             LCV22LogWrite("ID 手动刷新已交给系统安装，到期 \(outcome.expiry.map { "\($0)" } ?? "未知")",
                           category: .signing)
+        } catch LCHostSignError.certificateLimitReached {
+            lastError = LCHostSignError.certificateLimitReached.errorDescription
+            raiseCertLimit()
         } catch LCHostSignError.cancelled {
             lastError = nil
             LCV22LogWrite("ID 手动刷新已取消", category: .signing)
@@ -398,6 +495,9 @@ final class LCHostSignManager: ObservableObject {
                 }
                 LCV22LogWrite("ID 签名安装已交给系统安装：\(result.appName)（\(result.bundleID)）",
                               category: .signing)
+            } catch LCHostSignError.certificateLimitReached {
+                self.lastError = LCHostSignError.certificateLimitReached.errorDescription
+                self.raiseCertLimit()
             } catch LCHostSignError.cancelled {
                 self.lastError = nil
                 LCV22LogWrite("ID 签名安装已取消", category: .signing)
