@@ -120,35 +120,19 @@ enum LCDesktopSignPipeline {
         }
     }
 
-    /// 只换描述文件刷新。返回 nil = 条件不满足（证书变了/
-    /// 无配对），调用方走重装；misagent 真失败抛真实错误，
-    /// 不静默重装掩盖。
+    /// 只换描述文件刷新（V52 精简）：证书/App ID 没变就不查
+    /// ensure（设备/App ID/扩展逐个确认全跳过），直接拉新
+    /// 描述文件安装，步骤拉取→安装→完成。返回 nil = 条件
+    /// 不满足（无团队/门户找不到 App ID/证书变了/无配对），
+    /// 调用方走重装；misagent 真失败抛真实错误。
     private static func refreshProfileOnly(session: LCHostSession,
                                            anisette: LCAnisetteHeaders,
                                            progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome? {
         let hostURL = Bundle.main.bundleURL
         let main = try readBundleInfo(at: hostURL)
         let extensions = try readExtensions(of: hostURL)
-        await progress("正在向苹果服务器请求新描述文件…")
-        let ensured = try await LCDevEnsure.ensure(
-            session: session, anisette: anisette,
-            mainOriginalBundleID: main.bundleID, mainName: main.name,
-            extensions: extensions.map {
-                LCDevEnsure.ExtensionRequest(originalBundleID: $0.bundleID, name: $0.name)
-            },
-            strategy: .exact, progress: progress)
-        // 证书没变才只换描述文件：当前描述文件 DeveloperCertificates
-        // 序列号 vs 本次身份证书序列号。
-        let currentSerial = (LCHostSignManager.hostProvisionPlist()?["DeveloperCertificates"] as? [Data])?
-            .first.flatMap { SecCertificateCreateWithData(nil, $0 as CFData) }
-            .flatMap { SecCertificateCopySerialNumberData($0, nil) as Data? }
-            .map { $0.map { String(format: "%02X", $0) }.joined() }
-        let identitySerial = LCCertProvisioner.certSerial(
-            p12Data: ensured.identity.p12Data, password: ensured.identity.password)
-        guard LCCertProvisioner.normalizedSerial(currentSerial) != nil,
-              LCCertProvisioner.normalizedSerial(currentSerial)
-                == LCCertProvisioner.normalizedSerial(identitySerial) else {
-            LCV22LogWrite("描述文件刷新：证书已变（或读不到当前证书），走重签覆盖安装", category: .signing, level: .warning)
+        guard let teamID = session.teamID
+                ?? LCHostSignManager.hostProvisionTeamID() else {
             return nil
         }
         guard let pairing = await MainActor.run(body: { LCGnoixJITBridge.currentPairingFile() }),
@@ -156,25 +140,68 @@ enum LCDesktopSignPipeline {
             LCV22LogWrite("描述文件刷新：无可用配对，走重签覆盖安装", category: .signing, level: .warning)
             return nil
         }
-        await progress("正在原地安装新描述文件（不重装）…")
-        let profiles = [ensured.profile.data] + ensured.extensions.map { $0.profile.data }
+        // 拉取：一次列 App ID 映射 identifier→id，主+扩展
+        // 描述文件直接下载，不逐个 ensure。
+        await progress("正在拉取新描述文件…")
+        let portal = LCDeveloperPortal(session: session)
+        let appIDs = try await portal.listAppIDs(teamID: teamID, anisette: anisette)
+        func profile(for bundleID: String) async throws -> LCDevDownloadedProfile? {
+            guard let appID = appIDs.first(where: { $0.identifier == bundleID })
+            else { return nil }
+            return try await portal.downloadProfile(
+                teamID: teamID, appIDID: appID.id, anisette: anisette)
+        }
+        guard let mainProfile = try await profile(for: main.bundleID) else {
+            LCV22LogWrite("描述文件刷新：门户找不到主 App ID，走重签覆盖安装", category: .signing, level: .warning)
+            return nil
+        }
+        var profiles = [mainProfile.data]
+        for ext in extensions {
+            if let extProfile = try await profile(for: ext.bundleID) {
+                profiles.append(extProfile.data)
+            }
+        }
+        // 证书没变才只换描述文件：新旧描述文件
+        // DeveloperCertificates 序列号一致才原地换。
+        func serial(ofPlist plist: [String: Any]?) -> String? {
+            (plist?["DeveloperCertificates"] as? [Data])?.first
+                .flatMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+                .flatMap { SecCertificateCopySerialNumberData($0, nil) as Data? }
+                .map { $0.map { String(format: "%02X", $0) }.joined() }
+        }
+        let currentSerial = serial(ofPlist: LCHostSignManager.hostProvisionPlist())
+        let newSerial = serial(ofPlist: Self.profilePlist(mainProfile.data))
+        guard LCCertProvisioner.normalizedSerial(currentSerial) != nil,
+              LCCertProvisioner.normalizedSerial(currentSerial)
+                == LCCertProvisioner.normalizedSerial(newSerial) else {
+            LCV22LogWrite("描述文件刷新：证书已变（或读不到当前证书），走重签覆盖安装", category: .signing, level: .warning)
+            return nil
+        }
+        await progress("正在安装新描述文件…")
         try await Task.detached(priority: .userInitiated) {
             try SideRemoteInstallerService.shared.installProfiles(profiles, pairing: pairing)
         }.value
         LCDesktopSignRegistry.record(
-            name: main.name, bundleID: ensured.bundleID,
+            name: main.name, bundleID: main.bundleID,
             originalBundleID: main.bundleID,
-            appIDIdentifier: ensured.appID.identifier,
-            expiry: ensured.profile.expiry,
+            appIDIdentifier: appIDs.first { $0.identifier == main.bundleID }?.id ?? "",
+            expiry: mainProfile.expiry,
             iconData: Self.appIconData(at: hostURL))
-        if let expiry = ensured.profile.expiry {
-            // 天数立即更新：bundle 内旧描述文件文件不会变，
-            // 新到期存 defaults，胶囊/列表取两者较晚者。
+        if let expiry = mainProfile.expiry {
             UserDefaults.standard.set(expiry, forKey: "LCRefreshedProfileExpiry")
         }
-        LCV22LogWrite("描述文件刷新完成：\(profiles.count) 张原地换好，新到期 \(ensured.profile.expiry.map { "\($0)" } ?? "未知")，未重装未退出", category: .signing)
-        await progress("刷新完成，签名天数已更新")
-        return LCRefreshOutcome(expiry: ensured.profile.expiry, teamID: ensured.team.id)
+        LCV22LogWrite("描述文件刷新完成：\(profiles.count) 张原地换好，新到期 \(mainProfile.expiry.map { "\($0)" } ?? "未知")，未重装未退出", category: .signing)
+        await progress("刷新完成")
+        return LCRefreshOutcome(expiry: mainProfile.expiry, teamID: teamID)
+    }
+
+    private static func profilePlist(_ data: Data) -> [String: Any]? {
+        guard let text = String(data: data, encoding: .isoLatin1),
+              let start = text.range(of: "<?xml"),
+              let end = text.range(of: "</plist>") else { return nil }
+        let plistText = String(text[start.lowerBound..<end.upperBound])
+        return (try? PropertyListSerialization.propertyList(
+            from: Data(plistText.utf8), format: nil)) as? [String: Any]
     }
 
     // MARK: 共用后半链
