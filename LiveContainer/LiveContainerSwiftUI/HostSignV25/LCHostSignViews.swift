@@ -588,6 +588,28 @@ final class LCDevPortalModel: ObservableObject {
     /// 至少跑完一次 loadAll（成功或失败），空状态文案靠它区分
     /// 「还没加载」和「加载完确实没有」。
     @Published var hasLoaded = false
+    /// V46 缓存：拉一次缓存住，进页先显示缓存不重拉；手动刷新
+    /// 才重拉，超过 10 分钟进页后台更新（不清空现有列表）。
+    /// 在途请求挂在模型自己的 Task 上，页面跳转不取消它。
+    private var lastLoadedAt: Date?
+    private var loadTask: Task<Void, Never>?
+
+    func loadIfNeeded() {
+        if loadTask != nil { return }
+        if hasLoaded, let last = lastLoadedAt,
+           Date().timeIntervalSince(last) < 600 { return }
+        loadTask = Task { [weak self] in
+            await self?.loadAll(force: true)
+            self?.loadTask = nil
+        }
+    }
+
+    /// 取消类错误不弹给用户（页面跳转/任务取消不是真失败）。
+    static func isCancellation(_ error: Error) -> Bool {
+        if error is CancellationError { return true }
+        let ns = error as NSError
+        return ns.domain == NSURLErrorDomain && ns.code == NSURLErrorCancelled
+    }
 
     private var portal: LCDeveloperPortal? {
         LCHostSignManager.shared.session.map { LCDeveloperPortal(session: $0) }
@@ -596,6 +618,7 @@ final class LCDevPortalModel: ObservableObject {
     /// 五张表各自独立加载：一张失败不连带其余，失败逐条汇总进
     /// error 显示，不再 try? 吞成 (0)。失败的表保留旧数据。
     func loadAll(force: Bool = false) async {
+        if !force, hasLoaded { return }
         guard let portal else {
             error = "还没有登录会话，先回 ID 页登录再进门户。"
             hasLoaded = true
@@ -603,18 +626,18 @@ final class LCDevPortalModel: ObservableObject {
         }
         guard !busy || force else { return }
         busy = true; error = nil; notice = nil
-        defer { busy = false; hasLoaded = true }
+        defer { busy = false; hasLoaded = true; lastLoadedAt = Date() }
         let anisette: LCAnisetteHeaders
         do {
             anisette = try await LCAnisetteV3.shared.fetchHeaders()
         } catch {
-            self.error = "拿不到 Anisette 头，门户列表没加载：\(error.localizedDescription)"
+            if !Self.isCancellation(error) { self.error = "拿不到 Anisette 头，门户列表没加载：\(error.localizedDescription)" }
             return
         }
         do {
             teams = try await portal.listTeams(anisette: anisette)
         } catch {
-            self.error = "团队列表加载失败：\(error.localizedDescription)"
+            if !Self.isCancellation(error) { self.error = "团队列表加载失败：\(error.localizedDescription)" }
             return
         }
         if teamID == nil || !teams.contains(where: { $0.id == teamID }) {
@@ -641,15 +664,15 @@ final class LCDevPortalModel: ObservableObject {
         }
         switch await devicesResult {
         case .success(let value): devices = value
-        case .failure(let failure): failures.append("设备列表加载失败：\(failure.localizedDescription)")
+        case .failure(let failure): if !Self.isCancellation(failure) { failures.append("设备列表加载失败：\(failure.localizedDescription)") }
         }
         switch await profilesResult {
         case .success(let value): profiles = value
-        case .failure(let failure): failures.append("描述文件列表加载失败：\(failure.localizedDescription)")
+        case .failure(let failure): if !Self.isCancellation(failure) { failures.append("描述文件列表加载失败：\(failure.localizedDescription)") }
         }
         switch await certsResult {
         case .success(let value): certs = value
-        case .failure(let failure): failures.append("证书列表加载失败：\(failure.localizedDescription)")
+        case .failure(let failure): if !Self.isCancellation(failure) { failures.append("证书列表加载失败：\(failure.localizedDescription)") }
         }
         if !failures.isEmpty {
             error = failures.joined(separator: "\n")
@@ -683,7 +706,7 @@ final class LCDevPortalModel: ObservableObject {
             let anisette = try await LCAnisetteV3.shared.fetchHeaders()
             try await action(portal, teamID, anisette)
         } catch {
-            self.error = error.localizedDescription
+            if !Self.isCancellation(error) { self.error = error.localizedDescription }
             busy = false
             return false
         }
@@ -720,7 +743,7 @@ private struct LCDevTeamHeader: View {
             if model.teams.count > 1 {
                 Picker("团队", selection: Binding(
                     get: { model.teamID ?? "" },
-                    set: { model.teamID = $0; Task { await model.loadAll() } }
+                    set: { model.teamID = $0; Task { await model.loadAll(force: true) } }
                 )) {
                     ForEach(model.teams) { team in
                         Text(team.name).tag(team.id)
@@ -739,7 +762,7 @@ private struct LCDevTeamHeader: View {
                     .font(.subheadline).foregroundColor(.secondary)
             }
             Button {
-                Task { await model.loadAll() }
+                Task { await model.loadAll(force: true) }
             } label: {
                 Label(model.busy ? "刷新中…" : "刷新", systemImage: "arrow.clockwise")
             }
@@ -918,7 +941,7 @@ struct LCDeveloperPortalView: View {
         }
         .navigationTitle("开发者门户")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await model.loadAll() }
+        .onAppear { model.loadIfNeeded() }
         .onChange(of: model.appIDs) { _ in
             if selectedProfileAppID == nil { profileAppIDID = "" }
         }
@@ -983,7 +1006,7 @@ struct LCDevPermissionsView: View {
         }
         .navigationTitle("权限")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await model.loadAll() }
+        .onAppear { model.loadIfNeeded() }
         .confirmationDialog("删除 App ID？",
                             isPresented: Binding(get: { pendingDelete != nil },
                                                  set: { if !$0 { pendingDelete = nil } }),
@@ -1218,7 +1241,7 @@ struct LCDevCertificatesView: View {
         }
         .navigationTitle("证书")
         .navigationBarTitleDisplayMode(.inline)
-        .task { await model.loadAll() }
+        .onAppear { model.loadIfNeeded() }
         .onAppear { certRefreshTick += 1 }
         .onReceive(NotificationCenter.default.publisher(
             for: UIApplication.didBecomeActiveNotification)) { _ in
