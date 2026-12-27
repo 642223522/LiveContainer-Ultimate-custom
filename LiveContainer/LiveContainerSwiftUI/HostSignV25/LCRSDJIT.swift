@@ -379,6 +379,7 @@ final class LCCellularGuide: ObservableObject {
 
     enum Step: Equatable {
         case confirm     // 先提示，用户确认才开始
+        case tunnelFirst // V50: 有网时先连隧道并持有（Surge reflect 飞行中建不了）
         case airplaneOn
         case tunnelUp    // 飞行中探测+建立并持有真实连接
         case airplaneOff
@@ -564,11 +565,26 @@ final class LCCellularGuide: ObservableObject {
         switch step {
         case .confirm:
             break // 等用户点确认，不自动开始
-        case .airplaneOn:
+        case .tunnelFirst:
+            // V50 顺序：蜂窝还在时先开隧道软件连上、建立并
+            // 持有连接，再开飞行。Surge reflect 飞行中显示
+            // 「等待网络」，新建连接探 reflect 地址全 errno 51，
+            // 必须有网时先建好持有。探不到可点按钮走旧顺序
+            // （飞行里建，LocalDevVPN 那条）。
             if onWiFi {
                 finishOverWiFi()
             } else if path.status != .satisfied {
                 setStep(.tunnelUp)
+            } else {
+                await establishHeldConnection(successStep: .airplaneOn)
+            }
+        case .airplaneOn:
+            if onWiFi {
+                finishOverWiFi()
+            } else if path.status != .satisfied {
+                // 已持有连接（新顺序）直接等关飞行；没持有
+                // （旧顺序兜底）飞行里建连接。
+                setStep(heldConnectionAlive().alive ? .airplaneOff : .tunnelUp)
             }
         case .tunnelUp:
             if onWiFi {
@@ -721,7 +737,7 @@ final class LCCellularGuide: ObservableObject {
         return utunText
     }
 
-    private func establishHeldConnection() async {
+    private func establishHeldConnection(successStep: Step = .airplaneOff) async {
         guard !establishing else { return }
         // forceFreshEstablish 在 finish/入口放行时清：本轮引导
         // 内多次探测重试都不认旧持有连接，免得异步 disconnect
@@ -730,9 +746,9 @@ final class LCCellularGuide: ObservableObject {
             // 已有持有连接（手动重试时旧连接其实还活着等）：
             // 直接进关飞行步，不重复建。
             lastFailureSignature = nil
-            LCV22LogWrite("蜂窝模式引导：已持有连接活着，等关飞行模式",
+            LCV22LogWrite("蜂窝模式引导：已持有连接活着，进下一步",
                           category: .jit)
-            setStep(.airplaneOff)
+            setStep(successStep)
             return
         }
         clearDeadHeld()
@@ -763,10 +779,9 @@ final class LCCellularGuide: ObservableObject {
         guard let probed else {
             lastProbeReport = "已探：" + failures.joined(separator: "；")
                 + "。\n" + Self.interfaceSnapshot() + "。"
-                + "\n隧道软件在飞行模式下常被系统断开：去隧道"
-                + "软件重新打开开关（保持飞行模式；Surge 另确认"
-                + "回环规则 10.7.0.1 = reflect 还在），再回来等"
-                + "自动检测。"
+                + (step == .tunnelFirst
+                    ? "\n先别开飞行模式：打开隧道软件（Surge / LocalDevVPN）连上再回来等自动检测；Surge 另确认回环规则 10.7.0.1 = reflect 还在。一直探不到可点「改飞行里建连接」走旧顺序。"
+                    : "\n隧道软件在飞行模式下常被系统断开：去隧道软件重新打开开关（保持飞行模式；Surge 另确认回环规则 10.7.0.1 = reflect 还在），再回来等自动检测。")
             logFailureOnce(
                 signature: "probe-\(failures.joined(separator: ";"))",
                 message: "蜂窝模式引导：飞行中探测隧道未通（"
@@ -811,7 +826,7 @@ final class LCCellularGuide: ObservableObject {
                 LCV22LogWrite(
                     "蜂窝模式引导：服务隧道连接已建立并持有（心跳保活），等关飞行模式",
                     category: .jit)
-                if presenting { setStep(.airplaneOff) }
+                if presenting { setStep(successStep) }
                 return
             case .success:
                 lastHoldError = "ensureConnected 返回成功但服务无持有连接"
@@ -834,7 +849,7 @@ final class LCCellularGuide: ObservableObject {
                 LCV22LogWrite(
                     "蜂窝模式引导：裸 socket 已建立并持有 \(Self.maskedHost(probed.host)):\(probed.port)，等关飞行模式",
                     category: .jit)
-                if presenting { setStep(.airplaneOff) }
+                if presenting { setStep(successStep) }
             case .failure(let reason):
                 lastProbeReport = "探通了 \(Self.maskedHost(probed.host)):\(probed.port)，"
                     + "但建持有连接失败：\(lastHoldError)；裸 socket "
@@ -858,7 +873,7 @@ final class LCCellularGuide: ObservableObject {
         LCV22LogWrite(
             "蜂窝模式引导：\(noPairingReason)，裸 socket 已建立并持有 \(Self.maskedHost(probed.host)):\(probed.port)，等关飞行模式",
             category: .jit, level: .warning)
-        if presenting { setStep(.airplaneOff) }
+        if presenting { setStep(successStep) }
     }
 
     /// 清掉已确认死亡的持有标记（裸 socket 关 fd；服务连接
@@ -887,12 +902,12 @@ final class LCCellularGuide: ObservableObject {
             // 裸 socket 死了不会自己活，等满 30 秒是假等：
             // 立即停当前步明说，用户手动重新引导才重建。
             enterHoldFailure(
-                "关飞行后持有连接已断：\(check.reason)。点「重新引导」回第 2 步（需重新开飞行模式）重新建连接，或取消。")
+                "关飞行后持有连接已断：\(check.reason)。点「重新引导」回第 1 步先连隧道重新建连接，或取消。")
             return
         }
         if let deadline = holdDeadline, Date() > deadline {
             enterHoldFailure(
-                "关飞行后持有连接 30 秒内没恢复：\(check.reason)；最近错误：\(lastHoldError)。点「重新引导」回第 2 步（需重新开飞行模式）重新建连接，或取消。")
+                "关飞行后持有连接 30 秒内没恢复：\(check.reason)；最近错误：\(lastHoldError)。点「重新引导」回第 1 步先连隧道重新建连接，或取消。")
             return
         }
         // 服务连接：等服务自动重连——节流重试 ensureConnected
@@ -985,9 +1000,9 @@ final class LCCellularGuide: ObservableObject {
                 SideRemoteInstallerService.shared.disconnect()
             }
         }
-        LCV22LogWrite("蜂窝模式引导：用户手动重新引导，回第 2 步重新建连接",
+        LCV22LogWrite("蜂窝模式引导：用户手动重新引导，回第 1 步先连隧道重新建连接",
                       category: .jit)
-        setStep(.tunnelUp)
+        setStep(.tunnelFirst)
     }
 
     func recheck() { Task { await advance() } }
@@ -1027,8 +1042,9 @@ final class LCCellularGuide: ObservableObject {
     private var stepTitle: String {
         switch step {
         case .confirm: return "蜂窝模式：\(actionName)"
-        case .airplaneOn: return "第 1 步：打开飞行模式"
-        case .tunnelUp: return "第 2 步：连上隧道"
+        case .tunnelFirst: return "第 1 步：先连上隧道"
+        case .airplaneOn: return "第 2 步：打开飞行模式"
+        case .tunnelUp: return "第 2 步：连上隧道（飞行中）"
         case .airplaneOff: return "第 3 步：关闭飞行模式"
         case .tunnelHold:
             return holdFailure == nil ? "正在确认隧道" : "隧道没保住"
@@ -1038,9 +1054,15 @@ final class LCCellularGuide: ObservableObject {
     private var stepMessage: String {
         switch step {
         case .confirm:
-            return "现在用的是蜂窝流量，隧道还没连上。\(actionName)需要先开飞行模式建立并持有隧道连接、再关飞行恢复蜂窝（连接保住就能继续）。点「开始」才引导，不会自动开始。"
+            return "现在用的是蜂窝流量，隧道还没连上。\(actionName)需要先连上隧道并持有连接、再开飞行模式、最后关飞行恢复蜂窝（连接保住就能继续）。点「开始」才引导，不会自动开始。"
+        case .tunnelFirst:
+            let base = "先别开飞行模式。打开隧道软件（Surge 回环 / LocalDevVPN 都行）连上，正在建立并持有隧道连接…"
+            return lastProbeReport.isEmpty
+                ? base : base + "\n\n" + lastProbeReport
         case .airplaneOn:
-            return "在控制中心手动打开飞行模式。检测到断开自动下一步。"
+            return heldConnectionAlive().alive
+                ? "隧道连接已建立并持有。在控制中心手动打开飞行模式，检测到断开自动下一步。"
+                : "在控制中心手动打开飞行模式。检测到断开自动下一步。"
                 case .tunnelUp:
             let base = "保持飞行模式，打开隧道软件（Surge 回环 / LocalDevVPN 都行）连上，正在建立并持有隧道连接…"
             return lastProbeReport.isEmpty
@@ -1055,6 +1077,7 @@ final class LCCellularGuide: ObservableObject {
 
     private var buttonKind: String {
         if step == .confirm { return "confirm" }
+        if step == .tunnelFirst { return "tunnelFirst" }
         if holdFailure != nil { return "holdFailure" }
         return "normal"
     }
@@ -1086,17 +1109,28 @@ final class LCCellularGuide: ObservableObject {
                 title: "开始", style: .default) { [weak self] _ in
                 self?.alert = nil
                 self?.presentedButtonKind = nil
-                self?.setStep(.airplaneOn)
+                self?.setStep(.tunnelFirst)
             })
         } else if holdFailure != nil {
             controller.addAction(UIAlertAction(
-                title: "重新引导（回第 2 步）",
+                title: "重新引导（回第 1 步）",
                 style: .default) { [weak self] _ in
                 self?.alert = nil
                 self?.presentedButtonKind = nil
                 self?.retryFromHoldFailure()
             })
         } else {
+            if step == .tunnelFirst {
+                // 旧顺序兜底：LocalDevVPN 飞行里能建连接。
+                controller.addAction(UIAlertAction(
+                    title: "改飞行里建连接",
+                    style: .default) { [weak self] _ in
+                    self?.alert = nil
+                    self?.presentedButtonKind = nil
+                    self?.lastProbeReport = ""
+                    self?.setStep(.airplaneOn)
+                })
+            }
             controller.addAction(UIAlertAction(
                 title: "我已操作，重新检测",
                 style: .default) { [weak self] _ in
