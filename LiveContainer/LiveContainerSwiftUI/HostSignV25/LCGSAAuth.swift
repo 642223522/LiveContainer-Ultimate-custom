@@ -63,7 +63,10 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
         }
 
         let first = try await performSRP(account: account, password: password, anisette: anisette)
-        guard first.needsTwoFactor else { return first.session }
+        guard first.needsTwoFactor else {
+            try await verifyAppToken(session: first.session, anisette: anisette)
+            return first.session
+        }
 
         // V42 照上游状态机 + 用户要求先选后发：弹窗选发送方式
         // （受信任设备/受信任电话短信/语音），选完才发码，弹窗输码；
@@ -107,14 +110,31 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
                     continue
                 }
                 LCV22LogWrite("ID 登录 2FA 阶段：码校验通过（\(method.logLabel)）", category: .signing)
-                // validate 成功后重跑 SRP 拿干净票据；失败退回原票据。
-                let reloginAnisette = await freshAnisette(fallback: lastAnisette)
-                if let second = try? await performSRP(account: account, password: password,
-                                                      anisette: reloginAnisette),
-                   !second.needsTwoFactor {
-                    return second.session
+                // V53 照 isideload/Gnoix：validate 后必须二次
+                // SRP 拿干净票据并验 apptokens 能换才算登录
+                // 成功；退回 2FA 前票据正是 apptokens -22411
+                // 登录像掉了的根源，绝不落盘坏票据。
+                var lastError: Error?
+                for attempt in 1...3 {
+                    let reloginAnisette = await freshAnisette(fallback: lastAnisette)
+                    do {
+                        let second = try await performSRP(
+                            account: account, password: password,
+                            anisette: reloginAnisette)
+                        guard !second.needsTwoFactor else {
+                            throw LCHostSignError.server("双重认证后仍要求二次验证")
+                        }
+                        try await verifyAppToken(session: second.session,
+                                                 anisette: reloginAnisette)
+                        return second.session
+                    } catch {
+                        lastError = error
+                        LCV22LogWrite("ID 登录二次 SRP 第 \(attempt) 次未通：\(error.localizedDescription)",
+                                      category: .signing, level: .warning)
+                    }
                 }
-                return first.session
+                throw LCHostSignError.server(
+                    "验证码已通过，但登录票据没拿到（\(lastError?.localizedDescription ?? "未知")），重新登录一次")
             case .sendToDevices, .resend where sentMethod == .device || sentMethod == nil:
                 lastAnisette = await freshAnisette(fallback: lastAnisette)
                 let outcome = try await sendDeviceCode(session: first.session, anisette: lastAnisette)
@@ -170,6 +190,15 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
                 }
             }
         }
+    }
+
+    /// 登录收尾验票：apptokens 能换出 xcode.auth 才算真登录
+    /// （照 Gnoix 长效票据/SideStore 登录后立即用票口径）。
+    private func verifyAppToken(session: LCHostSession,
+                                anisette: LCAnisetteHeaders) async throws {
+        let portal = LCDeveloperPortal(session: session)
+        _ = try await portal.listTeams(anisette: anisette)
+        LCV22LogWrite("ID 登录验票通过（apptokens+listTeams）", category: .signing)
     }
 
     // MARK: - SRP init / complete
