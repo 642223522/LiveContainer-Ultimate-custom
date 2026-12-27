@@ -159,12 +159,29 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
     }
 
     func refresh(session: LCHostSession, anisette: LCAnisetteHeaders) async throws -> Date {
-        // 门户续签本版仍接不了，明说不假装：真续签 = apptokens 换
-        // com.apple.gs.xcode.auth（需 SRP 会话密钥 K 解 et，登录时未保留）
-        // + developerservices2 证书/App ID/描述文件 + 重签宿主 + 配对安装，
-        // 后两步不在本模块（无签名引擎/安装通道）。只报登录票据状态。
+        // V42 门户续签步能接的接上：apptokens 换 xcode.auth 票据 →
+        // 团队 → 证书列表 → 本机 App ID 的描述文件到期。最后一步
+        // 重签宿主+配对安装不在本模块，如实报错并带已拉到的到期，
+        // 不假装续签成功。
+        let portal = LCDeveloperPortal(session: session)
+        let teams = try await portal.listTeams(anisette: anisette)
+        guard let team = teams.first else {
+            throw LCHostSignError.server("门户里没有团队，续签不了")
+        }
+        let certs = try await portal.listCertificates(teamID: team.id, anisette: anisette)
+        let appIDs = try await portal.listAppIDs(teamID: team.id, anisette: anisette)
+        var profileExpiry: Date?
+        if let hostAppID = appIDs.first(where: { $0.identifier == (Bundle.main.bundleIdentifier ?? "") }) {
+            profileExpiry = try? await portal.downloadProfileExpiry(
+                teamID: team.id, appIDID: hostAppID.id, anisette: anisette)
+        }
+        let certExpiry = certs.compactMap(\.expiry).max()
+        LCV22LogWrite("ID 刷新门户步：团队 \(teams.count) 个、证书 \(certs.count) 张、App ID \(appIDs.count) 个，描述文件到期 \(profileExpiry.map { "\($0)" } ?? "未拉到")", category: .signing)
+        let expiryText = (profileExpiry ?? certExpiry).map {
+            "门户当前到期 \($0.formatted(date: .abbreviated, time: .shortened))。"
+        } ?? ""
         throw LCHostSignError.server(
-            "门户续签未接：登录票据在（dsid \(session.dsid)），但 apptokens 换票+证书/描述文件+重签安装未接入，不能续签")
+            "门户票据/团队/证书/描述文件已拉通。\(expiryText)重签宿主+安装这一步还没接通，不能自动续签；可在开发者门户里查看。")
     }
 
     // MARK: - SRP init / complete
@@ -298,7 +315,9 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
         let accountName = (spdDict["acname"] as? String).flatMap { $0.isEmpty ? nil : $0 }
         return SRPResult(
             session: LCHostSession(email: accountName ?? account, dsid: dsid,
-                                   authToken: token, teamID: nil, certExpiry: nil),
+                                   authToken: token, teamID: nil, certExpiry: nil,
+                                   sessionKey: spdDict["sk"] as? Data,
+                                   sessionCookie: spdDict["c"] as? Data),
             au: au, needsTwoFactor: needsTwoFactor)
     }
 
@@ -720,6 +739,40 @@ private enum LCGSACrypto {
         return Data(derived)
     }
 
+    /// apptokens et：AES-256-GCM，头 "XYZ" 作 AAD、其后 16 字节 nonce、
+    /// 末尾 16 字节 tag（上游 decrypt_gcm 同口径）。
+    static func aesGCMDecryptXYZ(data: Data, key: Data) throws -> Data {
+        guard data.count > 3 + 16 + 16, data.prefix(3) == Data("XYZ".utf8) else {
+            throw LCHostSignError.server("门户票据格式不对（et 头不是 XYZ）")
+        }
+        let nonce = data.subdata(in: 3..<19)
+        let cipherAndTag = data.subdata(in: 19..<data.count)
+        let cipher = cipherAndTag.prefix(cipherAndTag.count - 16)
+        let tag = cipherAndTag.suffix(16)
+        var output = [UInt8](repeating: 0, count: cipher.count)
+        var tagOut = [UInt8](tag)
+        let status: Int32 = key.withUnsafeBytes { keyBytes in
+            nonce.withUnsafeBytes { nonceBytes in
+                cipher.withUnsafeBytes { cipherBytes in
+                    output.withUnsafeMutableBytes { outputBytes in
+                        CCCryptorGCMOneshotDecrypt(
+                            CCAlgorithm(kCCAlgorithmAES),
+                            keyBytes.baseAddress, key.count,
+                            nonceBytes.baseAddress, nonce.count,
+                            Data("XYZ".utf8).withUnsafeBytes { $0.baseAddress }, 3,
+                            cipherBytes.baseAddress, cipher.count,
+                            outputBytes.baseAddress,
+                            &tagOut, tagOut.count)
+                    }
+                }
+            }
+        }
+        guard status == Int32(kCCSuccess) else {
+            throw LCHostSignError.server("门户票据 GCM 解密失败（status=\(status)）")
+        }
+        return Data(output)
+    }
+
     static func aesCBCDecrypt(data: Data, key: Data, iv: Data) throws -> Data {
         var output = [UInt8](repeating: 0, count: data.count + kCCBlockSizeAES128)
         var written = 0
@@ -1074,5 +1127,389 @@ private enum LCGSAModPow {
 
     private static func derSequence(_ body: [UInt8]) -> [UInt8] {
         [0x30] + derLength(body.count) + body
+    }
+}
+
+// MARK: - 开发者门户（V42，照 isideload dev/* 上游口径）
+//
+// apptokens 换 com.apple.gs.xcode.auth 票据（checksum=HMAC(sk,
+// "apptokens"+dsid+app)，et 为 AES-256-GCM：头 "XYZ" 作 AAD、
+// 16 字节 nonce），再走 developerservices2 QH65B2 plist 接口：
+// listTeams / listAppIds / addAppId / updateAppId / deleteAppId /
+// listApplicationGroups / addApplicationGroup / listDevices /
+// addDevice / listProvisioningProfiles /
+// downloadTeamProvisioningProfile / listAllDevelopmentCerts。
+// 头：Anisette 全套 + X-Apple-GS-Token + X-Apple-I-Identity-Id；
+// 体：clientId XABBG36SBA / protocolVersion QH65B2 / requestId /
+// userLocale en_US。票据不进日志。
+
+struct LCDevTeam: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let type: String?
+}
+struct LCDevAppID: Identifiable, Equatable {
+    let id: String            // appIdId
+    let identifier: String
+    let name: String
+    let expiry: Date?
+    let features: [String: Bool]
+}
+struct LCDevGroup: Identifiable, Equatable {
+    let id: String            // applicationGroup
+    let identifier: String
+    let name: String
+}
+struct LCDevDevice: Identifiable, Equatable {
+    let id: String            // deviceId 或 deviceNumber
+    let name: String
+    let udid: String
+    let status: String?
+}
+struct LCDevProfile: Identifiable, Equatable {
+    let id: String            // provisioningProfileId
+    let name: String
+    let uuid: String
+    let expiry: Date?
+    let status: String?
+}
+struct LCDevCert: Identifiable, Equatable {
+    let id: String
+    let name: String
+    let expiry: Date?
+    let status: String?
+}
+
+/// App ID 权限开关（features 键照 Apple 门户口径；未知键只读展示）。
+enum LCDevCapability: CaseIterable {
+    case appGroups, iCloud, push, associatedDomains, healthKit, homeKit,
+         wirelessAccessory, dataProtection, interAppAudio, passbook,
+         vpn, networkExtensions, multipath, hotspot, nfc, personalVPN
+    var key: String {
+        switch self {
+        case .appGroups: return "APG3427HIY"
+        case .iCloud: return "com.apple.developer.icloud-services"
+        case .push: return "push"
+        case .associatedDomains: return "com.apple.developer.associated-domains"
+        case .healthKit: return "healthKit"
+        case .homeKit: return "homeKit"
+        case .wirelessAccessory: return "wirelessAccessoryConfiguration"
+        case .dataProtection: return "dataProtection"
+        case .interAppAudio: return "interAppAudio"
+        case .passbook: return "passbook"
+        case .vpn: return "vpnConfiguration"
+        case .networkExtensions: return "com.apple.developer.networking.networkextension"
+        case .multipath: return "com.apple.developer.networking.multipath"
+        case .hotspot: return "com.apple.developer.networking.HotspotConfiguration"
+        case .nfc: return "com.apple.developer.nfc.readersession.formats"
+        case .personalVPN: return "com.apple.developer.networking.vpn.api"
+        }
+    }
+    var label: String {
+        switch self {
+        case .appGroups: return "App Groups"
+        case .iCloud: return "iCloud"
+        case .push: return "推送通知"
+        case .associatedDomains: return "Associated Domains"
+        case .healthKit: return "HealthKit"
+        case .homeKit: return "HomeKit"
+        case .wirelessAccessory: return "无线配件配置"
+        case .dataProtection: return "数据保护"
+        case .interAppAudio: return "Inter-App Audio"
+        case .passbook: return "Wallet"
+        case .vpn: return "VPN 配置"
+        case .networkExtensions: return "Network Extensions"
+        case .multipath: return "Multipath"
+        case .hotspot: return "Hotspot Configuration"
+        case .nfc: return "NFC 标签读取"
+        case .personalVPN: return "Personal VPN"
+        }
+    }
+}
+
+struct LCDeveloperPortal {
+    let session: LCHostSession
+    private let urlSession: URLSession
+
+    init(session: LCHostSession) {
+        self.session = session
+        let config = URLSessionConfiguration.ephemeral
+        config.timeoutIntervalForRequest = 30
+        urlSession = URLSession(configuration: config)
+    }
+
+    // MARK: 票据
+
+    private func appToken(anisette: LCAnisetteHeaders) async throws -> String {
+        guard let sk = session.sessionKey, let cookie = session.sessionCookie else {
+            throw LCHostSignError.server("当前登录会话没有门户票据材料（旧版登录的），登出重新登录一次即可")
+        }
+        let app = "com.apple.gs.xcode.auth"
+        var checksumInput = Data("apptokens".utf8)
+        checksumInput.append(Data(session.dsid.utf8))
+        checksumInput.append(Data(app.utf8))
+        let checksum = LCGSACrypto.hmacSHA256(key: sk, data: checksumInput)
+        guard let url = URL(string: "https://gsa.apple.com/grandslam/GsService2") else {
+            throw LCHostSignError.server("GSA 地址无效")
+        }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(anisette.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(anisette.clientInfo, forHTTPHeaderField: "X-MMe-Client-Info")
+        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Content-Type")
+        request.setValue("text/x-xml-plist", forHTTPHeaderField: "Accept")
+        request.setValue("14.2 (14C18)", forHTTPHeaderField: "X-Xcode-Version")
+        request.setValue("com.apple.gs.xcode.auth", forHTTPHeaderField: "X-Apple-App-Info")
+        var cpd: [String: Any] = ["bootstrap": "true", "icscrec": "true", "loc": "en_US",
+                                  "pbe": "false", "prkgen": "true", "svct": "iCloud"]
+        for key in ["X-Mme-Device-Id", "X-Apple-I-MD", "X-Apple-I-MD-M"] {
+            if let value = anisette.values[key] { cpd[key] = value }
+        }
+        let body: [String: Any] = ["Header": ["Version": "1.0.1"], "Request": [
+            "app": [app], "c": cookie, "checksum": checksum, "cpd": cpd,
+            "o": "apptokens", "u": session.dsid, "t": session.authToken,
+        ]]
+        request.httpBody = try? PropertyListSerialization.data(
+            fromPropertyList: body, format: .xml, options: 0)
+        let (data, http) = try await send(request)
+        guard let plist = (try? PropertyListSerialization.propertyList(
+                from: data, options: [], format: nil)) as? [String: Any] else {
+            throw LCHostSignError.server("apptokens 返回非 plist（HTTP \(http.statusCode)）")
+        }
+        let response = (plist["Response"] as? [String: Any]) ?? plist
+        if let status = response["Status"] as? [String: Any],
+           let ec = (status["ec"] as? NSNumber)?.intValue, ec != 0 {
+            throw LCHostSignError.server("门户票据换取失败（ec=\(ec)），可能要重新登录")
+        }
+        guard let et = response["et"] as? Data else {
+            throw LCHostSignError.server("apptokens 返回缺少 et")
+        }
+        let plain = try LCGSACrypto.aesGCMDecryptXYZ(data: et, key: sk)
+        guard let tokenDict = (try? PropertyListSerialization.propertyList(
+                from: plain, options: [], format: nil)) as? [String: Any],
+              let t = tokenDict["t"] as? [String: Any],
+              let appDict = t[app] as? [String: Any],
+              let token = appDict["token"] as? String else {
+            throw LCHostSignError.server("门户票据解密后不完整")
+        }
+        return token
+    }
+
+    // MARK: 通用 dev 请求
+
+    private func devRequest(endpoint: String, iosSegment: Bool = true,
+                            teamID: String? = nil,
+                            extra: [String: Any] = [:],
+                            anisette: LCAnisetteHeaders) async throws -> [String: Any] {
+        let token = try await appToken(anisette: anisette)
+        let segment = iosSegment ? "ios/" : ""
+        guard let url = URL(string:
+            "https://developerservices2.apple.com/services/QH65B2/\(segment)\(endpoint).action?clientId=XABBG36SBA")
+        else { throw LCHostSignError.server("门户地址无效") }
+        var request = URLRequest(url: url)
+        request.httpMethod = "POST"
+        request.setValue(anisette.userAgent, forHTTPHeaderField: "User-Agent")
+        request.setValue(anisette.clientInfo, forHTTPHeaderField: "X-MMe-Client-Info")
+        request.setValue("14.2 (14C18)", forHTTPHeaderField: "X-Xcode-Version")
+        request.setValue("com.apple.gs.xcode.auth", forHTTPHeaderField: "X-Apple-App-Info")
+        for (key, value) in anisette.values where key.hasPrefix("X-Apple") || key.hasPrefix("X-Mme") {
+            request.setValue(value, forHTTPHeaderField: key)
+        }
+        request.setValue(token, forHTTPHeaderField: "X-Apple-GS-Token")
+        request.setValue(session.dsid, forHTTPHeaderField: "X-Apple-I-Identity-Id")
+        var body: [String: Any] = [
+            "clientId": "XABBG36SBA",
+            "protocolVersion": "QH65B2",
+            "requestId": UUID().uuidString.uppercased(),
+            "userLocale": ["en_US"],
+        ]
+        if let teamID { body["teamId"] = teamID }
+        for (key, value) in extra { body[key] = value }
+        request.httpBody = try? PropertyListSerialization.data(
+            fromPropertyList: body, format: .xml, options: 0)
+        let (data, http) = try await send(request)
+        guard let plist = (try? PropertyListSerialization.propertyList(
+                from: data, options: [], format: nil)) as? [String: Any] else {
+            throw LCHostSignError.server("门户 \(endpoint) 返回非 plist（HTTP \(http.statusCode)）")
+        }
+        if let code = (plist["resultCode"] as? NSNumber)?.intValue, code != 0 {
+            let message = (plist["userString"] as? String)
+                ?? (plist["resultString"] as? String) ?? "门户请求失败"
+            LCV22LogWrite("开发者门户 \(endpoint) 失败 resultCode=\(code)", category: .signing, level: .warning)
+            throw LCHostSignError.server("\(message)（resultCode=\(code)）")
+        }
+        return plist
+    }
+
+    private func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        do {
+            let (data, response) = try await urlSession.data(for: request)
+            guard let http = response as? HTTPURLResponse else {
+                throw LCHostSignError.server("门户无 HTTP 响应")
+            }
+            return (data, http)
+        } catch let error as LCHostSignError {
+            throw error
+        } catch {
+            throw LCHostSignError.server("网络错误：\(error.localizedDescription)")
+        }
+    }
+
+    // MARK: 团队 / App IDs / 权限
+
+    func listTeams(anisette: LCAnisetteHeaders) async throws -> [LCDevTeam] {
+        let plist = try await devRequest(endpoint: "listTeams", iosSegment: false, anisette: anisette)
+        return ((plist["teams"] as? [[String: Any]]) ?? []).compactMap {
+            guard let id = $0["teamId"] as? String else { return nil }
+            return LCDevTeam(id: id, name: ($0["name"] as? String) ?? id,
+                             type: $0["type"] as? String)
+        }
+    }
+
+    func listAppIDs(teamID: String, anisette: LCAnisetteHeaders) async throws -> [LCDevAppID] {
+        let plist = try await devRequest(endpoint: "listAppIds", teamID: teamID, anisette: anisette)
+        return ((plist["appIds"] as? [[String: Any]]) ?? []).map { parseAppID($0) }
+    }
+
+    private func parseAppID(_ dict: [String: Any]) -> LCDevAppID {
+        var features: [String: Bool] = [:]
+        if let raw = dict["features"] as? [String: Any] {
+            for (key, value) in raw {
+                if let bool = value as? Bool { features[key] = bool }
+                else if let number = value as? NSNumber { features[key] = number.boolValue }
+                else if let string = value as? String { features[key] = (string == "true" || string == "1") }
+            }
+        }
+        return LCDevAppID(
+            id: (dict["appIdId"] as? String) ?? "",
+            identifier: (dict["identifier"] as? String) ?? "",
+            name: (dict["name"] as? String) ?? "",
+            expiry: dict["expirationDate"] as? Date,
+            features: features)
+    }
+
+    func addAppID(teamID: String, name: String, identifier: String,
+                  anisette: LCAnisetteHeaders) async throws {
+        _ = try await devRequest(endpoint: "addAppId", teamID: teamID,
+                                 extra: ["identifier": identifier,
+                                         "name": Self.normalizeName(name)],
+                                 anisette: anisette)
+    }
+
+    func deleteAppID(teamID: String, appIDID: String,
+                     anisette: LCAnisetteHeaders) async throws {
+        _ = try await devRequest(endpoint: "deleteAppId", teamID: teamID,
+                                 extra: ["appIdId": appIDID], anisette: anisette)
+    }
+
+    /// 改名/权限开关都走 updateAppId（上游 update_app_id 同口径）。
+    func updateAppID(teamID: String, appIDID: String,
+                     extra: [String: Any],
+                     anisette: LCAnisetteHeaders) async throws {
+        var fields = extra
+        fields["appIdId"] = appIDID
+        _ = try await devRequest(endpoint: "updateAppId", teamID: teamID,
+                                 extra: fields, anisette: anisette)
+    }
+
+    // MARK: App Groups
+
+    func listGroups(teamID: String, anisette: LCAnisetteHeaders) async throws -> [LCDevGroup] {
+        let plist = try await devRequest(endpoint: "listApplicationGroups",
+                                         teamID: teamID, anisette: anisette)
+        return ((plist["applicationGroupList"] as? [[String: Any]]) ?? []).map {
+            LCDevGroup(id: ($0["applicationGroup"] as? String) ?? "",
+                       identifier: ($0["identifier"] as? String) ?? "",
+                       name: ($0["name"] as? String) ?? "")
+        }
+    }
+
+    func addGroup(teamID: String, name: String, identifier: String,
+                  anisette: LCAnisetteHeaders) async throws {
+        _ = try await devRequest(endpoint: "addApplicationGroup", teamID: teamID,
+                                 extra: ["name": Self.normalizeName(name),
+                                         "identifier": identifier],
+                                 anisette: anisette)
+    }
+
+    func deleteGroup(teamID: String, groupID: String,
+                     anisette: LCAnisetteHeaders) async throws {
+        _ = try await devRequest(endpoint: "deleteApplicationGroup", teamID: teamID,
+                                 extra: ["applicationGroup": groupID],
+                                 anisette: anisette)
+    }
+
+    // MARK: 设备
+
+    func listDevices(teamID: String, anisette: LCAnisetteHeaders) async throws -> [LCDevDevice] {
+        let plist = try await devRequest(endpoint: "listDevices", teamID: teamID, anisette: anisette)
+        return ((plist["devices"] as? [[String: Any]]) ?? []).map {
+            let udid = ($0["deviceNumber"] as? String) ?? ""
+            return LCDevDevice(id: ($0["deviceId"] as? String) ?? udid,
+                               name: ($0["name"] as? String) ?? udid,
+                               udid: udid,
+                               status: $0["status"] as? String)
+        }
+    }
+
+    func addDevice(teamID: String, name: String, udid: String,
+                   anisette: LCAnisetteHeaders) async throws {
+        _ = try await devRequest(endpoint: "addDevice", teamID: teamID,
+                                 extra: ["name": name, "deviceNumber": udid],
+                                 anisette: anisette)
+    }
+
+    func deleteDevice(teamID: String, deviceID: String,
+                      anisette: LCAnisetteHeaders) async throws {
+        _ = try await devRequest(endpoint: "deleteDevice", teamID: teamID,
+                                 extra: ["deviceId": deviceID], anisette: anisette)
+    }
+
+    // MARK: 描述文件 / 证书
+
+    func listProfiles(teamID: String, anisette: LCAnisetteHeaders) async throws -> [LCDevProfile] {
+        let plist = try await devRequest(endpoint: "listProvisioningProfiles",
+                                         teamID: teamID, anisette: anisette)
+        return ((plist["provisioningProfiles"] as? [[String: Any]]) ?? []).map {
+            LCDevProfile(id: ($0["provisioningProfileId"] as? String) ?? "",
+                         name: ($0["name"] as? String) ?? "",
+                         uuid: ($0["UUID"] as? String) ?? "",
+                         expiry: $0["dateExpire"] as? Date,
+                         status: $0["status"] as? String)
+        }
+    }
+
+    func deleteProfile(teamID: String, profileID: String,
+                       anisette: LCAnisetteHeaders) async throws {
+        _ = try await devRequest(endpoint: "deleteProvisioningProfile", teamID: teamID,
+                                 extra: ["provisioningProfileId": profileID],
+                                 anisette: anisette)
+    }
+
+    func downloadProfileExpiry(teamID: String, appIDID: String,
+                               anisette: LCAnisetteHeaders) async throws -> Date? {
+        let plist = try await devRequest(endpoint: "downloadTeamProvisioningProfile",
+                                         teamID: teamID,
+                                         extra: ["appIdId": appIDID],
+                                         anisette: anisette)
+        let profile = plist["provisioningProfile"] as? [String: Any]
+        return profile?["dateExpire"] as? Date
+    }
+
+    func listCertificates(teamID: String, anisette: LCAnisetteHeaders) async throws -> [LCDevCert] {
+        let plist = try await devRequest(endpoint: "listAllDevelopmentCerts",
+                                         teamID: teamID, anisette: anisette)
+        return ((plist["certificates"] as? [[String: Any]]) ?? []).map {
+            LCDevCert(id: ($0["certificateId"] as? String)
+                        ?? ($0["serialNumber"] as? String) ?? UUID().uuidString,
+                      name: ($0["name"] as? String) ?? "证书",
+                      expiry: $0["expirationDate"] as? Date,
+                      status: $0["status"] as? String)
+        }
+    }
+
+    /// 上游 normalize_app_names：只留字母数字空格。
+    private static func normalizeName(_ name: String) -> String {
+        String(name.filter { $0.isLetter || $0.isNumber || $0 == " " })
     }
 }

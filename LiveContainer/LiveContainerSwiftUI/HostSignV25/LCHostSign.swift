@@ -13,6 +13,10 @@ struct LCHostSession: Codable {
     let authToken: String        // 只存 Keychain
     let teamID: String?
     let certExpiry: Date?        // 当前签名证书到期，用于续签判断
+    /// V42 门户：spd 里的 sk/c，apptokens 换 xcode.auth 票据要用。
+    /// 只存 Keychain；旧会话没有这两项时门户会提示重新登录。
+    var sessionKey: Data? = nil
+    var sessionCookie: Data? = nil
 }
 
 enum LCHostSignError: LocalizedError {

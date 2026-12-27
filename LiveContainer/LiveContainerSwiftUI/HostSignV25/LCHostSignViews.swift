@@ -72,6 +72,32 @@ struct LCHostSignView: View {
                         .textSelection(.enabled)
                 }
             }
+            // V42：开发者门户与权限两个二级入口分开（照 SideInstaller）。
+            Section {
+                if sign.isLoggedIn {
+                    NavigationLink {
+                        LCDeveloperPortalView()
+                    } label: {
+                        Label("开发者门户", systemImage: "hammer")
+                    }
+                    NavigationLink {
+                        LCDevPermissionsView()
+                    } label: {
+                        Label("权限", systemImage: "lock.shield")
+                    }
+                } else {
+                    HStack {
+                        Label("开发者门户", systemImage: "hammer")
+                        Spacer()
+                        Text("需先登录").font(.subheadline).foregroundColor(.secondary)
+                    }
+                    HStack {
+                        Label("权限", systemImage: "lock.shield")
+                        Spacer()
+                        Text("需先登录").font(.subheadline).foregroundColor(.secondary)
+                    }
+                }
+            }
             // V41：节点列表收进二级菜单，ID 页只留当前节点一行入口。
             Section {
                 NavigationLink {
@@ -386,5 +412,355 @@ private struct LCTwoFactorSheet: View {
                 .font(.caption)
                 .foregroundColor(.secondary)
         }
+    }
+}
+
+// MARK: - 开发者门户 / 权限（V42 二级菜单）
+
+@MainActor
+final class LCDevPortalModel: ObservableObject {
+    @Published var teams: [LCDevTeam] = []
+    @Published var teamID: String?
+    @Published var appIDs: [LCDevAppID] = []
+    @Published var groups: [LCDevGroup] = []
+    @Published var devices: [LCDevDevice] = []
+    @Published var profiles: [LCDevProfile] = []
+    @Published var certs: [LCDevCert] = []
+    @Published var busy = false
+    @Published var error: String?
+
+    private var portal: LCDeveloperPortal? {
+        LCHostSignManager.shared.session.map { LCDeveloperPortal(session: $0) }
+    }
+
+    func loadAll() async {
+        guard let portal, !busy else { return }
+        busy = true; error = nil
+        defer { busy = false }
+        do {
+            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
+            teams = try await portal.listTeams(anisette: anisette)
+            if teamID == nil || !teams.contains(where: { $0.id == teamID }) {
+                teamID = teams.first?.id
+            }
+            guard let teamID else { return }
+            async let appIDsTask = portal.listAppIDs(teamID: teamID, anisette: anisette)
+            async let groupsTask = portal.listGroups(teamID: teamID, anisette: anisette)
+            async let devicesTask = portal.listDevices(teamID: teamID, anisette: anisette)
+            async let profilesTask = portal.listProfiles(teamID: teamID, anisette: anisette)
+            async let certsTask = portal.listCertificates(teamID: teamID, anisette: anisette)
+            appIDs = try await appIDsTask
+            groups = (try? await groupsTask) ?? []
+            devices = (try? await devicesTask) ?? []
+            profiles = (try? await profilesTask) ?? []
+            certs = (try? await certsTask) ?? []
+        } catch {
+            self.error = error.localizedDescription
+        }
+    }
+
+    func perform(_ action: @escaping (LCDeveloperPortal, String, LCAnisetteHeaders) async throws -> Void) async {
+        guard let portal, let teamID, !busy else { return }
+        busy = true; error = nil
+        defer { busy = false }
+        do {
+            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
+            try await action(portal, teamID, anisette)
+        } catch {
+            self.error = error.localizedDescription
+            return
+        }
+        await loadAll()
+    }
+}
+
+private struct LCDevTeamHeader: View {
+    @ObservedObject var model: LCDevPortalModel
+    var body: some View {
+        Section {
+            if model.teams.count > 1 {
+                Picker("团队", selection: Binding(
+                    get: { model.teamID ?? "" },
+                    set: { model.teamID = $0; Task { await model.loadAll() } }
+                )) {
+                    ForEach(model.teams) { team in
+                        Text(team.name).tag(team.id)
+                    }
+                }
+            } else if let team = model.teams.first {
+                HStack {
+                    Text(team.name)
+                    Spacer()
+                    Text(team.id).font(.caption).foregroundColor(.secondary)
+                }
+            }
+            Button {
+                Task { await model.loadAll() }
+            } label: {
+                Label(model.busy ? "刷新中…" : "刷新", systemImage: "arrow.clockwise")
+            }
+            .disabled(model.busy)
+            if let error = model.error {
+                Text(error).font(.subheadline).foregroundColor(.red)
+                    .textSelection(.enabled)
+            }
+        }
+    }
+}
+
+/// 开发者门户：App Groups / 设备 / 描述文件 / 证书（注册、删除先确认）。
+struct LCDeveloperPortalView: View {
+    @StateObject private var model = LCDevPortalModel()
+    @State private var newGroupName = ""
+    @State private var newGroupID = ""
+    @State private var newDeviceName = ""
+    @State private var newDeviceUDID = ""
+    @State private var pendingDelete: (title: String, message: String, action: () -> Void)?
+
+    var body: some View {
+        List {
+            LCDevTeamHeader(model: model)
+            Section(header: Text("App Groups（\(model.groups.count)）")) {
+                ForEach(model.groups) { group in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(group.name.isEmpty ? group.identifier : group.name)
+                        Text(group.identifier).font(.caption).foregroundColor(.secondary)
+                    }
+                    .swipeActions {
+                        Button("删除", role: .destructive) {
+                            pendingDelete = ("删除 App Group？",
+                                "删掉 \(group.identifier) 后，用这个组的 App 共享数据会断开，描述文件也要重新生成。确定删除？",
+                                { Task { await model.perform { portal, teamID, anisette in
+                                    try await portal.deleteGroup(teamID: teamID, groupID: group.id, anisette: anisette)
+                                } } })
+                        }
+                    }
+                }
+                TextField("新组名字", text: $newGroupName)
+                TextField("新组标识（group.xxx）", text: $newGroupID)
+                    .textInputAutocapitalization(.never).disableAutocorrection(true)
+                Button("注册 App Group") {
+                    let name = newGroupName, id = newGroupID
+                    newGroupName = ""; newGroupID = ""
+                    Task { await model.perform { portal, teamID, anisette in
+                        try await portal.addGroup(teamID: teamID, name: name, identifier: id, anisette: anisette)
+                    } }
+                }
+                .disabled(newGroupID.isEmpty || model.busy)
+            }
+            Section(header: Text("设备（\(model.devices.count)）")) {
+                ForEach(model.devices) { device in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(device.name)
+                        Text(device.udid).font(.caption).foregroundColor(.secondary)
+                    }
+                    .swipeActions {
+                        Button("删除", role: .destructive) {
+                            pendingDelete = ("删除设备？",
+                                "把 \(device.name) 从团队删掉后，这台设备上用免费签名装的 App 会失效；免费账号设备名额有限，删了不一定能马上加回。确定删除？",
+                                { Task { await model.perform { portal, teamID, anisette in
+                                    try await portal.deleteDevice(teamID: teamID, deviceID: device.id, anisette: anisette)
+                                } } })
+                        }
+                    }
+                }
+                TextField("新设备名字", text: $newDeviceName)
+                TextField("新设备 UDID", text: $newDeviceUDID)
+                    .textInputAutocapitalization(.never).disableAutocorrection(true)
+                Button("注册设备") {
+                    let name = newDeviceName, udid = newDeviceUDID
+                    newDeviceName = ""; newDeviceUDID = ""
+                    Task { await model.perform { portal, teamID, anisette in
+                        try await portal.addDevice(teamID: teamID, name: name, udid: udid, anisette: anisette)
+                    } }
+                }
+                .disabled(newDeviceUDID.isEmpty || model.busy)
+            }
+            Section(header: Text("描述文件（\(model.profiles.count)）")) {
+                ForEach(model.profiles) { profile in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(profile.name)
+                        Text(profile.expiry.map { "到期 \($0.formatted(date: .abbreviated, time: .omitted))" } ?? profile.uuid)
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                    .swipeActions {
+                        Button("删除", role: .destructive) {
+                            pendingDelete = ("删除描述文件？",
+                                "删掉后用它签的 App 下次刷新会重新生成；已装的 App 不受影响直到签名过期。确定删除？",
+                                { Task { await model.perform { portal, teamID, anisette in
+                                    try await portal.deleteProfile(teamID: teamID, profileID: profile.id, anisette: anisette)
+                                } } })
+                        }
+                    }
+                }
+            }
+            Section(header: Text("证书（\(model.certs.count)）")) {
+                ForEach(model.certs) { cert in
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(cert.name)
+                        Text(cert.expiry.map { "到期 \($0.formatted(date: .abbreviated, time: .omitted))" } ?? (cert.status ?? ""))
+                            .font(.caption).foregroundColor(.secondary)
+                    }
+                }
+            }
+        }
+        .navigationTitle("开发者门户")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.loadAll() }
+        .confirmationDialog(pendingDelete?.title ?? "",
+                            isPresented: Binding(get: { pendingDelete != nil },
+                                                 set: { if !$0 { pendingDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) { pendingDelete?.action(); pendingDelete = nil }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text(pendingDelete?.message ?? "")
+        }
+    }
+}
+
+/// 权限：团队 + 刷新 + App ID 列表，点进详情看/改 entitlements。
+struct LCDevPermissionsView: View {
+    @StateObject private var model = LCDevPortalModel()
+    @State private var newName = ""
+    @State private var newIdentifier = ""
+    @State private var pendingDelete: LCDevAppID?
+
+    var body: some View {
+        List {
+            LCDevTeamHeader(model: model)
+            Section(header: Text("App IDs（\(model.appIDs.count)）")) {
+                ForEach(model.appIDs) { appID in
+                    NavigationLink {
+                        LCDevAppIDDetailView(model: model, appID: appID)
+                    } label: {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(appID.name.isEmpty ? appID.identifier : appID.name)
+                            Text(appID.identifier).font(.caption).foregroundColor(.secondary)
+                        }
+                    }
+                    .swipeActions {
+                        Button("删除", role: .destructive) { pendingDelete = appID }
+                    }
+                }
+                TextField("新 App ID 名字", text: $newName)
+                TextField("新 App ID 标识（com.xxx）", text: $newIdentifier)
+                    .textInputAutocapitalization(.never).disableAutocorrection(true)
+                Button("注册 App ID") {
+                    let name = newName, id = newIdentifier
+                    newName = ""; newIdentifier = ""
+                    Task { await model.perform { portal, teamID, anisette in
+                        try await portal.addAppID(teamID: teamID, name: name, identifier: id, anisette: anisette)
+                    } }
+                }
+                .disabled(newIdentifier.isEmpty || model.busy)
+            }
+        }
+        .navigationTitle("权限")
+        .navigationBarTitleDisplayMode(.inline)
+        .task { await model.loadAll() }
+        .confirmationDialog("删除 App ID？",
+                            isPresented: Binding(get: { pendingDelete != nil },
+                                                 set: { if !$0 { pendingDelete = nil } }),
+                            titleVisibility: .visible) {
+            Button("删除", role: .destructive) {
+                if let appID = pendingDelete {
+                    Task { await model.perform { portal, teamID, anisette in
+                        try await portal.deleteAppID(teamID: teamID, appIDID: appID.id, anisette: anisette)
+                    } }
+                }
+                pendingDelete = nil
+            }
+            Button("取消", role: .cancel) { pendingDelete = nil }
+        } message: {
+            Text("删掉 \(pendingDelete?.identifier ?? "") 后，用它签的 App 刷新时要重新注册，免费账号每周 App ID 名额有限。确定删除？")
+        }
+    }
+}
+
+private struct LCDevAppIDDetailView: View {
+    @ObservedObject var model: LCDevPortalModel
+    let appID: LCDevAppID
+    @State private var name: String
+
+    init(model: LCDevPortalModel, appID: LCDevAppID) {
+        self.model = model
+        self.appID = appID
+        _name = State(initialValue: appID.name)
+    }
+
+    private var current: LCDevAppID {
+        model.appIDs.first { $0.id == appID.id } ?? appID
+    }
+
+    var body: some View {
+        List {
+            Section(header: Text("App ID")) {
+                HStack {
+                    Text("标识").foregroundColor(.secondary)
+                    Spacer()
+                    Text(current.identifier).textSelection(.enabled)
+                }
+                HStack {
+                    TextField("名字", text: $name)
+                    Button("改名") {
+                        let newName = name
+                        Task { await model.perform { portal, teamID, anisette in
+                            try await portal.updateAppID(teamID: teamID, appIDID: current.id,
+                                                         extra: ["name": newName], anisette: anisette)
+                        } }
+                    }
+                    .disabled(name.isEmpty || name == current.name || model.busy)
+                }
+                if let expiry = current.expiry {
+                    HStack {
+                        Text("到期").foregroundColor(.secondary)
+                        Spacer()
+                        Text(expiry.formatted(date: .abbreviated, time: .omitted))
+                    }
+                }
+            }
+            Section {
+                ForEach(LCDevCapability.allCases, id: \.key) { capability in
+                    Toggle(capability.label, isOn: Binding(
+                        get: { current.features[capability.key] ?? false },
+                        set: { newValue in
+                            Task { await model.perform { portal, teamID, anisette in
+                                try await portal.updateAppID(
+                                    teamID: teamID, appIDID: current.id,
+                                    extra: [capability.key: newValue], anisette: anisette)
+                            } }
+                        }
+                    ))
+                    .disabled(model.busy)
+                }
+            } header: {
+                Text("权限")
+            } footer: {
+                Text("开关走门户 updateAppId；免费账号有些权限 Apple 不给开，开了报错会在上面显示。改完描述文件要重新生成才生效。")
+            }
+            let unknownKeys = current.features.keys
+                .filter { key in !LCDevCapability.allCases.contains { $0.key == key } }
+                .sorted()
+            if !unknownKeys.isEmpty {
+                Section(header: Text("其他权限（只读）")) {
+                    ForEach(unknownKeys, id: \.self) { key in
+                        HStack {
+                            Text(key).font(.caption)
+                            Spacer()
+                            Text((current.features[key] ?? false) ? "开" : "关")
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                }
+            }
+            if let error = model.error {
+                Section {
+                    Text(error).font(.subheadline).foregroundColor(.red)
+                }
+            }
+        }
+        .navigationTitle(current.name.isEmpty ? "App ID" : current.name)
+        .navigationBarTitleDisplayMode(.inline)
     }
 }
