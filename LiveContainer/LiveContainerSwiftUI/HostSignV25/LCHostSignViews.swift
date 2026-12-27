@@ -83,7 +83,7 @@ struct LCHostSignView: View {
 
     @ViewBuilder
     private var loginSection: some View {
-        Section(header: Text("登录")) {
+        Section {
             TextField("Apple ID 邮箱", text: $email)
                 .textContentType(.username)
                 .keyboardType(.emailAddress)
@@ -115,6 +115,8 @@ struct LCHostSignView: View {
                 Label(sign.busy ? "登录中…" : "登录", systemImage: "person.crop.circle.badge.checkmark")
             }
             .disabled(sign.busy || email.isEmpty || password.isEmpty)
+        } header: {
+            Text("登录")
         } footer: {
             Text("走公共 Anisette 节点（默认 iLoader，其次 jkcoxson，不用 Gnoix 官方节点）。身份被 Apple 拒绝（-29004）会自动换新身份重试，每台服务器最多 20 个、最多两台；试通的身份保存复用。")
         }
@@ -180,7 +182,7 @@ struct LCHostSignView: View {
 
     @ViewBuilder
     private var nodeSection: some View {
-        Section(header: Text("Anisette 节点")) {
+        Section {
             ForEach(pool.allNodes) { node in
                 Button {
                     pool.pinnedURL = pool.pinnedURL == node.url ? nil : node.url
@@ -206,6 +208,8 @@ struct LCHostSignView: View {
                     pool.pinnedURL = nil
                 }
             }
+        } header: {
+            Text("Anisette 节点")
         } footer: {
             Text("自动模式按上次成功 → iLoader → jkcoxson 顺序，身份重试最多走两台服务器。固定节点只走该节点。")
         }
