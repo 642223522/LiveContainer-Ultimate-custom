@@ -716,6 +716,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             .padding()
             .interactiveDismissDisabled(true)
+            .presentationDetents([.height(220)])
         }
         // OTA 窗挂 background 节点，避免与上面进度窗两个 .sheet
         // 挂同一 view 互相吞呈现。
@@ -724,7 +725,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 get: { otaInstaller.isPresenting && otaInstaller.owner == .appList },
                 set: { if !$0 { otaInstaller.finish() } }
             )) {
-                LCOtaInstallSheet()
+                LCOtaInstallSheet().presentationDetents([.medium])
             }
         )
         .background(EmptyView().cellularGuideSheet())
@@ -800,7 +801,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $jitAlert.show, onDismiss: {
             jitAlert.close(result: false)
         }) {
-            JITEnablingModal
+            JITEnablingModal.presentationDetents([.medium])
         }
         .onChange(of: jitAlert.show) { newValue in
             sharedModel.isJITModalOpen = newValue

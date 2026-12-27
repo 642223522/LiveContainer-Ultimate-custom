@@ -377,13 +377,14 @@ final class LCHostSignManager: ObservableObject {
             LCUtils.appGroupUserDefault.removeObject(forKey: key)
             UserDefaults.standard.removeObject(forKey: key)
         }
-        LCAnisetteV3.shared.purgeIdentities(nodes: LCAnisetteNodePool.shared.allNodes)
+        // V49 用户定：登出不清试通身份（adi.pb 保留），重登先用
+        // 保存的身份，身份真失效（-29004）才轮换。只清票据。
         session = nil
         hasStaleSessionPrompt = false
         lastError = nil
         statusText = nil
         UserDefaults.standard.set(true, forKey: Self.seenKey)
-        LCV22LogWrite("ID 已登出，票据、身份与已导入证书已清除", category: .signing)
+        LCV22LogWrite("ID 已登出，票据与已导入证书已清除（试通身份保留）", category: .signing)
     }
 
     /// 宿主 embedded.mobileprovision 解析出的 plist 字典。

@@ -6,7 +6,17 @@ import Foundation
 import Security
 
 enum LCKeychain {
-    private static var service: String { Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer" }
+    /// V49：service 写死不随签名 bundle 后缀变；同时双写
+    /// App Group 容器（覆盖安装保留），钥匙串 access group
+    /// 随签名 Team 变读不到旧条目时从镜像恢复并回写。
+    /// 覆盖安装后登录态/试通身份/证书私钥都保留。
+    private static let service = "com.kdt.livecontainer.hostsign"
+    private static var legacyService: String {
+        Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer"
+    }
+    private static func mirrorKey(_ account: String) -> String {
+        "LCKeychainMirror." + account
+    }
 
     static func write(_ data: Data, account: String) {
         delete(account: account)
@@ -18,19 +28,33 @@ enum LCKeychain {
             kSecAttrAccessible as String: kSecAttrAccessibleAfterFirstUnlock,
         ]
         SecItemAdd(query as CFDictionary, nil)
+        LCUtils.appGroupUserDefault.set(data, forKey: mirrorKey(account))
     }
 
     static func read(account: String) -> Data? {
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecAttrAccount as String: account,
-            kSecReturnData as String: true,
-            kSecMatchLimit as String: kSecMatchLimitOne,
-        ]
-        var item: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess else { return nil }
-        return item as? Data
+        for svc in [service, legacyService] {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: svc,
+                kSecAttrAccount as String: account,
+                kSecReturnData as String: true,
+                kSecMatchLimit as String: kSecMatchLimitOne,
+            ]
+            var item: CFTypeRef?
+            if SecItemCopyMatching(query as CFDictionary, &item) == errSecSuccess,
+               let data = item as? Data {
+                if LCUtils.appGroupUserDefault.data(forKey: mirrorKey(account)) != data {
+                    LCUtils.appGroupUserDefault.set(data, forKey: mirrorKey(account))
+                }
+                return data
+            }
+        }
+        // 钥匙串读不到（覆盖安装换签名 Team）：App Group 镜像恢复。
+        if let data = LCUtils.appGroupUserDefault.data(forKey: mirrorKey(account)) {
+            write(data, account: account)
+            return data
+        }
+        return nil
     }
 
     /// 按 account 前缀枚举删除（V44 登出清生成的证书私钥）。
@@ -50,6 +74,10 @@ enum LCKeychain {
                 delete(account: account)
             }
         }
+        for key in LCUtils.appGroupUserDefault.dictionaryRepresentation().keys
+        where key.hasPrefix(mirrorKey(accountPrefix)) {
+            LCUtils.appGroupUserDefault.removeObject(forKey: key)
+        }
     }
 
     static func delete(account: String) {
@@ -59,6 +87,7 @@ enum LCKeychain {
             kSecAttrAccount as String: account,
         ]
         SecItemDelete(query as CFDictionary)
+        LCUtils.appGroupUserDefault.removeObject(forKey: mirrorKey(account))
     }
 
     /// ID 登录已整块删除（用户定：先删，JIT 修好再弄）。升级后首次启动
