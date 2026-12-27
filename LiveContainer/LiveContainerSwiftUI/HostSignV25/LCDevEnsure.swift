@@ -286,3 +286,33 @@ enum LCDesktopSignRegistry {
         }
     }
 }
+
+/// V52 刷新记录：只记真的刷新成功（描述文件原地换成功），
+/// 失败不记、覆盖安装不算刷新。时间+应用+新到期，本地存。
+struct LCRefreshRecord: Codable, Identifiable {
+    var id: String { "\(date.timeIntervalSince1970)-\(bundleID)" }
+    let date: Date
+    let appName: String
+    let bundleID: String
+    let newExpiry: Date?
+}
+
+enum LCRefreshHistory {
+    private static let key = "LCRefreshHistoryV52"
+    static func load() -> [LCRefreshRecord] {
+        guard let data = UserDefaults.standard.data(forKey: key),
+              let records = try? JSONDecoder().decode(
+                [LCRefreshRecord].self, from: data) else { return [] }
+        return records.sorted { $0.date > $1.date }
+    }
+    static func record(appName: String, bundleID: String, newExpiry: Date?) {
+        var records = load()
+        records.insert(LCRefreshRecord(
+            date: Date(), appName: appName,
+            bundleID: bundleID, newExpiry: newExpiry), at: 0)
+        records = Array(records.prefix(100))
+        if let data = try? JSONEncoder().encode(records) {
+            UserDefaults.standard.set(data, forKey: key)
+        }
+    }
+}

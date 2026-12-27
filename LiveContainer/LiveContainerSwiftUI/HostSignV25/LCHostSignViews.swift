@@ -803,6 +803,13 @@ struct LCDeveloperPortalView: View {
         let inUseSerial = LCCurrentCertInfo().serial
         return List {
             LCDevTeamHeader(model: model)
+            Section {
+                NavigationLink {
+                    LCRefreshHistoryView()
+                } label: {
+                    Label("刷新记录", systemImage: "clock.arrow.circlepath")
+                }
+            }
             // V47: 门户已签应用（团队 App IDs + 描述文件到期）
             // 从 ID 页移到开发者门户，左滑删 App ID（确认后果）；
             // 描述文件在下方一节也可删。
@@ -1652,5 +1659,33 @@ final class LCRefreshProgressPopup {
         var top = window?.rootViewController
         while let presented = top?.presentedViewController { top = presented }
         return top
+    }
+}
+
+/// V52 刷新记录二级页：只列真刷新成功（描述文件换成功）。
+struct LCRefreshHistoryView: View {
+    @State private var records: [LCRefreshRecord] = []
+    var body: some View {
+        List {
+            if records.isEmpty {
+                Text("还没有刷新成功的记录。")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            ForEach(records) { record in
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(record.appName)
+                    Text(record.date.formatted(
+                        date: .abbreviated, time: .shortened))
+                        .font(.caption).foregroundColor(.secondary)
+                    Text(record.newExpiry.map {
+                        "新到期 \($0.formatted(date: .abbreviated, time: .shortened))"
+                    } ?? "新到期未知")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+            }
+        }
+        .navigationTitle("刷新记录")
+        .navigationBarTitleDisplayMode(.inline)
+        .onAppear { records = LCRefreshHistory.load() }
     }
 }

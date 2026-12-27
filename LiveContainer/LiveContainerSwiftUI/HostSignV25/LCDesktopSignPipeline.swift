@@ -190,6 +190,9 @@ enum LCDesktopSignPipeline {
         if let expiry = mainProfile.expiry {
             UserDefaults.standard.set(expiry, forKey: "LCRefreshedProfileExpiry")
         }
+        LCRefreshHistory.record(
+            appName: main.name, bundleID: main.bundleID,
+            newExpiry: mainProfile.expiry)
         LCV22LogWrite("描述文件刷新完成：\(profiles.count) 张原地换好，新到期 \(mainProfile.expiry.map { "\($0)" } ?? "未知")，未重装未退出", category: .signing)
         await progress("刷新完成")
         return LCRefreshOutcome(expiry: mainProfile.expiry, teamID: teamID)
