@@ -71,11 +71,10 @@ extension CellularNetworkChecker {
 
 extension SideFFI {
     static var isSideInstallerFFIAvailable: Bool { false }
-    static var logInit: ((UnsafeMutableRawPointer?, UnsafePointer<CChar>?) -> Int32)? { nil }
     static func appleSignin(
         _ appleID: String, _ password: String, _ anisette: String,
         _ machineName: String, _ storagePath: String, _ remember: Int32,
-        _ callback: @escaping @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int) -> Int32,
+        _ callback: (@convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int) -> Int32)?,
         _ ctx: UnsafeMutableRawPointer?,
         _ outSession: UnsafeMutablePointer<OpaquePointer?>?,
         _ outSummary: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,
@@ -84,7 +83,7 @@ extension SideFFI {
     static func certSignin(
         _ appleID: String, _ password: String, _ anisette: String,
         _ machineName: String, _ storagePath: String,
-        _ callback: @escaping @convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int) -> Int32,
+        _ callback: (@convention(c) (UnsafeMutableRawPointer?, UnsafePointer<CChar>?, UnsafeMutablePointer<CChar>?, Int) -> Int32)?,
         _ ctx: UnsafeMutableRawPointer?,
         _ outSession: UnsafeMutablePointer<OpaquePointer?>?,
         _ outSummary: UnsafeMutablePointer<UnsafeMutablePointer<CChar>?>?,
@@ -167,6 +166,11 @@ public struct ContainerAppItem: Identifiable, Equatable {
     public let bundleID: String
     public let appURL: URL
     public let displayName: String
+    public var name: String { displayName }
+    public var folderName: String { appURL.lastPathComponent }
+    public var bundleId: String { bundleID }
+    public var dataUUID: String { bundleID }
+    public var iconImage: UIImage? { nil }
     public init(bundleID: String, appURL: URL, displayName: String = "") {
         self.bundleID = bundleID; self.appURL = appURL; self.displayName = displayName
     }
@@ -185,6 +189,8 @@ public final class ProxyVPNManager: ObservableObject {
     public static let shared = ProxyVPNManager()
     private init() {}
     @Published public var isEnabled: Bool = false
+    @Published public var isBusy: Bool = false
+    @Published public var lastError: String? = nil
     public func refreshVPNStatus() {}
     public func stop() async {}
     public func startLoopbackOnlyIfNeeded() async {}
@@ -229,4 +235,39 @@ public struct ActivityView: UIViewControllerRepresentable {
 
 public enum GnoixWidgetShared {
     public static var accessibleContainerURLs: [URL] { [] }
+}
+
+public enum HostUpdatePreparation {
+    public static func prepareForHostUpdate(stopVPN: Bool) async {}
+}
+
+public enum ProxySharedConstants {
+    public static let extensionBundleName = "GnoixProxyTunnel.appex"
+}
+
+public final class ProxyVPNExtensionManager {
+    public static let shared = ProxyVPNExtensionManager()
+    private init() {}
+    public var storedExtensionURL: URL? { nil }
+    public static func compatibleProvisionData(
+        forExtensionBundleID: String, allowedTeamIDs: Set<String>,
+        candidates: [Data?]
+    ) -> Data? { nil }
+    public static func currentEmbeddedExtensionProvisionData() -> Data? { nil }
+}
+
+public final class ProxyVPNEligibility: ObservableObject {
+    public static let shared = ProxyVPNEligibility()
+    private init() {}
+    @Published public var isAvailable: Bool = false
+    public var extensionPresent: Bool { false }
+    public var hostHasVPNEntitlement: Bool { false }
+    public var extensionHasVPNEntitlement: Bool { false }
+    public var unavailableReason: String? { "缝合怪无内置代理 VPN 扩展" }
+    public func refresh() {}
+}
+
+extension CellularNetworkChecker {
+    public func waitForCellularToTurnOff(timeoutSeconds: Double = 35.0) async -> Bool { true }
+    public func waitForNetworkToRestore(timeoutSeconds: Double = 35.0) async -> Bool { true }
 }

@@ -33,4 +33,6 @@
 #import "GnoixAutoSign/ZSign/ZSignBridge.h"
 #import "GnoixAutoSign/Services/GnoixOpenSSLConnection.h"
 
+#import "ViewAppIntent.h"
+
 #endif /* LiveContainerSwiftUI_Bridging_Header_h_h */
