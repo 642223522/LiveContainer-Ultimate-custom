@@ -1170,6 +1170,8 @@ struct LCDevProfile: Identifiable, Equatable {
     let uuid: String
     let expiry: Date?
     let status: String?
+    /// V46: 关联的 appIdId（门户给了才有，已签列表合并到期用）。
+    var appIDID: String? = nil
 }
 struct LCDevCert: Identifiable, Equatable {
     let id: String
@@ -1497,10 +1499,18 @@ struct LCDeveloperPortal {
     @discardableResult
     func addDevice(teamID: String, name: String, udid: String,
                    anisette: LCAnisetteHeaders) async throws -> LCDevDevice {
+        // V46: 发请求前先验格式，UUID 形态的 identifier 不是
+        // UDID，门户会 resultCode=35 拒；本地先拦下说人话。
+        let cleanUDID = udid.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard PairingFile.isValidUDIDFormat(cleanUDID),
+              cleanUDID.allSatisfy({ $0.isHexDigit || $0 == "-" }) else {
+            throw LCHostSignError.server(
+                "这个值不是真 UDID（应为 25 位带横线或 40 位十六进制），没发给门户。远程配对 identifier 不能当 UDID 用。")
+        }
         let normalized = Self.normalizeName(name)
         let plist = try await devRequest(endpoint: "addDevice", teamID: teamID,
                                          extra: ["name": normalized.isEmpty ? "Device" : normalized,
-                                                 "deviceNumber": udid],
+                                                 "deviceNumber": cleanUDID],
                                          anisette: anisette)
         if let dict = plist["device"] as? [String: Any] {
             let created = Self.parseDevice(dict)
@@ -1508,7 +1518,7 @@ struct LCDeveloperPortal {
         }
         let all = try await listDevices(teamID: teamID, anisette: anisette)
         guard let found = all.first(where: {
-            $0.udid.caseInsensitiveCompare(udid) == .orderedSame
+            $0.udid.caseInsensitiveCompare(cleanUDID) == .orderedSame
         }) else {
             throw LCHostSignError.server("设备已提交注册但回查不到，稍后在开发者门户里确认")
         }
@@ -1540,7 +1550,8 @@ struct LCDeveloperPortal {
                          name: ($0["name"] as? String) ?? "",
                          uuid: ($0["UUID"] as? String) ?? "",
                          expiry: $0["dateExpire"] as? Date,
-                         status: $0["status"] as? String)
+                         status: $0["status"] as? String,
+                         appIDID: ($0["appIdId"] as? String) ?? ($0["appIDId"] as? String))
         }
     }
 

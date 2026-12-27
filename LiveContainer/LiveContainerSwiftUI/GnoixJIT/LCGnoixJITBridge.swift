@@ -36,6 +36,29 @@ enum LCGnoixJITBridge {
         return pairing
     }
 
+    /// V46: 只认真 UDID 格式（25 位带横线 / 40 位 hex）。
+    /// 远程配对只有 identifier（UUID），PairingFile.parse 会拿它
+    /// 兜底 udid 字段——那不是 UDID，绝不能发给门户 deviceNumber
+    /// （真机 resultCode=35）。扫双槽原始字典的 UDID 类字段 +
+    /// 合并结果，格式不对一律当没有。
+    @MainActor
+    static func validDeviceUDID() -> String? {
+        func valid(_ s: String?) -> String? {
+            guard let s else { return nil }
+            let clean = s.trimmingCharacters(in: .whitespacesAndNewlines)
+            return PairingFile.isValidUDIDFormat(clean) &&
+                clean.allSatisfy { $0.isHexDigit || $0 == "-" } ? clean : nil
+        }
+        for slot in [LCPairingChannel.classic, .remote] {
+            guard let raw = LCPairingManager.shared.rawPairingData(for: slot),
+                  let dict = plistDict(raw) ?? normalizedRemoteDict(raw) else { continue }
+            for key in ["UDID", "UniqueDeviceID", "DeviceUDID", "DeviceID"] {
+                if let hit = valid(dict[key] as? String) { return hit }
+            }
+        }
+        return valid(currentPairingFile()?.udid)
+    }
+
     private static func plistDict(_ raw: Data) -> [String: Any]? {
         if let plist = try? PropertyListSerialization.propertyList(
             from: raw, options: [], format: nil) as? [String: Any] {

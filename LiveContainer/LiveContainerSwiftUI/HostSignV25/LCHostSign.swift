@@ -137,6 +137,10 @@ final class LCHostSignManager: ObservableObject {
         certLimitNonce += 1
         LCV22LogWrite("证书已满（7460），跳证书页选吊销", category: .signing, level: .warning)
     }
+    /// V46: 门户已签应用（App IDs+描述文件合并），ID 页进入时拉。
+    @Published private(set) var portalSignedApps: [LCPortalSignedApp] = []
+    @Published private(set) var portalSignedAppsLoading = false
+    @Published private(set) var portalSignedAppsError: String?
     @Published private(set) var pipelineStage: String?
     @Published private(set) var pipelineOwner: LCOtaOwner = .hostSign
     private var pipelineTask: Task<Void, Never>?
@@ -382,21 +386,77 @@ final class LCHostSignManager: ObservableObject {
         LCV22LogWrite("ID 已登出，票据、身份与已导入证书已清除", category: .signing)
     }
 
-    /// 宿主当前签名真实到期：读 embedded.mobileprovision 的
-    /// ExpirationDate，不编数；无描述文件返回 nil。
-    static func hostProvisionExpiry() -> Date? {
+    /// 宿主 embedded.mobileprovision 解析出的 plist 字典。
+    static func hostProvisionPlist() -> [String: Any]? {
         guard let url = Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
               let data = try? Data(contentsOf: url),
               let text = String(data: data, encoding: .isoLatin1),
               let start = text.range(of: "<?xml"),
               let end = text.range(of: "</plist>") else { return nil }
         let plistText = String(text[start.lowerBound..<end.upperBound])
-        guard let plistData = plistText.data(using: .utf8),
-              let plist = try? PropertyListSerialization.propertyList(
-                from: plistData, options: [], format: nil) as? [String: Any] else {
-            return nil
+        guard let plistData = plistText.data(using: .utf8) else { return nil }
+        return try? PropertyListSerialization.propertyList(
+            from: plistData, options: [], format: nil) as? [String: Any]
+    }
+
+    /// 宿主当前签名真实到期：读 ExpirationDate，不编数。
+    static func hostProvisionExpiry() -> Date? {
+        hostProvisionPlist()?["ExpirationDate"] as? Date
+    }
+
+    /// V46: 本机真 UDID——当前描述文件 ProvisionedDevices 里
+    /// 就是装机时注册的真 UDID（SideInstaller/SideStore 签的
+    /// 都带）。只认 UDID 格式，不拿别的标识冒充。
+    static func hostProvisionUDID() -> String? {
+        let devices = hostProvisionPlist()?["ProvisionedDevices"] as? [String] ?? []
+        return devices.first {
+            PairingFile.isValidUDIDFormat($0) && $0.allSatisfy { $0.isHexDigit || $0 == "-" }
         }
-        return plist["ExpirationDate"] as? Date
+    }
+
+    /// 当前描述文件所属团队（判断本机是否已注册在该团队）。
+    static func hostProvisionTeamID() -> String? {
+        (hostProvisionPlist()?["TeamIdentifier"] as? [String])?.first
+    }
+
+    /// V46: 登录后从门户拉团队 App IDs + 描述文件列已签应用，
+    /// 与本机注册表合并（同 identifier 注册表名字/到期优先）。
+    /// 拉不到如实报错，不假空。
+    func loadPortalSignedApps() async {
+        guard let session, !portalSignedAppsLoading else { return }
+        portalSignedAppsLoading = true
+        defer { portalSignedAppsLoading = false }
+        do {
+            let anisette = try await LCAnisetteV3.shared.fetchHeaders()
+            let portal = LCDeveloperPortal(session: session)
+            let teams = try await portal.listTeams(anisette: anisette)
+            guard let team = teams.first(where: { $0.id == session.teamID }) ?? teams.first else {
+                throw LCHostSignError.server("门户里没有团队，拉不到已签应用")
+            }
+            async let appIDsTask = portal.listAppIDs(teamID: team.id, anisette: anisette)
+            async let profilesTask = portal.listProfiles(teamID: team.id, anisette: anisette)
+            let appIDs = try await appIDsTask
+            let profiles = try await profilesTask
+            let registry = LCDesktopSignRegistry.load()
+            portalSignedApps = appIDs.map { appID in
+                let profile = profiles.first { $0.appIDID == appID.id && !appID.id.isEmpty }
+                let local = registry.first {
+                    $0.appIDIdentifier == appID.identifier || $0.bundleID == appID.identifier
+                }
+                return LCPortalSignedApp(
+                    name: local?.name ?? (appID.name.isEmpty ? appID.identifier : appID.name),
+                    identifier: appID.identifier,
+                    expiry: local?.expiry ?? profile?.expiry ?? appID.expiry,
+                    isLocal: local != nil)
+            }.sorted { ($0.expiry ?? .distantFuture) < ($1.expiry ?? .distantFuture) }
+            portalSignedAppsError = nil
+            LCV22LogWrite("门户已签应用拉取完成：App ID \(appIDs.count) 个，描述文件 \(profiles.count) 个",
+                          category: .signing)
+        } catch {
+            portalSignedAppsError = "已签应用拉取失败：\(error.localizedDescription)"
+            LCV22LogWrite("门户已签应用拉取失败：\(error.localizedDescription)",
+                          category: .signing, level: .warning)
+        }
     }
 
     var signingDaysRemaining: Int? {

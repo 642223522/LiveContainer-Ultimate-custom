@@ -175,6 +175,7 @@ struct LCHostSignView: View {
         )
         .onAppear {
             sign.idPageVisible = true
+            if sign.isLoggedIn { Task { await sign.loadPortalSignedApps() } }
             if sign.certLimitReached && sign.certLimitNonce != handledCertLimitNonce {
                 handledCertLimitNonce = sign.certLimitNonce
                 pushCertPage = true
@@ -281,38 +282,49 @@ struct LCHostSignView: View {
         }
 
         Section(header: Text("已签应用")) {
-            // V43: 读已签注册表（ID 签名安装/手动刷新时登记），
-            // 不再写死一行。到期按描述文件到期算剩余天数。
-            let signedApps = LCDesktopSignRegistry.load()
-            if signedApps.isEmpty {
-                Text("还没有通过 ID 签名安装或手动刷新签过的应用。容器页「+」里选「ID 签名安装」，或点下面手动刷新，签完会登记在这里。")
+            // V46: 登录后从门户拉团队 App IDs+描述文件列已签
+            // 应用，与本机注册表合并；拉不到如实报错不假空。
+            if sign.portalSignedAppsLoading {
+                HStack(spacing: 8) {
+                    ProgressView()
+                    Text("正在从门户拉已签应用…").font(.subheadline)
+                }
+            }
+            if let error = sign.portalSignedAppsError {
+                Text(error).font(.caption).foregroundColor(.red)
+            }
+            if sign.portalSignedApps.isEmpty && !sign.portalSignedAppsLoading
+                && sign.portalSignedAppsError == nil {
+                Text("门户里还没有 App ID。用容器页「+」里的「ID 签名安装」签一个，或点下面手动刷新。")
                     .font(.caption)
                     .foregroundColor(.secondary)
-            } else {
-                ForEach(signedApps) { app in
-                    HStack {
-                        Image(systemName: "app.badge.checkmark")
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text(app.name)
-                            Text(app.bundleID)
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                            Text(app.expiry.map {
-                                "到期 \($0.formatted(date: .abbreviated, time: .shortened))（剩 \(max(0, Int(ceil($0.timeIntervalSinceNow / 86_400)))) 天）"
-                            } ?? "到期未知")
-                                .font(.caption)
-                                .foregroundColor(.secondary)
-                        }
+            }
+            ForEach(sign.portalSignedApps) { app in
+                HStack {
+                    Image(systemName: "app.badge.checkmark")
+                    VStack(alignment: .leading, spacing: 2) {
+                        Text(app.name)
+                        Text(app.identifier)
+                            .font(.caption)
+                            .foregroundColor(.secondary)
+                        Text(app.expiry.map {
+                            "到期 \($0.formatted(date: .abbreviated, time: .shortened))（剩 \(max(0, Int(ceil($0.timeIntervalSinceNow / 86_400)))) 天）"
+                        } ?? "到期未知（门户没给描述文件到期）")
+                            .font(.caption)
+                            .foregroundColor(.secondary)
                     }
-                    .swipeActions {
-                        Button("移除登记", role: .destructive) {
-                            LCDesktopSignRegistry.remove(bundleID: app.bundleID)
-                            // 触发列表重读（注册表在 defaults 里）。
-                            sign.objectWillChange.send()
-                        }
+                    if app.isLocal {
+                        Spacer()
+                        Text("本机签过").font(.caption2).foregroundColor(.secondary)
                     }
                 }
             }
+            Button {
+                Task { await sign.loadPortalSignedApps() }
+            } label: {
+                Label("重新拉取已签应用", systemImage: "arrow.clockwise")
+            }
+            .disabled(sign.portalSignedAppsLoading)
         }
 
         Section {

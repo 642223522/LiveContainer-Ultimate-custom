@@ -101,23 +101,36 @@ enum LCDevEnsure {
             session: session, portal: portal, team: team,
             anisette: anisette, progress: progress)
 
-        // 3) 设备：UDID 取配对文件（经典/远程双槽合并）。没有
-        //    配对就明说需要配对，不编 UDID。
+        // 3) 设备：真 UDID 来源按序——当前描述文件
+        //    ProvisionedDevices（装机注册的真 UDID）→ 配对文件
+        //    里格式对的 UDID 字段。远程配对 identifier 是 UUID
+        //    不是 UDID，V45 拿它发 deviceNumber 被门户拒
+        //    （resultCode=35），绝不再发假值。
         await progress("正在确认本机设备注册…")
-        let udid = await MainActor.run { LCGnoixJITBridge.currentPairingFile()?.udid }
-        guard let udid, !udid.isEmpty else {
-            throw LCHostSignError.server(
-                "还没有配对，拿不到本机 UDID，没法把设备注册到团队。先完成配对（JIT 页的配对入口）再来签名安装/刷新。")
-        }
+        let udid = LCHostSignManager.hostProvisionUDID()
+            ?? await MainActor.run { LCGnoixJITBridge.validDeviceUDID() }
         let devices = try await portal.listDevices(teamID: team.id, anisette: anisette)
-        if devices.contains(where: { $0.udid.caseInsensitiveCompare(udid) == .orderedSame }) {
-            LCV22LogWrite("ID 签名 ensure：本机设备已注册", category: .signing)
+        if let udid {
+            if devices.contains(where: { $0.udid.caseInsensitiveCompare(udid) == .orderedSame }) {
+                LCV22LogWrite("ID 签名 ensure：本机设备已注册（UDID \(udid.prefix(4))…\(udid.suffix(4))）",
+                              category: .signing)
+            } else {
+                let deviceName = await MainActor.run { UIDevice.current.name }
+                let name = deviceName.isEmpty ? "缝合怪" : deviceName
+                _ = try await portal.addDevice(teamID: team.id, name: name, udid: udid,
+                                               anisette: anisette)
+                LCV22LogWrite("ID 签名 ensure：本机设备已新注册到团队（UDID \(udid.prefix(4))…\(udid.suffix(4))）",
+                              category: .signing)
+            }
+        } else if LCHostSignManager.hostProvisionTeamID() == team.id, !devices.isEmpty {
+            // 当前签名就是这个团队签的，本机必然已注册在团队里，
+            // 只是描述文件没带 ProvisionedDevices 读不到 UDID；
+            // 跳过注册，描述文件会带上已注册设备。
+            LCV22LogWrite("ID 签名 ensure：读不到本机 UDID，但当前签名属本团队，设备应已注册，跳过注册",
+                          category: .signing, level: .warning)
         } else {
-            let deviceName = await MainActor.run { UIDevice.current.name }
-            let name = deviceName.isEmpty ? "缝合怪" : deviceName
-            _ = try await portal.addDevice(teamID: team.id, name: name, udid: udid,
-                                           anisette: anisette)
-            LCV22LogWrite("ID 签名 ensure：本机设备已新注册到团队", category: .signing)
+            throw LCHostSignError.server(
+                "拿不到本机真 UDID，没法把设备注册到团队（远程配对的 identifier 不是 UDID）。先用 SideInstaller/SideStore 把缝合怪重签装一次（描述文件会带真 UDID），或导入带 UDID 的经典配对文件，再来签名安装/刷新。")
         }
 
         // 4) 主 app App ID + 描述文件。
@@ -226,6 +239,15 @@ struct LCDesktopSignedApp: Codable, Identifiable, Equatable {
     let appIDIdentifier: String
     let expiry: Date?
     let signedAt: Date
+}
+
+/// V46: 门户已签应用行（App ID + 描述文件到期，本机注册表合并）。
+struct LCPortalSignedApp: Identifiable, Equatable {
+    var id: String { identifier }
+    let name: String
+    let identifier: String
+    let expiry: Date?
+    let isLocal: Bool
 }
 
 enum LCDesktopSignRegistry {
