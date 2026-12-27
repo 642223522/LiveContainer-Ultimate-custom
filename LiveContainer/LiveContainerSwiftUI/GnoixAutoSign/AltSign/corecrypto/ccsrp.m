@@ -21,10 +21,18 @@ cc_unit *srp_ccn(void *srp)
     if ([[NSProcessInfo processInfo] isOperatingSystemAtLeastVersion:(NSOperatingSystemVersion){ 10, 16, 0 }])
 #endif
     {
+#if CORECRYPTO_USE_TRANSPARENT_UNION
+        return ((struct ccsrp_ctx_header *)(srp))->ccn;
+#else
         return SRP_CCN((ccsrp_ctx_t)(srp));
+#endif
     }
     else
     {
+#if CORECRYPTO_USE_TRANSPARENT_UNION
+        return ((struct ccsrp_ctx_header *)(srp))->ccn;
+#else
         return SRP_CCN((ccsrp_ctx_t_legacy)(srp));
+#endif
     }
 }

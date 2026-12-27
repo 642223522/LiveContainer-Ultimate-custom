@@ -154,6 +154,8 @@ cc_unit *srp_ccn(void *srp);
 
 #endif
 
+cc_unit *srp_ccn(void *srp); /* 缝合怪 V52: transparent-union 分支也要声明 */
+
 #define ccsrp_gpbuf_size(_gp_) (ccdh_ccn_size(_gp_)*4)
 #define ccsrp_dibuf_size(_di_) ((_di_)->output_size*4)
 
