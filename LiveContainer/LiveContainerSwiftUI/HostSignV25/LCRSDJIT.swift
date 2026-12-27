@@ -1135,3 +1135,19 @@ struct LCCellularGuidePresenter: ViewModifier {
 extension View {
     func cellularGuideSheet() -> some View { modifier(LCCellularGuidePresenter()) }
 }
+
+/// V49：提示类弹窗小窗口（部署目标 iOS 15，detents 需
+/// availability 包一层；低版本保持原 sheet）。
+struct LCSmallWindowSheet: ViewModifier {
+    func body(content: Content) -> some View {
+        if #available(iOS 16.0, *) {
+            content.presentationDetents([.medium])
+                .presentationDragIndicator(.visible)
+        } else {
+            content
+        }
+    }
+}
+extension View {
+    func smallWindowSheet() -> some View { modifier(LCSmallWindowSheet()) }
+}

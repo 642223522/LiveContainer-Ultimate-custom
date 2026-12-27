@@ -197,7 +197,7 @@ struct LCHostSignView: View {
                 sign.respondTwoFactor(response)
             }
             .interactiveDismissDisabled(true)
-            .presentationDetents([.medium])
+            .smallWindowSheet()
         }
         // V43: 手动刷新 OTA 安装窗（owner 门控，容器页另有一份；
         // 挂 background 节点避开与 2FA sheet 同 view 冲突）。
@@ -206,7 +206,7 @@ struct LCHostSignView: View {
                 get: { ota.isPresenting && ota.owner == .hostSign },
                 set: { if !$0 { ota.finish() } }
             )) {
-                LCOtaInstallSheet().presentationDetents([.medium])
+                LCOtaInstallSheet().smallWindowSheet()
             }
         )
     }
