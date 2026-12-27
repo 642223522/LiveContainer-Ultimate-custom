@@ -1,0 +1,213 @@
+//
+//  LCHostSignViews.swift
+//  缝合怪 V39 — ID 登录页（容器搜索栏右侧胶囊推入，不用 sheet，
+//  登录过程逐步可见不跳回）。登录本体照 SideInstaller 新规则
+//  （见 LCHostSignManager/LCAnisetteV3/LCGSAAuth 注释与
+//  THIRD_PARTY_NOTICES 归属）。密码只进 SRP，不落盘不上传。
+//  门户续签步未接通：手动刷新如实报错，不假装成功。
+//
+
+import SwiftUI
+
+/// 搜索栏右侧签名胶囊：未登录显示「登录」，已登录显示真实
+/// 剩余天数（读 embedded.mobileprovision 到期，不编数；
+/// 读不到到期显示「已登录」）。
+struct LCHostSignCapsule: View {
+    @ObservedObject private var sign = LCHostSignManager.shared
+
+    var body: some View {
+        NavigationLink {
+            LCHostSignView()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: sign.isLoggedIn ? "checkmark.seal" : "person.crop.circle")
+                Text(capsuleText)
+                    .font(.system(size: 13, weight: .medium))
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(Capsule().fill(Color(UIColor.secondarySystemBackground)))
+            .foregroundColor(Color(UIColor.label))
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(sign.isLoggedIn ? "签名剩余天数，点进 ID 页" : "登录 Apple ID")
+    }
+
+    private var capsuleText: String {
+        guard sign.isLoggedIn else { return "登录" }
+        if let days = sign.signingDaysRemaining {
+            return "\(days) 天"
+        }
+        return "已登录"
+    }
+}
+
+struct LCHostSignView: View {
+    @ObservedObject private var sign = LCHostSignManager.shared
+    @ObservedObject private var pool = LCAnisetteNodePool.shared
+    @State private var email = ""
+    @State private var password = ""
+    @State private var code = ""
+
+    var body: some View {
+        List {
+            if sign.isLoggedIn, let session = sign.session {
+                loggedInSection(session)
+            } else {
+                loginSection
+            }
+            nodeSection
+            if let status = sign.statusText {
+                Section {
+                    HStack(spacing: 8) {
+                        if sign.busy { ProgressView() }
+                        Text(status).font(.subheadline)
+                    }
+                }
+            }
+            if let error = sign.lastError {
+                Section {
+                    Text(error)
+                        .font(.subheadline)
+                        .foregroundColor(.red)
+                        .textSelection(.enabled)
+                }
+            }
+        }
+        .navigationTitle("Apple ID")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    // MARK: 未登录
+
+    @ViewBuilder
+    private var loginSection: some View {
+        Section(header: Text("登录")) {
+            TextField("Apple ID 邮箱", text: $email)
+                .textContentType(.username)
+                .keyboardType(.emailAddress)
+                .textInputAutocapitalization(.never)
+                .disableAutocorrection(true)
+            SecureField("密码（只进 SRP，不保存）", text: $password)
+                .textContentType(.password)
+            if sign.awaitingTwoFactor {
+                HStack {
+                    TextField("6 位验证码", text: $code)
+                        .keyboardType(.numberPad)
+                        .textContentType(.oneTimeCode)
+                    Button("提交验证码") {
+                        sign.submitTwoFactorCode(code)
+                        code = ""
+                    }
+                    .disabled(code.filter(\.isNumber).count != 6)
+                }
+                Button("取消登录", role: .cancel) {
+                    sign.submitTwoFactorCode(nil)
+                }
+            }
+            Button {
+                let mail = email
+                let pass = password
+                password = ""
+                Task { await sign.signIn(email: mail, password: pass) }
+            } label: {
+                Label(sign.busy ? "登录中…" : "登录", systemImage: "person.crop.circle.badge.checkmark")
+            }
+            .disabled(sign.busy || email.isEmpty || password.isEmpty)
+        } footer: {
+            Text("走公共 Anisette 节点（默认 iLoader，其次 jkcoxson，不用 Gnoix 官方节点）。身份被 Apple 拒绝（-29004）会自动换新身份重试，每台服务器最多 20 个、最多两台；试通的身份保存复用。")
+        }
+    }
+
+    // MARK: 已登录
+
+    @ViewBuilder
+    private func loggedInSection(_ session: LCHostSession) -> some View {
+        Section(header: Text("账号")) {
+            HStack {
+                Text("Apple ID").foregroundColor(.secondary)
+                Spacer()
+                Text(session.email)
+            }
+            .font(.subheadline)
+            if let expiry = LCHostSignManager.hostProvisionExpiry() {
+                HStack {
+                    Text("当前签名到期").foregroundColor(.secondary)
+                    Spacer()
+                    Text("\(expiry.formatted(date: .abbreviated, time: .shortened))（剩 \(sign.signingDaysRemaining ?? 0) 天）")
+                }
+                .font(.subheadline)
+            } else {
+                Text("读不到当前签名到期（无 embedded.mobileprovision）。")
+                    .font(.subheadline)
+                    .foregroundColor(.secondary)
+            }
+        }
+
+        Section(header: Text("已签应用")) {
+            HStack {
+                Image(systemName: "app.badge.checkmark")
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("缝合怪（本机）")
+                    Text(sign.signingDaysRemaining.map { "剩余 \($0) 天" } ?? "到期未知")
+                        .font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            Text("门户已签应用列表与续签（apptokens 换票+证书/描述文件+重签安装）尚未接通，刷新会如实报错，不会假装成功。")
+                .font(.caption)
+                .foregroundColor(.secondary)
+        }
+
+        Section {
+            Button {
+                Task { await sign.refreshIfNeeded(force: true) }
+            } label: {
+                Label("手动刷新签名", systemImage: "arrow.clockwise")
+            }
+            .disabled(sign.busy)
+            Button("登出（清票据与身份）", role: .destructive) {
+                sign.signOut()
+            }
+            .disabled(sign.busy)
+        } footer: {
+            Text("自动刷新不开，只手动。登出清除钥匙串里的会话票据与 Anisette 身份。")
+        }
+    }
+
+    // MARK: 节点
+
+    @ViewBuilder
+    private var nodeSection: some View {
+        Section(header: Text("Anisette 节点")) {
+            ForEach(pool.allNodes) { node in
+                Button {
+                    pool.pinnedURL = pool.pinnedURL == node.url ? nil : node.url
+                } label: {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(node.name).foregroundColor(.primary)
+                            Text(node.url)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                        Spacer()
+                        if pool.pinnedURL == node.url {
+                            Text("固定").font(.caption).foregroundColor(.accentColor)
+                        } else if pool.lastGoodURL == node.url {
+                            Text("上次成功").font(.caption).foregroundColor(.green)
+                        }
+                    }
+                }
+            }
+            if pool.pinnedURL != nil {
+                Button("恢复自动（iLoader 优先）") {
+                    pool.pinnedURL = nil
+                }
+            }
+        } footer: {
+            Text("自动模式按上次成功 → iLoader → jkcoxson 顺序，身份重试最多走两台服务器。固定节点只走该节点。")
+        }
+    }
+}

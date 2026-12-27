@@ -91,3 +91,16 @@ V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保�
   `ShellModuleRouter`/`ShellServices`/`WebPlayerSurfaceProvider`/
   `AppDelegate` 的装配语义自行实现于
   `ExtensionsV35/LCExtensions.swift` 等，未整文件搬运。
+
+## SideInstaller / isideload — 登录规则参照（V39 ID 登录）
+- 上游：SideInstaller（FrizzleM，许可全文见
+  `Vendor/LICENSE-SideInstaller.txt`）与其 vendored isideload
+  （nab138，MIT）。
+- V39 ID 登录照其新规则自行实现（未整文件搬运）：Anisette
+  身份 -29004 换身份重试（每服务器 20 个、两台公共服务器，
+  试通身份保存复用）、init/complete 报 App 名防 -20970、
+  client_info 改报 Mac OS X;26.6;25F84、默认 iLoader 节点
+  其次 jkcoxson（不用 Gnoix 官方节点）。SRP/Anisette V3
+  引擎为本仓 V25–V27 自写实现恢复。
+- 门户续签步（apptokens/证书/描述文件/重签安装）未接通，
+  界面与日志如实标注，不假装刷新成功。

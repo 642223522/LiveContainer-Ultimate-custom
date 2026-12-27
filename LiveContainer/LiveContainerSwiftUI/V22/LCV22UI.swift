@@ -494,7 +494,11 @@ struct LCV22ContainerHeaderView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
-            searchField
+            // V39: 搜索栏右侧签名天数胶囊（未登录显示登录）
+            HStack(spacing: 8) {
+                searchField
+                LCHostSignCapsule()
+            }
             // V24: 全部/共享/本地 chips live only in the sort row
             // below (chipsRow) — the duplicated row here is deleted.
         }
