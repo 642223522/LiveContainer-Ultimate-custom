@@ -311,17 +311,17 @@ final class LCExtensionStore: ObservableObject {
             let temp = try extractArchive(url)
             guard let found = try resolvePluginDirectory(in: temp, depth: 0) else {
                 throw LCExtensionError.noPluginFound(
-                    "\(url.lastPathComponent) 解压后没找到 manifest.json 或带 GnoixPlugin 清单键的 .framework")
+                    "\(url.lastPathComponent) 解压后没找到 manifest.json 或带 扩展清单键的 .framework")
             }
             sourceDirectory = found
         } else if isDirectory.boolValue {
             guard let found = try resolvePluginDirectory(in: url, depth: 0) else {
                 if ext == "framework" {
                     throw LCExtensionError.noPluginFound(
-                        "\(url.lastPathComponent) 没有 GnoixPlugin 清单键也没有 manifest.json，不是宿主扩展；客人 tweak 请去补丁模块导入")
+                        "\(url.lastPathComponent) 没有 扩展清单键也没有 manifest.json，不是宿主扩展；客人 tweak 请去补丁模块导入")
                 }
                 throw LCExtensionError.noPluginFound(
-                    "\(url.lastPathComponent) 里没找到 manifest.json 或带 GnoixPlugin 清单键的 .framework")
+                    "\(url.lastPathComponent) 里没找到 manifest.json 或带 扩展清单键的 .framework")
             }
             sourceDirectory = found
         } else {
@@ -505,7 +505,7 @@ final class LCExtensionStore: ObservableObject {
         guard let entry = cls as? GnoixPluginEntryPoint.Type else {
             dlclose(handle)
             setFailed(id: id, summary: "加载失败：入口类不对",
-                      detail: "入口类 \(manifest.entryClass) 未实现 GnoixPluginEntryPoint。",
+                      detail: "入口类 \(manifest.entryClass) 未实现 扩展入口。",
                       needsCertificate: false)
             return
         }

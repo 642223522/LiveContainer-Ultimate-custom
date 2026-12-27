@@ -11,7 +11,7 @@ enum LCGnoixSessionBridge {
     static func syncFromHostSign() -> Bool {
         let manager = AutoSignManager.shared
         guard let session = LCHostSignManager.shared.session else {
-            LCV22LogWrite("Gnoix 会话同步：缝合怪未登录，无会话可同步",
+            LCV22LogWrite("缝合怪 会话同步：缝合怪未登录，无会话可同步",
                           category: .signing, level: .warning)
             return false
         }
@@ -44,7 +44,7 @@ enum LCGnoixSessionBridge {
         }
         let certPresent = LCKeychain.read(account: "host.certificate.p12") != nil
         LCV22LogWrite(
-            "Gnoix 会话同步：票据\(adopted ? "已登记并回读验证" : "登记后回读失败")"
+            "缝合怪 会话同步：票据\(adopted ? "已登记并回读验证" : "登记后回读失败")"
             + "，团队\(session.teamID == nil ? "无" : "已同步")"
             + "，配对\(pairingOK ? "已同步" : "无/未落盘")"
             + "，本机证书\(certPresent ? "有" : "无")",

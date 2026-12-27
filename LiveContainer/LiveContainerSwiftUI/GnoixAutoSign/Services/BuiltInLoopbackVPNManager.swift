@@ -13,7 +13,7 @@ import NetworkExtension
 public final class BuiltInLoopbackVPNManager: ObservableObject {
     public static let shared = BuiltInLoopbackVPNManager()
 
-    private static let providerDisplayName = "Gnoix 内置回环 VPN"
+    private static let providerDisplayName = "缝合怪 内置回环 VPN"
     private static let extensionBundleName = "GnoixLoopbackTunnel.appex"
 
     @Published public private(set) var isEnabled: Bool = false
@@ -102,7 +102,7 @@ public final class BuiltInLoopbackVPNManager: ObservableObject {
         }
         if !hostProfileAuthorized {
             if customCertAuthorized {
-                return "已导入含 VPN 权限的描述文件，但当前运行的 Gnoix 宿主未由含 VPN 权限的证书签名；需使用该证书重新签名安装宿主后才能开启"
+                return "已导入含 VPN 权限的描述文件，但当前运行的 缝合怪 宿主未由含 VPN 权限的证书签名；需使用该证书重新签名安装宿主后才能开启"
             }
             return "当前宿主签名未包含 VPN（Network Extension / packet-tunnel-provider）权限；内置回环仅支持使用含 VPN 权限的证书安装的版本，当前请继续使用外部 LocalDevVPN / WireGuard"
         }

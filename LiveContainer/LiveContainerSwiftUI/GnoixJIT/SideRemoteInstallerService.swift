@@ -577,7 +577,7 @@ public final class SideRemoteInstallerService {
         
         public var errorDescription: String? {
             if isInvalidHostID {
-                return "设备已不再信任当前配对凭证 (InvalidHostID)。这不是 VPN 或 Wi-Fi 故障。\n\n如果在 Windows 上重新插回数据线后出现，通常是旧版 GnoixPair 未把新配对记录写入本机 usbmuxd，电脑重新连接时又套用了旧记录并替换了新的 HostID。请重新创建配对并导出 .mobiledevicepairing，再回到缝合怪设置里重新导入配对文件。\n\n如果并未重新连接电脑，也可能是超过 30 天未使用、重置位置与隐私、解除信任或抹除设备导致。"
+                return "设备已不再信任当前配对凭证 (InvalidHostID)。这不是 VPN 或 Wi-Fi 故障。\n\n如果在 Windows 上重新插回数据线后出现，通常是旧版 配对工具 未把新配对记录写入本机 usbmuxd，电脑重新连接时又套用了旧记录并替换了新的 HostID。请重新创建配对并导出 .mobiledevicepairing，再回到缝合怪设置里重新导入配对文件。\n\n如果并未重新连接电脑，也可能是超过 30 天未使用、重置位置与隐私、解除信任或抹除设备导致。"
             }
             if isConnectionResetOrVPNInterference {
                 return "本地连接被重置 (Connection reset by peer)。\n\n排查建议：\n1. 确认已连接 Wi-Fi 或开启个人热点（免 VPN 直连），纯蜂窝时开启 10.7.0.1 回环 VPN（LocalDevVPN / WireGuard），且未同时开启会抢占 VPN 位的代理软件；\n2. 确认设备配对文件有效（系统大版本升级或抹除后需重新生成）。"

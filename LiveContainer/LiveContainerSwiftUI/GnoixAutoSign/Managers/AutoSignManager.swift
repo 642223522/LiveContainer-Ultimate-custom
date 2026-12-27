@@ -273,7 +273,7 @@ public final class AutoSignManager: ObservableObject {
 
     @MainActor
     public func presentCloudCertificatesFor7460(reason: String? = nil) {
-        self.cloudCert7460PromptMessage = reason ?? "检测到 Apple ID 云端开发证书已达上限 (7460)。为避免影响其他设备或已安装应用的 7 天签名，Gnoix 不会自动撤销；请在下方查看云端证书并自行选择是否撤销，或点击右上角「暂不撤销」。"
+        self.cloudCert7460PromptMessage = reason ?? "检测到 Apple ID 云端开发证书已达上限 (7460)。为避免影响其他设备或已安装应用的 7 天签名，缝合怪 不会自动撤销；请在下方查看云端证书并自行选择是否撤销，或点击右上角「暂不撤销」。"
         self.showingCloudCertificatesFor7460 = true
     }
 
@@ -734,7 +734,7 @@ public final class AutoSignManager: ObservableObject {
             // 去除旧数据中的 (宿主应用) 字样并清洗重复后缀
             for i in 0..<self.sideloadedApps.count {
                 if self.sideloadedApps[i].appName.contains("宿主") || self.sideloadedApps[i].appName.contains("晚风") {
-                    self.sideloadedApps[i].appName = "Gnoix"
+                    self.sideloadedApps[i].appName = "缝合怪"
                 }
                 let parts = self.sideloadedApps[i].bundleID.components(separatedBy: ".")
                 if parts.count >= 4 && parts[parts.count - 1].lowercased() == parts[parts.count - 2].lowercased() {
@@ -757,7 +757,7 @@ public final class AutoSignManager: ObservableObject {
             self.sideloadedApps = [
                 SideloadedApp(
                     bundleID: Bundle.main.bundleIdentifier ?? "cn.oily.Gnoix",
-                    appName: "Gnoix",
+                    appName: "缝合怪",
                     version: dynamicHostVersion,
                     isHostApp: true,
                     installedDate: Date(),
@@ -779,7 +779,7 @@ public final class AutoSignManager: ObservableObject {
         var hostApp = self.sideloadedApps.first(where: { $0.isHostApp || $0.bundleID == hostBundleID })
             ?? SideloadedApp(
                 bundleID: hostBundleID,
-                appName: "Gnoix",
+                appName: "缝合怪",
                 version: dynamicHostVersion,
                 isHostApp: true,
                 isExternal: false,
@@ -789,7 +789,7 @@ public final class AutoSignManager: ObservableObject {
         hostApp.isHostApp = true
         hostApp.isExternal = false
         hostApp.bundleID = hostBundleID
-        hostApp.appName = "Gnoix"
+        hostApp.appName = "缝合怪"
         hostApp.version = dynamicHostVersion
         if let hostRealExpiration {
             hostApp.expirationDate = hostRealExpiration

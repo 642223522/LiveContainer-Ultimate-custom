@@ -489,7 +489,7 @@ final class LCHostSignManager: ObservableObject {
                     appName: "缝合怪",
                     bundleID: Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer",
                     newExpiry: nil)
-                LCV22LogWrite("ID 手动刷新完成（Gnoix 续签 \(result.renewedCount) 个）",
+                LCV22LogWrite("ID 手动刷新完成（缝合怪 续签 \(result.renewedCount) 个）",
                               category: .signing)
             } else if result.success {
                 LCV22LogWrite("ID 手动刷新：\(result.message)", category: .signing)

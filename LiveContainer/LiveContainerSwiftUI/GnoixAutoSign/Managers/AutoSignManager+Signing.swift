@@ -159,7 +159,7 @@ extension AutoSignManager {
                         teams.contains(where: { $0.identifier.trimmingCharacters(in: .whitespacesAndNewlines) == slot })
                     } ?? false
                     if !slotHit {
-                        return (false, "账号下有多个开发者 Team 且尚未选定，本次自动续签已跳过。请打开 Gnoix，在「容器 → 设置 → 签名 Team」中选择后重试。", 0)
+                        return (false, "账号下有多个开发者 Team 且尚未选定，本次自动续签已跳过。请打开 缝合怪，在「容器 → 设置 → 签名 Team」中选择后重试。", 0)
                     }
                 }
             }
@@ -389,7 +389,7 @@ extension AutoSignManager {
         // 宿主应用自身通过 misagent 刷新描述文件
         let hostApp = sideloadedApps.first(where: { $0.isHostApp }) ?? SideloadedApp(
             bundleID: config.targetBundleID,
-            appName: "Gnoix",
+            appName: "缝合怪",
             version: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0",
             isHostApp: true,
             installedDate: Date(),
@@ -867,7 +867,7 @@ extension AutoSignManager {
 
         if !isGnoixHost {
             if !app.isExternal {
-                NSLog("[AutoSignManager] ✅ %@ (%@) 由 Gnoix 安装，已复用主描述文件，跳过独立扩展续签与 App ID 配额占用", extDisplayName, extBundleID)
+                NSLog("[AutoSignManager] ✅ %@ (%@) 由 缝合怪 安装，已复用主描述文件，跳过独立扩展续签与 App ID 配额占用", extDisplayName, extBundleID)
                 return
             }
 
@@ -952,7 +952,7 @@ extension AutoSignManager {
             || app.bundleID == (Bundle.main.bundleIdentifier ?? "cn.oily.Gnoix")
         guard isGnoixHost, let extBundleID = Self.shareExtensionBundleID() else { return }
         if Self.extensionSharesHostProfile(bundleID: extBundleID) {
-            NSLog("[AutoSignManager] ✅ Gnoix Share (%@) 与宿主共享主描述文件，跳过独立扩展描述文件拉取与配额占用", extBundleID)
+            NSLog("[AutoSignManager] ✅ 缝合怪 Share (%@) 与宿主共享主描述文件，跳过独立扩展描述文件拉取与配额占用", extBundleID)
             return
         }
         let teamTag = (currentEffectiveTeamID ?? "default").lowercased()
@@ -966,11 +966,11 @@ extension AutoSignManager {
                 } else if let fallback = Self.cachedShareExtensionProfile(bundleID: extBundleID, teamTag: teamTag) {
                     extProfile = fallback
                 } else {
-                    NSLog("[AutoSignManager] ⚠️ Gnoix Share (%@) 未找到预存描述文件，跳过离线注入", extBundleID)
+                    NSLog("[AutoSignManager] ⚠️ 缝合怪 Share (%@) 未找到预存描述文件，跳过离线注入", extBundleID)
                     return
                 }
             } else {
-                NSLog("[AutoSignManager] 正在为 Gnoix Share (%@) 拉取 7 天描述文件...", extBundleID)
+                NSLog("[AutoSignManager] 正在为 缝合怪 Share (%@) 拉取 7 天描述文件...", extBundleID)
                 extProfile = try await self.fetchLatestProfileWithFallback(
                     bundleID: extBundleID,
                     appName: "Gnoix Share",
@@ -979,7 +979,7 @@ extension AutoSignManager {
                 )
                 try? extProfile.write(to: cacheURL)
                 if phase == .preFetchOnly {
-                    NSLog("[AutoSignManager] ✅ Gnoix Share 描述文件已预下载至沙盒")
+                    NSLog("[AutoSignManager] ✅ 缝合怪 Share 描述文件已预下载至沙盒")
                     return
                 }
             }
@@ -990,9 +990,9 @@ extension AutoSignManager {
                 pairing: pairing,
                 skipWaitForNetworkRestore: true
             )
-            NSLog("[AutoSignManager] ✅ Gnoix Share 描述文件同步续签注入成功！")
+            NSLog("[AutoSignManager] ✅ 缝合怪 Share 描述文件同步续签注入成功！")
         } catch {
-            NSLog("[AutoSignManager] ⚠️ Gnoix Share 描述文件续签失败: %@，尝试复用本地缓存", error.localizedDescription)
+            NSLog("[AutoSignManager] ⚠️ 缝合怪 Share 描述文件续签失败: %@，尝试复用本地缓存", error.localizedDescription)
             guard phase != .preFetchOnly,
                   let pairing,
                   let cachedProfile = Self.cachedShareExtensionProfile(bundleID: extBundleID, teamTag: teamTag) else { return }
@@ -1002,9 +1002,9 @@ extension AutoSignManager {
                     pairing: pairing,
                     skipWaitForNetworkRestore: true
                 )
-                NSLog("[AutoSignManager] ✅ Gnoix Share 已复用安装时缓存的描述文件完成注入")
+                NSLog("[AutoSignManager] ✅ 缝合怪 Share 已复用安装时缓存的描述文件完成注入")
             } catch {
-                NSLog("[AutoSignManager] ⚠️ Gnoix Share 缓存描述文件注入失败: %@", error.localizedDescription)
+                NSLog("[AutoSignManager] ⚠️ 缝合怪 Share 缓存描述文件注入失败: %@", error.localizedDescription)
             }
         }
     }
@@ -1099,7 +1099,7 @@ extension AutoSignManager {
         // 🛡️ Widget 与宿主共享主 App ID：任何续签/预取调用都不允许用 *.widget 去 Apple 注册独立 App ID。
         let lowerWidgetCheck = bundleID.trimmingCharacters(in: .whitespacesAndNewlines).lowercased()
         if lowerWidgetCheck.hasSuffix(".widget") && lowerWidgetCheck.contains("gnoix") {
-            NSLog("[AutoSignManager] 🧩 Gnoix Widget (%@) 与宿主共享主描述文件，跳过独立 App ID/描述文件申请", bundleID)
+            NSLog("[AutoSignManager] 🧩 缝合怪 Widget (%@) 与宿主共享主描述文件，跳过独立 App ID/描述文件申请", bundleID)
             if let hostProfile = SigningEngine.shared.loadHostEmbeddedProvisionData(), !hostProfile.isEmpty {
                 return hostProfile
             }
@@ -1615,7 +1615,7 @@ extension AutoSignManager {
                     let hostSuccessMsg = """
                     《缝合怪》已重签并覆盖安装。
 
-                    点击确定后应用将自动退出，请从设备桌面重新打开 Gnoix 以使新签名生效。
+                    点击确定后应用将自动退出，请从设备桌面重新打开 缝合怪 以使新签名生效。
                     """
                     return (true, hostSuccessMsg)
                 }
@@ -1676,16 +1676,16 @@ extension AutoSignManager {
         await MainActor.run {
             self.isProcessing = true
             self.progress = 0.05
-            self.statusMessage = "正在打包当前 Gnoix 为独立个人签名版..."
+            self.statusMessage = "正在打包当前 缝合怪 为独立个人签名版..."
         }
 
         guard let ipaURL = packageHostAppToIPA(forceRepackage: true) else {
             await MainActor.run {
                 self.isProcessing = false
                 self.progress = 0.0
-                self.statusMessage = "打包当前 Gnoix 失败"
+                self.statusMessage = "打包当前 缝合怪 失败"
             }
-            return (false, "无法打包当前运行的 Gnoix 应用包，请重试。")
+            return (false, "无法打包当前运行的 缝合怪 应用包，请重试。")
         }
 
         // 转为个人自签时不再拼接 .self / .personal，直接使用统一规范宿主 Bundle ID (cn.oily.gnoix.<teamID>)
@@ -1758,7 +1758,7 @@ extension AutoSignManager {
         }
 
         if !hostTeamID.isEmpty && !customTeamID.isEmpty && hostTeamID != customTeamID {
-            return (false, "导入的 P12 证书团队 (\(customTeamID)) 与当前宿主团队 (\(hostTeamID)) 不一致，无法覆盖安装当前 Gnoix；请导入签名本 App 的同源 P12 证书。")
+            return (false, "导入的 P12 证书团队 (\(customTeamID)) 与当前宿主团队 (\(hostTeamID)) 不一致，无法覆盖安装当前 缝合怪；请导入签名本 App 的同源 P12 证书。")
         }
 
         let removeIDs = ModulePluginLoader.shared.pendingRemoveEmbeddedPluginIDs
@@ -1777,7 +1777,7 @@ extension AutoSignManager {
         let hostBundleID = Bundle.main.bundleIdentifier ?? "cn.oily.gnoix"
         let hostDisplayName = (Bundle.main.infoDictionary?["CFBundleDisplayName"] as? String)
             ?? (Bundle.main.infoDictionary?["CFBundleName"] as? String)
-            ?? "Gnoix"
+            ?? "缝合怪"
         let hostVersion = (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0"
 
         // 优先保留当前宿主内置 embedded.mobileprovision（只要未过期且团队一致，避免降级原有 VPN/扩展/AppGroup 等权限）
@@ -2114,9 +2114,9 @@ extension AutoSignManager {
                 if loopbackRemoved {
                     messages = "插件已内嵌并完成重签，但内置回环扩展描述文件不匹配已被剥离（详情见「设置 → 系统日志」）。\n请先确认导入的 P12 与原包包含完整回环扩展描述文件。"
                 } else if vpnExtensionSourceURL != nil && stagedPlugins.isEmpty && removeIDs.isEmpty {
-                    messages = "VPN 扩展组件已内嵌并完成重签，正在弹出系统安装确认。\n请点击「安装」覆盖当前 Gnoix，完成后重新打开即可在 VPN 页面使用。"
+                    messages = "VPN 扩展组件已内嵌并完成重签，正在弹出系统安装确认。\n请点击「安装」覆盖当前 缝合怪，完成后重新打开即可在 VPN 页面使用。"
                 } else {
-                    messages = "插件已内嵌并完成重签，正在弹出系统安装确认。\n请点击「安装」覆盖当前 Gnoix，完成后重新打开即可加载插件。"
+                    messages = "插件已内嵌并完成重签，正在弹出系统安装确认。\n请点击「安装」覆盖当前 缝合怪，完成后重新打开即可加载插件。"
                 }
                 let msg = messages
                 statusMessage = msg
@@ -2165,7 +2165,7 @@ extension AutoSignManager {
             domain: "GnoixSigning",
             code: 7460,
             userInfo: [
-                NSLocalizedDescriptionKey: "Apple ID 云端开发证书已达上限 (7460)。为避免影响其他设备或已装应用，Gnoix 不会自动吊销证书，请在「云端证书」列表中手动撤销旧证书后重试。"
+                NSLocalizedDescriptionKey: "Apple ID 云端开发证书已达上限 (7460)。为避免影响其他设备或已装应用，缝合怪 不会自动吊销证书，请在「云端证书」列表中手动撤销旧证书后重试。"
             ]
         )
     }
@@ -2564,7 +2564,7 @@ extension AutoSignManager {
                     let extDisplayName = isCoreMultitaskExt ? extProcessName : extName
                     let extProvURL = extURL.appendingPathComponent("embedded.mobileprovision")
                     if isGnoixWidgetExt {
-                        self.logSigning(">>> [官方通道] 🧩 Gnoix Widget 将与主应用共享同一份描述文件/App ID 名额，不向 Apple 申请独立 App ID")
+                        self.logSigning(">>> [官方通道] 🧩 缝合怪 Widget 将与主应用共享同一份描述文件/App ID 名额，不向 Apple 申请独立 App ID")
                     }
                     extPlist["CFBundleIdentifier"] = extActualBundleID
                     if let updatedExtData = try? PropertyListSerialization.data(fromPropertyList: extPlist, format: .xml, options: 0) {

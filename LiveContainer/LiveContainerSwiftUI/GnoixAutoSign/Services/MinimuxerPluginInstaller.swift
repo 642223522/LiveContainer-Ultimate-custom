@@ -71,9 +71,9 @@ public final class MinimuxerPluginInstaller: ObservableObject {
             let manifest = try ModulePluginLoader.shared.installPlugin(from: tempURL, expectedID: Self.pluginID)
             let message: String
             if ModulePluginLoader.shared.requiresBundleEmbedToLoadPlugins {
-                message = "「\(manifest.name)」v\(manifest.version) 已下载并暂存。\n当前为分发证书宿主，请前往「设置 → Gnoix 插件」点击「内嵌插件并重签安装」，完成后重新打开即可使用。"
+                message = "「\(manifest.name)」v\(manifest.version) 已下载并暂存。\n当前为分发证书宿主，请前往「设置 → 缝合怪 插件」点击「内嵌插件并重签安装」，完成后重新打开即可使用。"
             } else {
-                message = "「\(manifest.name)」v\(manifest.version) 已下载并导入。\n请彻底关闭并重新打开 Gnoix 后生效。"
+                message = "「\(manifest.name)」v\(manifest.version) 已下载并导入。\n请彻底关闭并重新打开 缝合怪 后生效。"
             }
             statusMessage = message
             lastError = nil

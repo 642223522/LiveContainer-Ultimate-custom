@@ -3133,7 +3133,7 @@ public final class AppleAuthService {
                 NSLog("[AppleAuthService] 证书生成初次调用返回错误: code=%d, domain=%@, desc=%@", nsErr.code, nsErr.domain, error.localizedDescription)
                 if nsErr.code == 3250 || nsErr.code == 7460 || desc.contains("3250") || desc.contains("7460") || desc.contains("maximum") || desc.contains("certificate") || desc.contains("current") || desc.contains("pending") {
                     NSLog("[AppleAuthService] ⚠️ 触发证书配额限制 (%@)，严禁静默撤销正在使用的云端证书", error.localizedDescription)
-                    throw AuthError.apiError("Apple ID 云端开发证书已达上限 (7460)。为避免影响已装应用，Gnoix 不会自动吊销证书，请前往「容器 → 设置 → 云端证书」手动撤销旧证书后重试。")
+                    throw AuthError.apiError("Apple ID 云端开发证书已达上限 (7460)。为避免影响已装应用，缝合怪 不会自动吊销证书，请前往「容器 → 设置 → 云端证书」手动撤销旧证书后重试。")
                 } else {
                     throw error
                 }

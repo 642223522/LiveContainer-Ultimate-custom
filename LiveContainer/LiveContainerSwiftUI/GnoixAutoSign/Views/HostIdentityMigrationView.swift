@@ -203,7 +203,7 @@ public struct HostIdentityMigrationView: View {
 
     private var header: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("让 Gnoix 用一个固定的 App ID 续签")
+            Text("让 缝合怪 用一个固定的 App ID 续签")
                 .font(.title3.weight(.bold))
             Text("固定 ID 后，云端 App ID 只需注册一次就能长期复用，不再反复占用免费账号每周 10 个的配额。")
                 .font(.footnote)
@@ -242,7 +242,7 @@ public struct HostIdentityMigrationView: View {
             title: "为什么要换",
             lines: [
                 "全能签 / 爱思这类工具用包内原始 Bundle ID 安装，和你登录的 Apple ID 所属 Team 往往对不上；",
-                "Gnoix 要续签就得按「Team 专属 ID」注册 App ID，一直换包名就会一直新建；",
+                "缝合怪 要续签就得按「Team 专属 ID」注册 App ID，一直换包名就会一直新建；",
                 "固定成 \(canonicalID) 后，主机与插件各只需 1 个 App ID，一次注册、长期复用。"
             ]
         )
@@ -254,7 +254,7 @@ public struct HostIdentityMigrationView: View {
             tint: .orange,
             title: "会发生什么",
             lines: [
-                "安装后桌面上会多出一个「新 Gnoix」实例，两个 App 相互独立；",
+                "安装后桌面上会多出一个「新 缝合怪」实例，两个 App 相互独立；",
                 "旧实例的沙盒应用、证书、配置不会自动带过去，需要先导出备份、装好后导入；",
                 "确认新实例一切正常后，再删除旧实例即可。"
             ]
@@ -341,14 +341,14 @@ public struct HostIdentityMigrationView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
 
-            Text("会调用现有自签引擎：打包当前运行版本 → 向 Apple 申请规范 ID 的描述文件 → ZSign 重签 → 安装到桌面。安装完成后请从桌面打开新的 Gnoix 图标。")
+            Text("会调用现有自签引擎：打包当前运行版本 → 向 Apple 申请规范 ID 的描述文件 → ZSign 重签 → 安装到桌面。安装完成后请从桌面打开新的 缝合怪 图标。")
                 .font(.caption2)
                 .foregroundStyle(.tertiary)
                 .fixedSize(horizontal: false, vertical: true)
         }
         .padding(14)
         .background(Color(UIColor.secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 14))
-        .alert("将安装一个新的 Gnoix 实例", isPresented: $showInstallConfirm) {
+        .alert("将安装一个新的 缝合怪 实例", isPresented: $showInstallConfirm) {
             Button("确认继续安装", role: .destructive) { startMigrationInstall() }
             Button("暂不安装，先去清理桌面", role: .cancel) {}
         } message: {
@@ -363,7 +363,7 @@ public struct HostIdentityMigrationView: View {
         Task { @MainActor in
             let hostApp = SideloadedApp(
                 bundleID: Bundle.main.bundleIdentifier ?? currentID,
-                appName: "Gnoix",
+                appName: "缝合怪",
                 version: (Bundle.main.infoDictionary?["CFBundleShortVersionString"] as? String) ?? "1.0.0",
                 isHostApp: true,
                 installedDate: Date(),
@@ -445,7 +445,7 @@ public struct HostIdentityMigrationView: View {
                     .background(Color.green.opacity(0.12), in: RoundedRectangle(cornerRadius: 12))
                 }
                 .disabled(isImporting)
-                Text("已存在的同名目录不会被覆盖，只补齐缺失的应用与数据。导入完成后建议重启一次 Gnoix。")
+                Text("已存在的同名目录不会被覆盖，只补齐缺失的应用与数据。导入完成后建议重启一次 缝合怪。")
                     .font(.caption2)
                     .foregroundStyle(.tertiary)
             }

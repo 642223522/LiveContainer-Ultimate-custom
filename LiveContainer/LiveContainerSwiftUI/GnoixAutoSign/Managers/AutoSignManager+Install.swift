@@ -182,7 +182,7 @@ extension AutoSignManager {
         lastSignedPackageURL = nil
         lastSignedApp = nil
         currentSigningAppName = url.lastPathComponent
-        signingLogs = [">>> [Gnoix Signer] 正在初始化签名引擎..."]
+        signingLogs = [">>> [缝合怪 Signer] 正在初始化签名引擎..."]
         progress = 0.08
 
         // 核心前置门禁：Apple ID 7 天签名通道必须已具备设备配对文件与可用通道；独立 P12 证书走本地 OTA 无需回环
@@ -367,7 +367,7 @@ extension AutoSignManager {
                 progress = 0.0
                 let limitMsg: String = {
                     if isHostNonStandardNewInstall {
-                        return "当前运行的 Gnoix（\(hostBundleID)）与规范 ID（\(GnoixHostIdentity.canonicalBundleID ?? "cn.oily.gnoix.<TeamID>")）不同，本次将作为新应用安装到桌面。\n\n免费 Apple ID 最多同时激活 3 个桌面应用（当前 \(activeNonBootstrapCount)/3），请先在桌面卸载一个自签应用腾出名额后再试。"
+                        return "当前运行的 缝合怪（\(hostBundleID)）与规范 ID（\(GnoixHostIdentity.canonicalBundleID ?? "cn.oily.gnoix.<TeamID>")）不同，本次将作为新应用安装到桌面。\n\n免费 Apple ID 最多同时激活 3 个桌面应用（当前 \(activeNonBootstrapCount)/3），请先在桌面卸载一个自签应用腾出名额后再试。"
                     }
                     return "免费 Apple ID 最多同时激活 3 个桌面应用（当前 \(activeNonBootstrapCount)/3）。请先长按已安装应用选择「休眠」或「卸载」释放名额，或在安装时复用已有 App ID。"
                 }()
@@ -568,10 +568,10 @@ extension AutoSignManager {
                 } else if isGnoixHostUpdate {
                     if SigningEngine.shared.isHostDistributionSigned {
                         finalBundleID = hostBundleID
-                        logSigning(">>> Gnoix 分发宿主原位更新，沿用宿主 Bundle ID: \(hostBundleID)")
+                        logSigning(">>> 缝合怪 分发宿主原位更新，沿用宿主 Bundle ID: \(hostBundleID)")
                     } else {
                         finalBundleID = metadata.bundleID
-                        logSigning(">>> 当前宿主为 Apple ID 签名，P12 通道保留 Gnoix IPA 原生 Bundle ID: \(metadata.bundleID)")
+                        logSigning(">>> 当前宿主为 Apple ID 签名，P12 通道保留 缝合怪 IPA 原生 Bundle ID: \(metadata.bundleID)")
                     }
                 } else {
                     finalBundleID = metadata.bundleID
@@ -1185,7 +1185,7 @@ extension AutoSignManager {
             if installErrorMessage.lowercased().contains("invalidhostid") {
                 failMsg = installErrorMessage
             } else {
-                failMsg = "写入桌面失败：\(installErrorMessage)\n\n排查建议：\n1. 确认通道：Wi‑Fi/热点下 Lockdown 凭证可免 VPN 直连；仅 RemotePairing 凭证或纯蜂窝请开启 10.7.0.1 回环 VPN（LocalDevVPN / WireGuard / 内置回环），且避免第三方代理抢占 VPN 位；\n2. 双协议兜底：若当前仅有 iOS 27 端内配对的 RemotePairing 凭证，可再导入 GnoixPair 导出的 Lockdown 配对文件（同一设备会自动合并，提供免 VPN 直连）；\n3. 确认设备配对文件有效（系统大版本升级、抹除或解除信任后需重新生成）；\n4. 若桌面已有同 Bundle ID 的旧版应用，请先卸载后重试。"
+                failMsg = "写入桌面失败：\(installErrorMessage)\n\n排查建议：\n1. 确认通道：Wi‑Fi/热点下 Lockdown 凭证可免 VPN 直连；仅 RemotePairing 凭证或纯蜂窝请开启 10.7.0.1 回环 VPN（LocalDevVPN / WireGuard / 内置回环），且避免第三方代理抢占 VPN 位；\n2. 双协议兜底：若当前仅有 iOS 27 端内配对的 RemotePairing 凭证，可再导入 配对工具 导出的 Lockdown 配对文件（同一设备会自动合并，提供免 VPN 直连）；\n3. 确认设备配对文件有效（系统大版本升级、抹除或解除信任后需重新生成）；\n4. 若桌面已有同 Bundle ID 的旧版应用，请先卸载后重试。"
             }
             statusMessage = failMsg
             if showAlertOnFailure {
@@ -1604,7 +1604,7 @@ extension AutoSignManager {
                     }
                     DispatchQueue.main.async {
                         NotificationCenter.default.post(name: NSNotification.Name("SwitchToContainerTab"), object: nil)
-                        self.alertMessage = "已保存《\(url.lastPathComponent)》至 Gnoix 目录，前往「容器 → 设置 → 导入独立 P12 证书」即可自动预填。"
+                        self.alertMessage = "已保存《\(url.lastPathComponent)》至 缝合怪 目录，前往「容器 → 设置 → 导入独立 P12 证书」即可自动预填。"
                         self.showingAlert = true
                     }
                 } catch {
@@ -1714,7 +1714,7 @@ extension AutoSignManager {
             if let fileURL = GnoixShareBridge.consumeHostOpenFileRequest(requestID: requestID) {
                 handleExternalOpenFile(url: fileURL)
             } else {
-                self.alertMessage = "未能读取分享的文件，请重新从分享面板选择「用 Gnoix 打开」，或直接在 Gnoix 内选择 IPA 导入。"
+                self.alertMessage = "未能读取分享的文件，请重新从分享面板选择「用 缝合怪 打开」，或直接在 缝合怪 内选择 IPA 导入。"
                 self.showingAlert = true
             }
             return
@@ -1781,7 +1781,7 @@ extension AutoSignManager {
                 let res = await performRenew(force: force)
                 if !res.success {
                     ShortcutsRouteHandler.shared.sendLocalNotification(
-                        title: "Gnoix 自动续签提示",
+                        title: "缝合怪 自动续签提示",
                         body: res.message
                     )
                 }
@@ -1789,7 +1789,7 @@ extension AutoSignManager {
         case .status:
             refreshCertInfo()
             ShortcutsRouteHandler.shared.sendLocalNotification(
-                title: "Gnoix 证书状态",
+                title: "缝合怪 证书状态",
                 body: statusSummaryText
             )
         case .unknown(let path):
@@ -2061,7 +2061,7 @@ extension AutoSignManager {
                 let passURL = FileManager.default.temporaryDirectory.appendingPathComponent(passFileName)
                 let passContent = """
                 ==========================================
-                Gnoix 沙盒容器免 JIT 证书凭据
+                缝合怪 沙盒容器免 JIT 证书凭据
                 ==========================================
                 证书文件: ALTCertificate.p12
                 证书密码: \(password)

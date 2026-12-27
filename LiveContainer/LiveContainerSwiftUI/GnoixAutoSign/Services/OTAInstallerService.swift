@@ -963,8 +963,8 @@ public final class OTAInstallerService: ObservableObject {
                 <div class="tips">
                     <b>💡 安装提示：</b><br>
                     1. 点击上方按钮，在弹出的提示中点击【打开】，并确认【安装】；<br>
-                    2. Gnoix 正在后台持续稳定下发安装包，请退回主屏幕观察桌面图标转圈完成覆盖；<br>
-                    3. 覆盖完成后，直接点击桌面全新 Gnoix 图标启动即可生效！
+                    2. 缝合怪 正在后台持续稳定下发安装包，请退回主屏幕观察桌面图标转圈完成覆盖；<br>
+                    3. 覆盖完成后，直接点击桌面全新 缝合怪 图标启动即可生效！
                 </div>
             </div>
         </body>

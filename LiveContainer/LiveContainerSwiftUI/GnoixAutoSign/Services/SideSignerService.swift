@@ -323,7 +323,7 @@ public final class SideSignerService {
         let machineName = "Gnoix"
         let storagePath = storageDirectory.path
         
-        print("\n==================== 🚀 [Gnoix 登录认证开始] ====================")
+        print("\n==================== 🚀 [缝合怪 登录认证开始] ====================")
         print("👤 [Apple ID]: \(cleanAppleID)")
         print("🌐 [Anisette URL]: \(cleanAnisette)")
         print("📁 [Storage Path]: \(storagePath)")
@@ -897,7 +897,7 @@ public final class SideSignerService {
         let (signedAppURL, _) = try await signIPA(
             ipaURL: hostIPA,
             pairingFile: pairingFile,
-            appName: "Gnoix"
+            appName: "缝合怪"
         )
         
         let provisionURL = signedAppURL.appendingPathComponent("embedded.mobileprovision")

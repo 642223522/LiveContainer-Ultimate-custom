@@ -638,7 +638,7 @@ public final class ModulePluginLoader: ObservableObject {
         var skippedResignByCache = false
         if !isEmbedded {
             if requiresBundleEmbedToLoadPlugins {
-                log("[\(manifest.id)] 当前为分发证书宿主（无 get-task-allow），外部暂存插件需内嵌进 Gnoix.app/Frameworks 后加载", level: .info)
+                log("[\(manifest.id)] 当前为分发证书宿主（无 get-task-allow），外部暂存插件需内嵌进 缝合怪.app/Frameworks 后加载", level: .info)
                 return .skipped("待内嵌重签生效")
             }
             if isSignatureCacheValid(directory: directory, manifest: manifest, binaryURL: binaryURL) {
@@ -685,7 +685,7 @@ public final class ModulePluginLoader: ObservableObject {
         }
         guard let entry = cls as? GnoixPluginEntryPoint.Type else {
             dlclose(handle)
-            return .failed("入口类 \(manifest.entryClass) 未实现 GnoixPluginEntryPoint")
+            return .failed("入口类 \(manifest.entryClass) 未实现 扩展入口")
         }
 
         // 8. 注册
@@ -1103,9 +1103,9 @@ public final class ModulePluginLoader: ObservableObject {
             guard ext == "gnoixplugin" || ext == "zip" else {
                 // 最容易发生的是把「沙盒插件」(.dylib/.deb) 误选到这里，直接给出正确去处而不是泛化报错
                 if ext == "dylib" || ext == "deb" {
-                    throw GnoixPluginInstallError.invalidPackage("这是沙盒插件（.\(ext)），用于注入沙盒应用，不是 Gnoix 宿主插件。\n请在「容器/自签 → 应用详情 → 沙盒插件」或「沙盒设置 → 公共沙盒插件库」中导入。")
+                    throw GnoixPluginInstallError.invalidPackage("这是沙盒插件（.\(ext)），用于注入沙盒应用，不是 缝合怪 宿主插件。\n请在「容器/自签 → 应用详情 → 沙盒插件」或「沙盒设置 → 公共沙盒插件库」中导入。")
                 }
-                throw GnoixPluginInstallError.invalidPackage("仅支持 .gnoixplugin、.zip 或 .framework 目录")
+                throw GnoixPluginInstallError.invalidPackage("仅支持扩展包、.zip 或 .framework 目录")
             }
             // 先通过四级容错转存引擎把外部安全作用域/云盘/微信文件拷入沙盒临时目录再解压，避免 unzipItem 直接打开外部句柄失败
             let stageSubdir = "PluginImport-\(UUID().uuidString)"
@@ -1118,7 +1118,7 @@ public final class ModulePluginLoader: ObservableObject {
         }
 
         guard let manifest = readManifest(in: stagingRoot) else {
-            throw GnoixPluginInstallError.invalidPackage("未找到有效的 manifest.json 或带 GnoixPluginID 的 Info.plist")
+            throw GnoixPluginInstallError.invalidPackage("未找到有效的 manifest.json 或带扩展标识的 Info.plist")
         }
         // 第 4 批 hotd0g：更新安装必须校验包内 manifest.id 与索引 id 一致，防换包投毒
         if let expectedID = expectedID?.trimmingCharacters(in: .whitespacesAndNewlines), !expectedID.isEmpty,

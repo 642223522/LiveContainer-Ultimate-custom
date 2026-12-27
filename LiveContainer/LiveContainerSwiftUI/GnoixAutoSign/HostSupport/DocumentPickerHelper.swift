@@ -349,7 +349,7 @@ public final class DocumentPickerHelper: NSObject, UIDocumentPickerDelegate, UIA
         }
         
         let finalErr = lastError ?? NSError(domain: "DocumentPickerHelper", code: -1, userInfo: [
-            NSLocalizedDescriptionKey: "系统拒绝访问该文件或文件尚未从云端下载完成。建议将文件放到「文件 App -> 我的 iPhone -> Gnoix」目录后使用免弹窗直接导入。"
+            NSLocalizedDescriptionKey: "系统拒绝访问该文件或文件尚未从云端下载完成。建议将文件放到「文件 App -> 我的 iPhone -> 缝合怪」目录后使用免弹窗直接导入。"
         ])
         log("❌ 四级读取策略均失败 (\(url.lastPathComponent)): \(finalErr.localizedDescription)", level: .error)
         throw finalErr
@@ -433,7 +433,7 @@ public final class DocumentPickerHelper: NSObject, UIDocumentPickerDelegate, UIA
                 } catch {
                     log("❌ 解析配对文件失败: \(error.localizedDescription)", level: .error)
                     DispatchQueue.main.async {
-                        onError("读取或解析配对文件失败: \(error.localizedDescription)\n\n💡 提示：若您的系统文件弹窗异常，可将文件放入「文件 App -> 我的 iPhone -> Gnoix」目录，或复制文件内容后点击「免弹窗直接导入」。")
+                        onError("读取或解析配对文件失败: \(error.localizedDescription)\n\n💡 提示：若您的系统文件弹窗异常，可将文件放入「文件 App -> 我的 iPhone -> 缝合怪」目录，或复制文件内容后点击「免弹窗直接导入」。")
                     }
                 }
             }
@@ -474,7 +474,7 @@ public final class DocumentPickerHelper: NSObject, UIDocumentPickerDelegate, UIA
                 } catch {
                     log("❌ 读取\(isP12 ? "P12证书" : "描述文件")失败: \(error.localizedDescription)", level: .error)
                     DispatchQueue.main.async {
-                        onError("读取\(isP12 ? "P12证书" : "描述文件")失败: \(error.localizedDescription)\n\n💡 提示：您也可以将证书放入「文件 App -> 我的 iPhone -> Gnoix」文件夹，在本页面直接免弹窗点选！")
+                        onError("读取\(isP12 ? "P12证书" : "描述文件")失败: \(error.localizedDescription)\n\n💡 提示：您也可以将证书放入「文件 App -> 我的 iPhone -> 缝合怪」文件夹，在本页面直接免弹窗点选！")
                     }
                 }
             }
@@ -597,14 +597,14 @@ public final class DocumentPickerHelper: NSObject, UIDocumentPickerDelegate, UIA
                let pairing = try? PairingFile.parse(from: data, fileName: fileURL.lastPathComponent),
                pairing.hasValidCredentials {
                 log("🎉 从沙盒目录免弹窗成功读取配对文件: \(fileURL.lastPathComponent) (UDID=\(pairing.udid))")
-                return (pairing, "Gnoix 文件夹 (\(fileURL.lastPathComponent))", nil)
+                return (pairing, "缝合怪 文件夹 (\(fileURL.lastPathComponent))", nil)
             }
         }
         
         return (
             nil,
             "",
-            "未在「Gnoix 文件夹」或「剪贴板」中找到有效的配对凭证。\n\n💡 免弹窗导入方法（任选其一）：\n1. 打开系统「文件 App」，将 .mobiledevicepairing 配对文件移动或复制到「我的 iPhone -> Gnoix」文件夹下，再点击本按钮即可秒级导入；\n2. 或用文本工具打开配对文件，全选复制全部内容后点击本按钮。"
+            "未在「缝合怪 文件夹」或「剪贴板」中找到有效的配对凭证。\n\n💡 免弹窗导入方法（任选其一）：\n1. 打开系统「文件 App」，将 .mobiledevicepairing 配对文件移动或复制到「我的 iPhone -> 缝合怪」文件夹下，再点击本按钮即可秒级导入；\n2. 或用文本工具打开配对文件，全选复制全部内容后点击本按钮。"
         )
     }
     

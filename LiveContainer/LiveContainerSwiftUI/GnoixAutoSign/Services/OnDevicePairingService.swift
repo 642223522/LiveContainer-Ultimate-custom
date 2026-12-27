@@ -187,7 +187,7 @@ public final class OnDevicePairingService: NSObject, ObservableObject, NetServic
             }
             defer { SideFFI.pairableHostFree?(validHostHandle) }
 
-            let serviceIdStr = serviceIdPtr.map { String(cString: $0) } ?? "Gnoix"
+            let serviceIdStr = serviceIdPtr.map { String(cString: $0) } ?? "缝合怪"
             if let serviceIdPtr { SideFFI.ideviceStringFree?(serviceIdPtr) }
 
             var txtDict: [String: Data] = [:]
@@ -529,7 +529,7 @@ public final class OnDevicePairingService: NSObject, ObservableObject, NetServic
             content.title = "🎉 免电脑配对成功！"
             content.body = persisted
                 ? "已成功获取并自动绑定设备配对凭证，免电脑自动化签名功能现已完全就绪。"
-                : "已获取配对凭证并在本会话生效；凭证持久化待回到 Gnoix 后自动重试。"
+                : "已获取配对凭证并在本会话生效；凭证持久化待回到 缝合怪 后自动重试。"
             content.sound = .default
             let request = UNNotificationRequest(
                 identifier: "GnoixPairingSuccessBanner",
