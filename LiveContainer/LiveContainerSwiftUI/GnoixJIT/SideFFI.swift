@@ -59,6 +59,14 @@ enum SideFFI {
     static let installationProxyConnectRsd: FnInstallationProxyConnectRsd = loadPreferIDevice("installation_proxy_connect_rsd")
     static let installationProxyClientFree: FnInstallationProxyClientFree = loadPreferIDevice("installation_proxy_client_free")
     static let installationProxyInstallWithCallback: FnInstallationProxyInstallWithCallback = loadPreferIDevice("installation_proxy_install_with_callback")
+    // MARK: - misagent 描述文件符号（缝合怪 V50 补回，符号已核 IDevice 导出表）
+    typealias FnMisagentInstall = @convention(c) (
+        OpaquePointer, UnsafePointer<UInt8>, Int
+    ) -> UnsafeMutablePointer<IdeviceFfiError>?
+    static let misagentConnect: FnMisagentConnect? = loadIDevice("misagent_connect")
+    static let misagentConnectRsd: FnConnectRsd? = loadIDevice("misagent_connect_rsd")
+    static let misagentInstall: FnMisagentInstall? = loadIDevice("misagent_install")
+    static let misagentClientFree: FnInstallationProxyClientFree? = loadIDevice("misagent_client_free")
     // MARK: - lockdownd heartbeat 符号 (CoreDeviceProxy 必需)
     // loopback VPN 过来的 lockdownd 连接会被系统当成网络 host，必须持续回答 Marco/Polo；
     // 否则 CoreDeviceProxy 完成 TLS 后会在 tunnel 请求上被直接挂断。

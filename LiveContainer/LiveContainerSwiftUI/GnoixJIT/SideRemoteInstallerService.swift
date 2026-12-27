@@ -2044,6 +2044,49 @@ public final class SideRemoteInstallerService {
     
 
     // 缝合怪 V48 修改：原名 connectAfcWithPersistenceAndGlitchSupport，蜂窝卡点段删后改名。
+    /// 缝合怪 V50: 只安装描述文件（misagent 原地换，不重装
+    /// 本体、不退进程，照 Gnoix 刷新形态）。Lockdown 经典凭证
+    /// 优先，失败/无经典凭证走 RSD 隧道。逐张安装，失败抛
+    /// 真实 FFI 错误码。
+    func installProfiles(_ profiles: [Data], pairing: PairingFile) throws {
+        guard let installFn = SideFFI.misagentInstall else {
+            throw fail("IDevice.framework 没有 misagent_install 符号")
+        }
+        func installAll(_ client: OpaquePointer) throws {
+            for (index, profile) in profiles.enumerated() {
+                let err = profile.withUnsafeBytes { raw -> UnsafeMutablePointer<IdeviceFfiError>? in
+                    guard let base = raw.baseAddress else { return nil }
+                    return installFn(client, base.assumingMemoryBound(to: UInt8.self), profile.count)
+                }
+                try check(err, "misagent 安装第 \(index + 1) 张描述文件失败")
+            }
+        }
+        if pairing.hasLockdownCredentials, let connectFn = SideFFI.misagentConnect {
+            do {
+                let provider = try createLockdownProvider(pairing: pairing)
+                defer { SideFFI.ideviceProviderFree(provider) }
+                var client: OpaquePointer?
+                try check(connectFn(provider, &client), "Lockdown misagent 连接失败")
+                guard let client else { throw fail("misagent 句柄为空") }
+                defer { _ = SideFFI.misagentClientFree?(client) }
+                try installAll(client)
+                LCV22LogWrite("描述文件刷新：misagent Lockdown 通道装了 \(profiles.count) 张", category: .signing)
+                return
+            } catch {
+                if !pairing.hasRemotePairingCredentials { throw error }
+                LCV22LogWrite("描述文件刷新：Lockdown misagent 失败（\(error.localizedDescription)），回退 RSD", category: .signing, level: .warning)
+            }
+        }
+        guard let connectRsd = SideFFI.misagentConnectRsd else {
+            throw fail("IDevice.framework 没有 misagent_connect_rsd 符号")
+        }
+        let client = try connectSubServiceWithAutoHeal(
+            pairing: pairing, serviceName: "misagent", connector: connectRsd)
+        defer { _ = SideFFI.misagentClientFree?(client) }
+        try installAll(client)
+        LCV22LogWrite("描述文件刷新：misagent RSD 通道装了 \(profiles.count) 张", category: .signing)
+    }
+
     private func connectAfcWithPersistence(
         pairing: PairingFile,
         onProgress: @escaping (String, Double) -> Void

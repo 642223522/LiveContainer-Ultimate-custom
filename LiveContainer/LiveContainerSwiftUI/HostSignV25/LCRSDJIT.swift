@@ -1175,7 +1175,7 @@ extension View {
 struct LCSmallWindowSheet: ViewModifier {
     func body(content: Content) -> some View {
         if #available(iOS 16.0, *) {
-            content.presentationDetents([.medium])
+            content.presentationDetents([.height(240)])
                 .presentationDragIndicator(.visible)
         } else {
             content

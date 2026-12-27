@@ -423,7 +423,10 @@ final class LCHostSignManager: ObservableObject {
             ?? "缝合怪"
         var rows: [LCPortalSignedApp] = [LCPortalSignedApp(
             name: hostName, identifier: hostBundleID,
-            expiry: Self.hostProvisionExpiry(), isLocal: true)]
+            expiry: [Self.hostProvisionExpiry(),
+                     UserDefaults.standard.object(forKey: "LCRefreshedProfileExpiry") as? Date,
+                     session?.certExpiry].compactMap { $0 }.max(),
+            isLocal: true)]
         let registry = LCDesktopSignRegistry.load()
         for entry in registry {
             if entry.bundleID == hostBundleID
@@ -444,7 +447,12 @@ final class LCHostSignManager: ObservableObject {
     }
 
     var signingDaysRemaining: Int? {
-        guard let expiry = Self.hostProvisionExpiry() else { return nil }
+        // V50 只换描述文件刷新后 bundle 内文件还是旧的，新到期
+        // 在 LCRefreshedProfileExpiry，取较晚者天数立即更新。
+        let refreshed = UserDefaults.standard.object(
+            forKey: "LCRefreshedProfileExpiry") as? Date
+        guard let expiry = [Self.hostProvisionExpiry(), refreshed, session?.certExpiry]
+            .compactMap({ $0 }).max() else { return nil }
         return max(0, Int(ceil(expiry.timeIntervalSinceNow / 86_400)))
     }
 

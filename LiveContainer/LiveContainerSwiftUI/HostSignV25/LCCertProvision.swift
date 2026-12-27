@@ -126,7 +126,7 @@ enum LCCertProvisioner {
         return LCDevSigningIdentity(p12Data: data, password: password, teamID: expectedTeamID)
     }
 
-    private static func certSerial(p12Data: Data, password: String) -> String? {
+    static func certSerial(p12Data: Data, password: String) -> String? {
         guard let identity = try? PKCS12Parser.identity(with: p12Data, password: password)
         else { return nil }
         var certificate: SecCertificate?
@@ -137,7 +137,7 @@ enum LCCertProvisioner {
         return (serial as Data).map { String(format: "%02X", $0) }.joined()
     }
 
-    private static func normalizedSerial(_ serial: String?) -> String? {
+    static func normalizedSerial(_ serial: String?) -> String? {
         guard let serial else { return nil }
         let hex = serial.uppercased().filter { $0.isHexDigit }
         let trimmed = String(hex.drop(while: { $0 == "0" }))

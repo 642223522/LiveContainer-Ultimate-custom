@@ -14,6 +14,7 @@
 // codesign 现有签名核拼装，首测须真机验（见交付报告）。
 
 import Foundation
+import Security
 import ZIPFoundation
 
 /// codesign/CodeSigner.h 不在 Swift bridging header 里，用
@@ -81,11 +82,17 @@ enum LCDesktopSignPipeline {
         }
     }
 
-    /// 手动刷新：宿主 .app 副本为源，identifier 与当前已装逐字
-    /// 相同（exact 策略），重签后覆盖安装（AFC 优先、OTA 回退），数据继承。
+    /// 手动刷新（V50 照 Gnoix）：证书/App ID 没变时只向门户拉
+    /// 新描述文件、misagent 原地换，不重签不重装不退进程，
+    /// 天数立即更新。证书变了/无配对/misagent 失败才走旧的
+    /// 重签覆盖安装。
     static func refreshHost(session: LCHostSession,
                             anisette: LCAnisetteHeaders,
                             progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome {
+        if let outcome = try await refreshProfileOnly(
+            session: session, anisette: anisette, progress: progress) {
+            return outcome
+        }
         let fm = FileManager.default
         let workDir = try makeWorkDir()
         do {
@@ -111,6 +118,62 @@ enum LCDesktopSignPipeline {
             try? fm.removeItem(at: workDir)
             throw error
         }
+    }
+
+    /// 只换描述文件刷新。返回 nil = 条件不满足（证书变了/
+    /// 无配对），调用方走重装；misagent 真失败抛真实错误，
+    /// 不静默重装掩盖。
+    private static func refreshProfileOnly(session: LCHostSession,
+                                           anisette: LCAnisetteHeaders,
+                                           progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome? {
+        let hostURL = Bundle.main.bundleURL
+        let main = try readBundleInfo(at: hostURL)
+        let extensions = try readExtensions(of: hostURL)
+        await progress("正在向苹果服务器请求新描述文件…")
+        let ensured = try await LCDevEnsure.ensure(
+            session: session, anisette: anisette,
+            mainOriginalBundleID: main.bundleID, mainName: main.name,
+            extensions: extensions.map {
+                LCDevEnsure.ExtensionRequest(originalBundleID: $0.bundleID, name: $0.name)
+            },
+            strategy: .exact, progress: progress)
+        // 证书没变才只换描述文件：当前描述文件 DeveloperCertificates
+        // 序列号 vs 本次身份证书序列号。
+        let currentSerial = (LCHostSignManager.hostProvisionPlist()?["DeveloperCertificates"] as? [Data])?
+            .first.flatMap { SecCertificateCreateWithData(nil, $0 as CFData) }
+            .flatMap { SecCertificateCopySerialNumberData($0, nil) as Data? }
+            .map { $0.map { String(format: "%02X", $0) }.joined() }
+        let identitySerial = LCCertProvisioner.certSerial(
+            p12Data: ensured.identity.p12Data, password: ensured.identity.password)
+        guard LCCertProvisioner.normalizedSerial(currentSerial) != nil,
+              LCCertProvisioner.normalizedSerial(currentSerial)
+                == LCCertProvisioner.normalizedSerial(identitySerial) else {
+            LCV22LogWrite("描述文件刷新：证书已变（或读不到当前证书），走重签覆盖安装", category: .signing, level: .warning)
+            return nil
+        }
+        guard let pairing = await MainActor.run(body: { LCGnoixJITBridge.currentPairingFile() }),
+              SideFFI.isIDeviceLoaded else {
+            LCV22LogWrite("描述文件刷新：无可用配对，走重签覆盖安装", category: .signing, level: .warning)
+            return nil
+        }
+        await progress("正在原地安装新描述文件（不重装）…")
+        let profiles = [ensured.profile.data] + ensured.extensions.map { $0.profile.data }
+        try await Task.detached(priority: .userInitiated) {
+            try SideRemoteInstallerService.shared.installProfiles(profiles, pairing: pairing)
+        }.value
+        LCDesktopSignRegistry.record(
+            name: main.name, bundleID: ensured.bundleID,
+            originalBundleID: main.bundleID,
+            appIDIdentifier: ensured.appID.identifier,
+            expiry: ensured.profile.expiry)
+        if let expiry = ensured.profile.expiry {
+            // 天数立即更新：bundle 内旧描述文件文件不会变，
+            // 新到期存 defaults，胶囊/列表取两者较晚者。
+            UserDefaults.standard.set(expiry, forKey: "LCRefreshedProfileExpiry")
+        }
+        LCV22LogWrite("描述文件刷新完成：\(profiles.count) 张原地换好，新到期 \(ensured.profile.expiry.map { "\($0)" } ?? "未知")，未重装未退出", category: .signing)
+        await progress("刷新完成，签名天数已更新")
+        return LCRefreshOutcome(expiry: ensured.profile.expiry, teamID: ensured.team.id)
     }
 
     // MARK: 共用后半链
@@ -214,10 +277,17 @@ enum LCDesktopSignPipeline {
                 } else {
                     detail = error.localizedDescription
                 }
-                LCV22LogWrite("AFC 装机失败（\(detail)），回退 OTA semiLocal",
+                LCV22LogWrite("AFC 装机失败（\(detail)）\(isHostApp ? "，回退 OTA semiLocal" : "，不回退 OTA（装别的 IPA 不退本体），停窗报错可重试")",
                               category: .signing, level: .warning)
+                if !isHostApp {
+                    try? fm.removeItem(at: workDir)
+                    throw LCHostSignError.server("隧道装机失败：\(detail)。没装上，本体没退出；确认隧道/配对后点重试。")
+                }
                 await progress("隧道装机失败，回退 OTA 安装…")
             }
+        } else if !isHostApp {
+            try? fm.removeItem(at: workDir)
+            throw LCHostSignError.server("装到桌面需要隧道配对（\(pairing == nil ? "还没导入配对文件" : "IDevice.framework 未加载")），已停止，没走 OTA 退出本体。导入配对后重试。")
         } else {
             LCV22LogWrite("AFC 装机跳过：\(pairing == nil ? "无可用配对" : "IDevice.framework 未加载")，走 OTA semiLocal",
                           category: .signing, level: .warning)

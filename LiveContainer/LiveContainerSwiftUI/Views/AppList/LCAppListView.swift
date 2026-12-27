@@ -50,6 +50,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var choosingIPA = false
     @State var choosingIDSignIPA = false
     @State var idSignMessage: String? = nil
+    @State var lastIDSignIPA: URL? = nil
     // V43: ID 签名安装流水线状态/OTA 窗（owner 门控呈现）。
     @ObservedObject private var hostSign = LCHostSignManager.shared
     @ObservedObject private var otaInstaller = LCOtaInstaller.shared
@@ -691,6 +692,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             LCV22LogWrite("ID 签名安装：已选 \(fileUrls[0].lastPathComponent)，开始流水线", category: .signing)
             // 等文件选择器关完再起流水线，免得进度窗呈现被吞。
             let picked = fileUrls[0]
+            lastIDSignIPA = picked
             DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) {
                 hostSign.installIPAForDesktop(at: picked)
             }
@@ -733,6 +735,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             get: { idSignMessage != nil },
             set: { if !$0 { idSignMessage = nil } }
         )) {
+            if let lastIDSignIPA {
+                Button("重试") {
+                    idSignMessage = nil
+                    hostSign.installIPAForDesktop(at: lastIDSignIPA)
+                }
+            }
             Button("好", role: .cancel) { idSignMessage = nil }
         } message: {
             Text(idSignMessage ?? "")
