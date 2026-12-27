@@ -33,6 +33,11 @@
 //  owner gating (container list vs ID page hosts, V19 lesson —
 //  one sheet per owner, finish() clears permanently) and an
 //  optional cleanup directory for the pipeline's temp IPA.
+//  缝合怪 V48: OTA 降为 AFC/installation_proxy 装机失败时的
+//  回退通道；startInstall 申请 beginBackgroundTask 保活本机
+//  HTTP 服务（宿主退后台/被挂起服务即断是 V46 装不上的根源，
+//  保活只能争取时间，装自己仍以 AFC 通道为准），manifest
+//  路由与 IPA 拉取字节落盘日志（token 隐去）。
 //  Custom V19: sheet re-presented repeatedly on device — every
 //  output row (and settings) had its own .sheet + onReceive
 //  $isPresenting, and isPresenting was never set back to false,
@@ -84,6 +89,10 @@ final class LCOtaInstaller: ObservableObject {
     /// Pipeline temp directory holding the signed IPA; removed
     /// when the install session finishes (never a user file).
     private var cleanupDirectory: URL?
+    /// V48: background-task keep-alive for the local HTTP server
+    /// while the system pulls the IPA; ended in stop().
+    private var bgTask: UIBackgroundTaskIdentifier = .invalid
+    private var lastLoggedServedPct = -1
 
     static let offlineHost = "ota.backloop.dev"
     static let surgeHostLine = "ota.backloop.dev = 127.0.0.1"
@@ -107,7 +116,11 @@ final class LCOtaInstaller: ObservableObject {
         self.profileOnly = false
         self.token = UUID().uuidString.replacingOccurrences(of: "-", with: "").lowercased()
         self.servedBytes = 0
+        self.lastLoggedServedPct = -1
         self.totalBytes = (try? FileManager.default.attributesOfItem(atPath: ipaURL.path)[.size] as? NSNumber)?.int64Value ?? 0
+        LCV22LogWrite("OTA 装机：启动本地服务（\(bundleID)，\(totalBytes / 1048576) MB）",
+                      category: .signing)
+        beginKeepAlive()
         startServer()
     }
 
@@ -120,7 +133,33 @@ final class LCOtaInstaller: ObservableObject {
         startServer()
     }
 
+    /// V48: 申请后台保活，争取系统拉完 IPA 前宿主不被挂起；
+    /// 到期如实记日志（此时服务随时会断，安装大概率失败）。
+    private func beginKeepAlive() {
+        endKeepAlive()
+        bgTask = UIApplication.shared.beginBackgroundTask(withName: "LCOtaInstall") { [weak self] in
+            LCV22LogWrite("OTA 装机：后台保活到期，本地服务即将被系统挂起",
+                          category: .signing, level: .warning)
+            self?.endKeepAlive()
+        }
+        LCV22LogWrite("OTA 装机：后台保活已申请（剩余约 \(Int(UIApplication.shared.backgroundTimeRemaining))s）",
+                      category: .signing)
+    }
+
+    private func endKeepAlive() {
+        if bgTask != .invalid {
+            UIApplication.shared.endBackgroundTask(bgTask)
+            bgTask = .invalid
+        }
+    }
+
     func stop() {
+        if totalBytes > 0 {
+            LCV22LogWrite("OTA 装机：会话结束，已拉取 \(servedBytes)/\(totalBytes) 字节",
+                          category: .signing)
+            totalBytes = 0
+        }
+        endKeepAlive()
         sessionID += 1
         listener?.cancel()
         listener = nil
@@ -193,6 +232,8 @@ final class LCOtaInstaller: ObservableObject {
                 DispatchQueue.main.async {
                     self.statusText = "本地服务失败：\(error.localizedDescription)"
                     self.isPresenting = true
+                    LCV22LogWrite("OTA 装机：本地服务失败：\(error.localizedDescription)",
+                                  category: .signing, level: .error)
                 }
             default:
                 break
@@ -222,6 +263,11 @@ final class LCOtaInstaller: ObservableObject {
         statusText = mode == .offline
             ? "离线安装：需已装信任描述文件并开启完全信任；飞行模式需 Surge 开着且 [Host] 有 \(Self.surgeHostLine)。系统弹窗点安装，别关缝合怪，等装完。"
             : "流量安装：系统弹窗点安装，别关缝合怪，等桌面图标装完再关这个页面。"
+        // V48: manifest 路由落盘（token 隐去，不记完整 URL）。
+        LCV22LogWrite(mode == .offline
+            ? "OTA 装机：manifest 本机 HTTPS 服务（\(Self.offlineHost):\(port)），已触发 itms-services"
+            : "OTA 装机：manifest 经 api.palera.in/genPlist 中转，IPA 本机 127.0.0.1:\(port) 服务，已触发 itms-services",
+            category: .signing)
         isPresenting = true
         // Direct popup like LCSign; sheet stays for progress/retry.
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
@@ -298,8 +344,11 @@ final class LCOtaInstaller: ObservableObject {
         if path == "/install" {
             send(conn, status: "200 OK", contentType: "text/html; charset=utf-8", body: Data(installHTML().utf8))
         } else if path == "/\(token).plist" {
+            LCV22LogWrite("OTA 装机：系统已拉取 manifest plist", category: .signing)
             send(conn, status: "200 OK", contentType: "text/xml", body: manifestData())
         } else if path == "/\(token).ipa" {
+            LCV22LogWrite("OTA 装机：系统开始拉取 IPA\(rangeHeader.map { "（Range: \($0)）" } ?? "")",
+                          category: .signing)
             serveIPA(conn, rangeHeader: rangeHeader)
         } else if path == "/\(token).mobileconfig" {
             if let profile = Self.trustProfileData() {
@@ -397,6 +446,12 @@ final class LCOtaInstaller: ObservableObject {
                     self.servedBytes += length
                     if self.totalBytes > 0 {
                         let pct = min(100, Int(self.servedBytes * 100 / self.totalBytes))
+                        // V48: 拉取字节落盘，每 25% 一条。
+                        if pct >= 100 || pct >= self.lastLoggedServedPct + 25 {
+                            self.lastLoggedServedPct = pct
+                            LCV22LogWrite("OTA 装机：系统已拉取 \(pct)%（\(self.servedBytes)/\(self.totalBytes) 字节）",
+                                          category: .signing)
+                        }
                         if pct >= 100 {
                             self.statusText = "系统已拉取 100%，安装中，页面马上自动关闭。"
                             let sid = self.sessionID

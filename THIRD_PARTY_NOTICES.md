@@ -8,8 +8,12 @@ V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保�
 - 上游：https://github.com/oilycn/Gnoix （本地副本 commit 1568aed, v1.3.40）
 - 移植文件（行段抽取 + 裁剪，位于 `LiveContainer/LiveContainerSwiftUI/GnoixJIT/`）：
   - `SideRemoteInstallerService.swift`（隧道/DDI/ensureConnected、子服务自愈、
-    enableJIT、TXM 常驻调试器、Bonjour 端口发现、双心跳、脚本运行时）
-  - `SideFFI.swift` / `SideFFITypes.h`（裁剪为隧道/DDI/debug_proxy/heartbeat/配对 host）
+    enableJIT、TXM 常驻调试器、Bonjour 端口发现、双心跳、脚本运行时；
+    V48 补搬 AFC 上传 + installation_proxy 装机段、退后台看门狗、
+    Lockdown provider 段，及 `OTAInstallerService.swift` 的
+    InstallKeepAlive 后台音频保活）
+  - `SideFFI.swift` / `SideFFITypes.h`（隧道/DDI/debug_proxy/heartbeat/配对 host；
+    V48 补回 AFC/installation_proxy 符号）
   - `GnoixDeveloperDiskImageManager.swift`（删 GnoixPluginKit/AutoSignManager 依赖）
   - `PairingFile.swift`（裁剪；双槽合并在桥接层）
   - `LoopbackVPNManager.swift`（裁剪为通道探针）、`NetworkInterface.swift`、
@@ -18,7 +22,7 @@ V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保�
   - V33 `HostSignV25/LCOnDevicePairing.swift`（本机远程配对，借鉴/抽取自
     `AutoSign/Services/OnDevicePairingService.swift`，去掉其账号/签名依赖，
     成功后自动导入远程配对槽）
-- 未搬：ID 登录/签名账号、AFC 安装、misagent 描述文件、Gnoix 官方 Anisette 节点。
+- 未搬：ID 登录/签名账号、misagent 描述文件、OpenSSL Lockdown 安装引擎、Gnoix 官方 Anisette 节点。
 
 ## idevice (jkcoxson) — MIT
 - 上游：https://github.com/jkcoxson/idevice
