@@ -371,14 +371,13 @@ struct LCRSDSection: View {
 // 不记 UDID/票据），失败带真实错误（errno/服务错误文案）。
 //
 // V51（真机 V50：Surge 已连持有→开飞行→持有连接死→自动
-// 回退「飞行里建连接」探全 errno 51 死循环）：状态机只前进
-// 或停当前步等用户重试/取消，绝不自动回退。持有连接飞行中
-// 死了前进到 airplaneWiFi 步：保持飞行、把 Wi-Fi 重新打开
-// （飞行+Wi-Fi 开，Surge 这类回环才可能重新建立）再探一次；
-// 仍不行停步明说这类回环软件飞行下建不了，切 LocalDevVPN
-// 或连 Wi-Fi，不假装都能通。LocalDevVPN 飞行里建连接的旧
-// 顺序保留为用户手动选择（tunnelUp），探不到停步等重试或
-// 前进 Wi-Fi 步，不再每秒死探。
+// 回退「飞行里建连接」探全 errno 51 死循环；用户定流量不
+// 重开 Wi-Fi）：蜂窝+隧道已开先直接建连接试（不飞行），
+// Surge reflect 蜂窝有网时回环可能直接通，直连通跳过飞行
+// 全程直接继续；直连不通停步明说，Surge 类飞行也建不了，
+// 换 LocalDevVPN 才走飞行流程（用户手动选旧顺序 tunnelUp）。
+// 状态机只前进或停当前步等用户重试/取消，绝不自动回退、
+// 不每秒死探、不引导重开 Wi-Fi。
 
 import Network
 import Darwin
@@ -392,7 +391,6 @@ final class LCCellularGuide: ObservableObject {
         case tunnelFirst // V50: 有网时先连隧道并持有（Surge reflect 飞行中建不了）
         case airplaneOn
         case tunnelUp    // 飞行中探测+建立并持有真实连接（用户手动选旧顺序）
-        case airplaneWiFi // V51: 持有连接飞行中死了，保持飞行打开 Wi-Fi 再探
         case airplaneOff
         case tunnelHold  // 关飞行后只验已持有连接存活，不新探
     }
@@ -603,10 +601,23 @@ final class LCCellularGuide: ObservableObject {
                 } else if oldOrderChosen {
                     setStep(.tunnelUp)
                 } else {
-                    enterAirplaneWiFi(reason: "还没持有连接就开了飞行模式")
+                    enterStoppedFailure(
+                        "还没连上隧道就开了飞行模式。Surge 这类回环飞行下建不了连接：关飞行回蜂窝先直连试，或点「改飞行里建连接」用 LocalDevVPN，或取消连 Wi-Fi。")
                 }
+            } else if !(await establishHeldConnection(successStep: .airplaneOn)) {
+                // V51 用户定：蜂窝+隧道已开先直接建连接试，不飞行；
+                // 直连通跳过飞行全程（airplaneOn 步只验存活后
+                // 关飞行——见下，实际直连成功直接放行）。直连
+                // 不通停步明说，不引导重开 Wi-Fi。
+                enterStoppedFailure(
+                    "蜂窝下直连隧道没通。确认隧道软件已打开连上（Surge 回环规则 10.7.0.1 = reflect 还在）点「重新检测」再试；"
+                    + "Surge 这类回环直连不通、飞行下也建不了，换 LocalDevVPN 点「改飞行里建连接」，或取消连 Wi-Fi。")
             } else {
-                _ = await establishHeldConnection(successStep: .airplaneOn)
+                // 直连已建立并持有：跳过飞行全程，直接继续。
+                LCV22LogWrite(
+                    "蜂窝模式引导：蜂窝直连隧道已建立并持有，跳过飞行流程，继续\(actionName)",
+                    category: .jit)
+                finish(true)
             }
         case .airplaneOn:
             if onWiFi {
@@ -617,9 +628,10 @@ final class LCCellularGuide: ObservableObject {
                 } else if oldOrderChosen {
                     setStep(.tunnelUp)
                 } else {
-                    // V51: 持有连接飞行中死了（Surge 真机）：
-                    // 前进 Wi-Fi 步，不回退飞行里死探。
-                    enterAirplaneWiFi(reason: "持有连接在飞行模式下已断")
+                    // V51: 持有连接飞行中死了（Surge 真机）：停步
+                    // 明说，不回退飞行里死探、不引导重开 Wi-Fi。
+                    enterStoppedFailure(
+                        "隧道连接在飞行模式下断了，Surge 这类回环飞行下建不了新连接。关飞行回蜂窝直连重试，或点「改飞行里建连接」换 LocalDevVPN，或取消连 Wi-Fi。")
                 }
             }
         case .tunnelUp:
@@ -637,32 +649,7 @@ final class LCCellularGuide: ObservableObject {
                 // Wi-Fi 步，不每秒死探。
                 enterStoppedFailure(
                     "飞行中没探到隧道。确认 LocalDevVPN 已打开连上，点「重新检测」再探；"
-                    + "Surge 这类回环飞行下建不了，点「打开 Wi-Fi 再试」，或取消切 LocalDevVPN / 连 Wi-Fi。")
-            }
-        case .airplaneWiFi:
-            // V51: 保持飞行、Wi-Fi 重新打开后才探。Wi-Fi 接口
-            // 没起来就停步等用户操作，不探、不循环。
-            if CellularNetworkChecker.isWiFiInterfaceActive() {
-                if await establishHeldConnection(successStep: .airplaneOff) {
-                    // Wi-Fi 已开且隧道持有建立：直接继续原任务，
-                    // 用户之后关飞行恢复蜂窝不影响已持有连接复用
-                    // （入口会再验存活）。
-                    LCV22LogWrite(
-                        "蜂窝模式引导：飞行+Wi-Fi 下隧道已建立并持有，继续\(actionName)",
-                        category: .jit)
-                    finish(true)
-                } else {
-                    enterStoppedFailure(
-                        "飞行模式下打开 Wi-Fi 后仍探不到隧道：这类回环软件（Surge 等）飞行下建不了连接。"
-                        + "切 LocalDevVPN（飞行里能建）或连上 Wi-Fi 再来，或点「重新检测」重试。")
-                }
-            } else if onCellular {
-                // 用户关了飞行恢复蜂窝：停步明说，不回退重走。
-                logFailureOnce(
-                    signature: "airplaneWiFi-cellular",
-                    message: "蜂窝模式引导：飞行已关蜂窝恢复，停当前步等用户决定")
-                enterStoppedFailure(
-                    "飞行模式已关闭、蜂窝恢复了，隧道还没连上。重新打开飞行模式后点「重新检测」，或取消后连 Wi-Fi / 切 LocalDevVPN。")
+                    + "Surge 这类回环飞行下建不了，换 LocalDevVPN 或取消连 Wi-Fi。")
             }
         case .airplaneOff:
             if onCellular || onWiFi {
@@ -679,15 +666,6 @@ final class LCCellularGuide: ObservableObject {
         case .tunnelHold:
             await checkHold()
         }
-    }
-
-    /// V51: 前进到飞行+Wi-Fi 步（只前进，不回退）。
-    private func enterAirplaneWiFi(reason: String) {
-        lastProbeReport = ""
-        LCV22LogWrite(
-            "蜂窝模式引导：\(reason)，前进到保持飞行打开 Wi-Fi 再探",
-            category: .jit, level: .warning)
-        setStep(.airplaneWiFi)
     }
 
     /// V51: 停当前步等用户重试/前进/取消，poll 不再自动重探。
@@ -862,8 +840,8 @@ final class LCCellularGuide: ObservableObject {
             lastProbeReport = "已探：" + failures.joined(separator: "；")
                 + "。\n" + Self.interfaceSnapshot() + "。"
                 + (step == .tunnelFirst
-                    ? "\n先别开飞行模式：打开隧道软件（Surge / LocalDevVPN）连上再回来等自动检测；Surge 另确认回环规则 10.7.0.1 = reflect 还在。一直探不到可点「改飞行里建连接」走旧顺序。"
-                    : "\n隧道软件在飞行模式下常被系统断开：去隧道软件重新打开开关（保持飞行模式；Surge 另确认回环规则 10.7.0.1 = reflect 还在），再点「重新检测」。Surge 这类回环飞行下建不了，可点「打开 Wi-Fi 再试」。")
+                    ? "\n先别开飞行模式：打开隧道软件（Surge / LocalDevVPN）连上再回来等自动检测；Surge 另确认回环规则 10.7.0.1 = reflect 还在。直连不通可点「改飞行里建连接」换 LocalDevVPN 走飞行流程。"
+                    : "\n隧道软件在飞行模式下常被系统断开：去隧道软件重新打开开关（保持飞行模式；Surge 另确认回环规则 10.7.0.1 = reflect 还在），再点「重新检测」。Surge 这类回环飞行下建不了，换 LocalDevVPN 或连 Wi-Fi。")
             logFailureOnce(
                 signature: "probe-\(failures.joined(separator: ";"))",
                 message: "蜂窝模式引导：飞行中探测隧道未通（"
@@ -1133,10 +1111,9 @@ final class LCCellularGuide: ObservableObject {
     private var stepTitle: String {
         switch step {
         case .confirm: return "蜂窝模式：\(actionName)"
-        case .tunnelFirst: return "第 1 步：先连上隧道"
+        case .tunnelFirst: return "第 1 步：蜂窝直连隧道"
         case .airplaneOn: return "第 2 步：打开飞行模式"
         case .tunnelUp: return "第 2 步：连上隧道（飞行中）"
-        case .airplaneWiFi: return "第 3 步：保持飞行，打开 Wi-Fi"
         case .airplaneOff: return "第 3 步：关闭飞行模式"
         case .tunnelHold:
             return holdFailure == nil ? "正在确认隧道" : "隧道没保住"
@@ -1146,12 +1123,14 @@ final class LCCellularGuide: ObservableObject {
     private var stepMessage: String {
         switch step {
         case .confirm:
-            return "现在用的是蜂窝流量，隧道还没连上。\(actionName)需要先连上隧道并持有连接、再开飞行模式、最后关飞行恢复蜂窝（连接保住就能继续）。点「开始」才引导，不会自动开始。"
+            return "现在用的是蜂窝流量。先打开隧道软件连上，点「开始」直接试连隧道：通了不用飞行模式直接继续；直连不通再走飞行流程（LocalDevVPN 类），Surge 类飞行下建不了会明说。不会自动开始。"
         case .tunnelFirst:
-            let base = "先别开飞行模式。打开隧道软件（Surge 回环 / LocalDevVPN 都行）连上，正在建立并持有隧道连接…"
+            if let stoppedFailure { return stoppedFailure + (lastProbeReport.isEmpty ? "" : "\n\n" + lastProbeReport) }
+            let base = "不用开飞行模式。打开隧道软件（Surge 回环 / LocalDevVPN 都行）连上，正在蜂窝直连并持有隧道连接，通了直接继续…"
             return lastProbeReport.isEmpty
                 ? base : base + "\n\n" + lastProbeReport
         case .airplaneOn:
+            if let stoppedFailure { return stoppedFailure }
             return heldConnectionAlive().alive
                 ? "隧道连接已建立并持有。在控制中心手动打开飞行模式，检测到断开自动下一步。"
                 : "在控制中心手动打开飞行模式。检测到断开自动下一步。"
@@ -1163,9 +1142,6 @@ final class LCCellularGuide: ObservableObject {
             let base = "保持飞行模式，打开 LocalDevVPN 连上，正在建立并持有隧道连接…"
             return lastProbeReport.isEmpty
                 ? base : base + "\n\n" + lastProbeReport
-        case .airplaneWiFi:
-            if let stoppedFailure { return stoppedFailure + (lastProbeReport.isEmpty ? "" : "\n\n" + lastProbeReport) }
-            return "隧道连接在飞行模式下断了，这类回环软件（Surge 等）飞行下建不了新连接。保持飞行模式，在控制中心把 Wi-Fi 重新打开（飞行+Wi-Fi 同时开），检测到 Wi-Fi 自动再探隧道；探通就继续。探不通就切 LocalDevVPN 或连 Wi-Fi，不硬等。"
         case .airplaneOff:
             return "隧道连接已建立并持有。手动关闭飞行模式恢复蜂窝，确认持有连接还活着就自动继续。"
         case .tunnelHold:
@@ -1176,9 +1152,9 @@ final class LCCellularGuide: ObservableObject {
 
     private var buttonKind: String {
         if step == .confirm { return "confirm" }
-        if step == .tunnelFirst { return "tunnelFirst" }
         if holdFailure != nil { return "holdFailure" }
         if stoppedFailure != nil { return "stopped-\(step)" }
+        if step == .tunnelFirst { return "tunnelFirst" }
         return "normal"
     }
 
@@ -1220,8 +1196,8 @@ final class LCCellularGuide: ObservableObject {
                 self?.retryFromHoldFailure()
             })
         } else {
-            if step == .tunnelFirst {
-                // 旧顺序兜底：LocalDevVPN 飞行里能建连接。
+            if step == .tunnelFirst || stoppedFailure != nil {
+                // 旧顺序兜底：LocalDevVPN 飞行里能建连接（用户手动选）。
                 controller.addAction(UIAlertAction(
                     title: "改飞行里建连接",
                     style: .default) { [weak self] _ in
@@ -1229,17 +1205,10 @@ final class LCCellularGuide: ObservableObject {
                     self?.presentedButtonKind = nil
                     self?.lastProbeReport = ""
                     self?.oldOrderChosen = true
-                    self?.setStep(.airplaneOn)
-                })
-            }
-            if step == .tunnelUp, stoppedFailure != nil {
-                controller.addAction(UIAlertAction(
-                    title: "打开 Wi-Fi 再试",
-                    style: .default) { [weak self] _ in
-                    self?.alert = nil
-                    self?.presentedButtonKind = nil
                     self?.stoppedFailure = nil
-                    self?.enterAirplaneWiFi(reason: "飞行里建连接探不到，用户选择打开 Wi-Fi 再试")
+                    // 已在飞行中直接建连接；还在蜂窝先开飞行。
+                    self?.setStep(self?.path.status != .satisfied
+                        ? .tunnelUp : .airplaneOn)
                 })
             }
             controller.addAction(UIAlertAction(
