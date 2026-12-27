@@ -16,7 +16,10 @@ test -f "$APP_DIR/Frameworks/IDevice.framework/IDevice"
 # V39: 官方插件通用依赖 OpenSSL.framework（Vendor/ 预编译 arm64，
 # Apache-2.0，照 IDevice 方式打包拷入；插件 @rpath 依赖可解析）
 rm -rf "$APP_DIR/Frameworks/OpenSSL.framework"
-cp -R "$(cd "$(dirname "$0")/.." && pwd)/Vendor/OpenSSL.framework" "$APP_DIR/Frameworks/OpenSSL.framework"
+# -P 保符号链接（Headers/openssl 链回 Headers，cp -R 跟随会递归膨胀）；
+# 运行时不需要 Headers/Modules，直接剥掉瘦身。
+cp -RP "$(cd "$(dirname "$0")/.." && pwd)/Vendor/OpenSSL.framework" "$APP_DIR/Frameworks/OpenSSL.framework"
+rm -rf "$APP_DIR/Frameworks/OpenSSL.framework/Headers" "$APP_DIR/Frameworks/OpenSSL.framework/Modules"
 # V39: 通用依赖齐全性校验，缺一即打包失败不交付
 for fw in GnoixPluginKit Kingfisher ZIPFoundation OpenSSL IDevice; do
   test -f "$APP_DIR/Frameworks/$fw.framework/$fw" || { echo "missing Frameworks/$fw.framework"; exit 1; }
