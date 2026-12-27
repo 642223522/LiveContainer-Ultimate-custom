@@ -100,7 +100,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var openedExtensionID: String? = nil
     @State private var uninstallTarget: LCAppModel?
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
-    @State private var jitReachable = false
+    /// 经典模式内置 JIT attach 已失败：弹窗按钮改「无 JIT 启动」明说。
+    @State private var jitAttachFailed = false
     
     @State private var isViewAppeared = false
     
@@ -568,7 +569,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 // 源 / 网格·列表 / 添加 stay top-right too.
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 18) {
-                        Button { showJIT = true } label: { LCV22BoltIcon(isReachable: jitReachable).frame(width: 22, height: 22) }
+                        Button { showJIT = true } label: { LCV22BoltIcon().frame(width: 22, height: 22) }
                             .accessibilityLabel("JIT")
                         // V35: 扩展入口在 ⚡️ 和补丁模块中间
                         Button { showExtensions = true } label: {
@@ -808,7 +809,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $showPatches) { LCTweaksView() }
         .sheet(isPresented: $showExtensions) { LCExtensionsView() }
         .sheet(isPresented: $categoryManagePresent) { LCCategoryManageView() }
-        .sheet(isPresented: $showJIT, onDismiss: { updateJITReachable() }) { NavigationView { LCV22JITPageView() } }
+        .sheet(isPresented: $showJIT) { NavigationView { LCV22JITPageView() } }
 
     }
     
@@ -847,7 +848,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     Button {
                         jitAlert.close(result: true)
                     } label: {
-                        Text("lc.appBanner.jitLaunchNow".loc)
+                        Text(jitAttachFailed ? "无 JIT 启动" : "lc.appBanner.jitLaunchNow".loc)
                     }
                 }
             }
@@ -861,15 +862,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         await openWebView(urlString: urlToOpen)
         
     }
-    func updateJITReachable() {
-        _ = JITEnablerType.resolved
-        jitReachable = ["stikjit://", "stosdebug://", "sidestore://"].contains { scheme in
-            URL(string: scheme).map { UIApplication.shared.canOpenURL($0) } ?? false
-        }
-    }
-
     func onAppear() {
-        updateJITReachable()
         for app in sharedModel.apps {
             app.delegate = self
         }
@@ -1449,15 +1442,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     func jitLaunch(withScript script: String, appName: String, classicMode: UInt) async {
         await MainActor.run {
             jitLog = ""
+            jitAttachFailed = false
         }
         let enableJITTask = Task {
-            
-            let _ = await LCUtils.askForJIT(withScript: script, appName: appName, classicMode: classicMode) { newMsg in
+            let ok = await LCUtils.askForJIT(withScript: script, appName: appName, classicMode: classicMode) { newMsg in
                 Task { await MainActor.run {
                     self.jitLog += "\(newMsg)\n"
                 }}
             }
-            _ = JITEnablerType.resolved
+            // 内置 JIT 的 askForJIT 返回真 attach 结果，失败不许丢：
+            // 弹窗按钮变「无 JIT 启动」+ 日志明说。外部启动器返回
+            // false 是「已跳外部、等手动确认」的既有口径，不算失败。
+            if !ok, JITEnablerType.resolved == .BuiltInScript {
+                LCV22LogWrite("经典模式内置 JIT attach 失败，弹窗改为无 JIT 启动（\(appName)）",
+                              category: .jit, level: .warning)
+                await MainActor.run {
+                    self.jitAttachFailed = true
+                    self.jitLog += "内置 JIT attach 失败：点右上角「无 JIT 启动」将不带 JIT 启动客人。\n"
+                }
+            }
         }
         guard let result = await jitAlert.open(), result else {
             UserDefaults.standard.removeObject(forKey: "selected")
@@ -1475,6 +1478,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             
             do {
                 let jitEnabler = JITEnablerType.resolved
+                // 多任务 pid 路径只有内置 JIT / StikDebug / StosDebug
+                // 有 pid 参数口径；其余启动器明确报错，不猜参数、
+                // 不静默落 stikjit://。
+                if jitEnabler == .SideStore || jitEnabler == .JITStreamerEBLegacy
+                    || jitEnabler == .SideJITServer {
+                    errorInfo = "启动器 \(jitEnabler.displayName) 不支持多任务（pid）JIT：请在 ⚡️ 页换内置 JIT / StikDebug / StosDebug，或用经典模式启动。"
+                    errorShow = true
+                    LCV22LogWrite("多任务 JIT 失败：启动器 \(jitEnabler.displayName) 不支持 pid 路径",
+                                  category: .jit, level: .warning)
+                    return
+                }
                 if jitEnabler == .StosDebug || jitEnabler == .StosDebugLC {
                     let encoded = encodedData.map { "&script=\($0)" } ?? ""
                     if jitEnabler == .StosDebugLC {
@@ -1497,18 +1511,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                     return
                 }
-                
-                // V24: script already resolved by LCAppModel
-                // (per-app, else ⚡️); empty hand-off resolves here.
-                let effectiveScript = (script?.isEmpty == false)
-                    ? (script ?? "")
-                    : LCV24ResolvedJITScript(perAppID: nil, localBase64: nil).base64
-                // V28: 内置 JIT + 远程配对 = 宿主内 RSD attach 客人 pid。
-                if jitEnabler == .BuiltInScript,
-                   LCRSDJITManager.shared.hasRemotePairing {
+
+                // 内置 JIT = 宿主内 RSD attach 客人 pid，不带脚本；
+                // 没配对直接报错，不许静默落 stikjit://。
+                if jitEnabler == .BuiltInScript {
+                    guard LCRSDJITManager.shared.hasRemotePairing else {
+                        errorInfo = "内置 JIT 还没导入配对文件：先去设置导入经典/远程配对（任一），再带 JIT 启动。"
+                        errorShow = true
+                        LCV22LogWrite("多任务 JIT 失败：内置 JIT 无配对，未导入配对文件",
+                                      category: .pairing, level: .warning)
+                        return
+                    }
                     Task {
-                        let ok = await LCRSDJITManager.shared.attach(
-                            pid: pid, scriptBase64: effectiveScript)
+                        let ok = await LCRSDJITManager.shared.attach(pid: pid)
                         if !ok {
                             await MainActor.run {
                                 errorInfo = "JIT attach 失败：\(LCRSDJITManager.shared.state.label)"
@@ -1518,6 +1533,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                     return
                 }
+                // 只剩 StikDebug/StikDebugLC：脚本在此生效。V24:
+                // script already resolved by LCAppModel (per-app,
+                // else ⚡️); empty hand-off resolves here.
+                let effectiveScript = (script?.isEmpty == false)
+                    ? (script ?? "")
+                    : LCV24ResolvedJITScript(perAppID: nil, localBase64: nil).base64
                 var components = URLComponents()
                 components.scheme = "stikjit"
                 components.host = "enable-jit"
@@ -1527,7 +1548,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     queryItems.append(URLQueryItem(name: "script-data", value: effectiveScript))
                 }
                 components.queryItems = queryItems
-                LCV22LogWrite("JIT 启动（PID \(pid)）：script-data \(effectiveScript.count) 字符，经内置 JIT attach 客人进程（启动器 \(jitEnabler.displayName)）", category: .jit)
+                LCV22LogWrite("JIT 启动（PID \(pid)）：script-data \(effectiveScript.count) 字符，经 StikDebug attach 客人进程（启动器 \(jitEnabler.displayName)）", category: .jit)
                 if let url = components.url {
                     if jitEnabler == .StikJITLC {
                         if let app = sharedModel.apps.first(where: { app in

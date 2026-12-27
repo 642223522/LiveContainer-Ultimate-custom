@@ -39,6 +39,13 @@ struct LCAppSettingsView: View {
     @State private var selectUnusedContainerSheetShow = false
     
     @EnvironmentObject private var sharedModel : SharedModel
+
+    /// 当前 JIT 启动器（⚡️页选的）：内置 JIT 不执行脚本，
+    /// 每 app 脚本 picker 随之禁用。resolved 会把缺省/失效的
+    /// SideJITServer 迁到内置 JIT，与启动分发同一口径。
+    private var isBuiltInJITLauncher: Bool {
+        JITEnablerType.resolved == .BuiltInScript
+    }
     
     init(model: LCAppModel) {
         self.appInfo = model.appInfo
@@ -174,6 +181,7 @@ struct LCAppSettingsView: View {
                     } label: {
                         Text("JIT 脚本")
                     }
+                    .disabled(isBuiltInJITLauncher)
                     if model.jitLaunchScriptID == "local-file" {
                         HStack {
                             Text(model.jitLaunchScriptJs?.isEmpty == false
@@ -215,6 +223,7 @@ struct LCAppSettingsView: View {
                                 presenter?.present(picker, animated: true)
                             }
                         }
+                        .disabled(isBuiltInJITLauncher)
                     }
                 }
                 if model.uiIs32bit {
@@ -229,7 +238,9 @@ struct LCAppSettingsView: View {
                 }
             } footer: {
                     Text("lc.appSettings.launchWithJitDesc".loc
-                         + "\n默认跟随 ⚡️ 选中的脚本，启动时 attach 到客人进程执行。")
+                         + (isBuiltInJITLauncher
+                            ? "\n当前启动器是内置 JIT：脚本不执行，脚本选择已禁用。脚本仅在启动器为 StikDebug / StosDebug（含另一个缝合怪版）时生效。"
+                            : "\n默认跟随 ⚡️ 选中的脚本，启动时交给 StikDebug / StosDebug attach 到客人进程执行；内置 JIT 不执行脚本。"))
             }
 
             Section {

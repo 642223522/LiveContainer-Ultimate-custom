@@ -51,7 +51,15 @@ final class LCRSDJITManager: ObservableObject {
     @Published private(set) var lastLog: String = ""
 
     private var mounted = false
-    private var attachedPid: Int?
+    /// 多任务可同时 attach 多个客人 pid，逐个记、逐个停。
+    private var attachedPids: Set<Int> = []
+    /// 隧道 iOS 版本（connect/mount 成功时记，DDI 缓存删除退回
+    /// connected 时复用，不瞎编）。
+    private var tunnelVersion: String?
+    /// 失效代次：只在 disconnect/删 DDI 缓存时自增；操作开始时
+    /// 捕获，期间被断开/删缓存，完成结果对不上代次就丢弃、不
+    /// 覆盖新状态。并发 attach 多个 pid 同代次，互不失效。
+    private var generation = 0
     /// 引擎单例 init 会启 Bonjour 发现器——没连过就绝不触碰它。
     private var engineTouched = false
     /// 引擎阻塞调用（ensureConnected/enableJIT/TXM attach）都在这条队列跑。
@@ -66,15 +74,14 @@ final class LCRSDJITManager: ObservableObject {
     var hasRemotePairing: Bool { LCPairingManager.shared.isImported }
     var hasAnyPairing: Bool { hasRemotePairing }
 
-    /// 按需连接：页面/图标出现绝不检测、绝不连（V28 自动连崩宿主的教训）。
-    func refreshIfStale() async {}
-
     // MARK: - 连接 / 挂载 / attach
 
     @discardableResult
     func connect() async -> Bool {
         if isConnected { return true }
         if state == .connecting || state == .mounting { return false }
+        if case .attaching = state { return false }
+        let gen = generation
         guard SideFFI.isIDeviceLoaded else {
             state = .failed("IDevice.framework 未加载（打包缺失），内置 JIT 不可用")
             LCV22LogWrite("JIT 不可用：IDevice.framework 未加载", category: .jit, level: .error)
@@ -99,8 +106,10 @@ final class LCRSDJITManager: ObservableObject {
                 }
             }
         }
+        guard gen == generation else { return false }
         switch result {
         case .success(let version):
+            tunnelVersion = version
             state = .connected(version: version)
             LCV22LogWrite("JIT 隧道已通（idevice 引擎，iOS \(version)）", category: .jit)
             return true
@@ -113,7 +122,14 @@ final class LCRSDJITManager: ObservableObject {
 
     @discardableResult
     func mountDDI() async -> Bool {
-        if mounted { return true }
+        if mounted {
+            // 早退也同步状态：mounted 标记在、state 却停在
+            // connected/failed 时 UI 会谎报未挂载。
+            state = .mounted
+            LCDDIManager.shared.markMountedExternally()
+            return true
+        }
+        let gen = generation
         guard SideFFI.isIDeviceLoaded else {
             state = .failed("IDevice.framework 未加载（打包缺失），内置 JIT 不可用")
             LCV22LogWrite("JIT 不可用：IDevice.framework 未加载", category: .jit, level: .error)
@@ -130,27 +146,32 @@ final class LCRSDJITManager: ObservableObject {
             // Gnoix DDI 管理器：先查已挂载，未挂则下载（Cryptex/Personalized
             // 按系统选）再经隧道挂载；与既有 DDI 缓存同目录。
             try await GnoixDeveloperDiskImageManager.shared.ensureMounted(pairing: pairing)
+            guard gen == generation else { return false }
             mounted = true
+            let v = ProcessInfo.processInfo.operatingSystemVersion
+            tunnelVersion = "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"
             state = .mounted
             LCDDIManager.shared.markMountedExternally()
             LCV22LogWrite("DDI 已挂载（\(GnoixDDIImageVariant.forCurrentDevice().displayName)）",
                           category: .jit)
             return true
         } catch {
+            guard gen == generation else { return false }
             state = .failed("DDI 挂载失败：\(error.localizedDescription)")
             LCV22LogWrite("DDI 挂载失败：\(error.localizedDescription)", category: .jit)
             return false
         }
     }
 
-    /// 真 attach：挂 DDI → Gnoix 引擎 attach。
+    /// 真 attach：挂 DDI → Gnoix 引擎 attach。不带脚本：⚡️/每 app
+    /// 选的 JIT 脚本内置 attach 不执行，仅 StikDebug/StosDebug 生效
+    /// （入口已按启动器禁用，这里也不收脚本参数，免得假报执行）。
     /// - pid == 自身（经典模式）：enableJIT raw 自附加防死锁 + CS_DEBUGGED 轮询确认；
-    /// - 子进程（多任务）：TXM 常驻调试器 attach 后后台守护 brk 协议，
-    ///   脚本由客态经 brk #0x68/#0xf00d 注入运行时执行（Gnoix 口径），
-    ///   ⚡️ 选的 scriptBase64 不再宿主预执行（旧版预执行只是定义 commands 表）。
+    /// - 子进程（多任务）：TXM 常驻调试器 attach 后后台守护 brk 协议。
     @discardableResult
-    func attach(pid: Int, scriptBase64: String) async -> Bool {
+    func attach(pid: Int) async -> Bool {
         guard await mountDDI() else { return false }
+        let gen = generation
         guard let pairing = LCGnoixJITBridge.currentPairingFile() else {
             state = .failed("还没导入配对文件（经典/远程任一，设置里导入）")
             LCV22LogWrite("JIT 未连接：还没导入配对文件", category: .pairing, level: .warning)
@@ -182,10 +203,18 @@ final class LCRSDJITManager: ObservableObject {
                 cont.resume(returning: outcome)
             }
         }
+        guard gen == generation else {
+            // 已被 disconnect/换代：刚 attach 上的 TXM 会话没人记账，
+            // 立刻停掉，不留孤儿调试器。
+            if case .success = result, !isSelf {
+                SideRemoteInstallerService.shared.stopTXMDebuggerSession(pid: pid_t(pid))
+            }
+            return false
+        }
         switch result {
         case .success(let log):
             lastLog = log
-            attachedPid = pid
+            attachedPids.insert(pid)
             state = .attached(pid: pid)
             LCV22LogWrite("JIT attach pid \(pid) 成功（\(isSelf ? "自身" : "TXM 常驻")）",
                           category: .jit)
@@ -198,18 +227,42 @@ final class LCRSDJITManager: ObservableObject {
         }
     }
 
-    func disconnect() {
-        guard engineTouched else { state = .idle; return }
-        LCV22LogWrite("JIT 隧道已断开", category: .jit, level: .warning)
-        if let attachedPid, attachedPid != Int(getpid()) {
-            SideRemoteInstallerService.shared.stopTXMDebuggerSession(pid: pid_t(attachedPid))
-        }
-        attachedPid = nil
-        engineQueue.async {
-            SideRemoteInstallerService.shared.disconnect()
-        }
+    /// 断开并等引擎真断完才返回：重新检测 await 它之后再 connect，
+    /// 两步在同一条 engineQueue 上串行，不会新连接被旧 disconnect 掐掉。
+    func disconnect() async {
+        generation += 1
+        let pids = attachedPids
+        attachedPids = []
         mounted = false
         state = .idle
+        guard engineTouched else { return }
+        LCV22LogWrite("JIT 隧道已断开", category: .jit, level: .warning)
+        for pid in pids where pid != Int(getpid()) {
+            SideRemoteInstallerService.shared.stopTXMDebuggerSession(pid: pid_t(pid))
+        }
+        await withCheckedContinuation { (cont: CheckedContinuation<Void, Never>) in
+            engineQueue.async {
+                SideRemoteInstallerService.shared.disconnect()
+                cont.resume()
+            }
+        }
+    }
+
+    /// 本地 DDI 缓存被删：同步清掉已挂载标记，状态退回隧道已通
+    /// （attached 的客人不断，隧道不断；下次 attach 重新挂 DDI）。
+    func noteDDICacheDeleted() {
+        generation += 1
+        mounted = false
+        switch state {
+        case .mounted, .mounting, .connecting, .attaching:
+            // 在途操作已被上面的代次自增失效、完成结果会被丢弃，
+            // 这里必须给终态，不然 state 永远停在进行中。
+            let v = ProcessInfo.processInfo.operatingSystemVersion
+            state = .connected(version: tunnelVersion
+                ?? "\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)")
+        default:
+            break
+        }
     }
 }
 
@@ -237,7 +290,7 @@ struct LCRSDSection: View {
             if pairing.isImported {
                 Button(rsd.isConnected ? "重新检测隧道" : "连接隧道") {
                     Task {
-                        if rsd.isConnected { rsd.disconnect() }
+                        if rsd.isConnected { await rsd.disconnect() }
                         _ = await rsd.connect()
                     }
                 }

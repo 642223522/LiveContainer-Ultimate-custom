@@ -467,21 +467,6 @@ private struct LCV22PHPicker: UIViewControllerRepresentable {
 
 // MARK: - Container header
 
-/// Scope chips shown under the container search field.
-enum LCV22ContainerScope: String, CaseIterable, Identifiable {
-    case all, shared, local
-
-    var id: String { rawValue }
-
-    var title: String {
-        switch self {
-        case .all: return LCV23T("全部", "全部", "All")
-        case .shared: return LCV23T("共享", "共享", "Shared")
-        case .local: return LCV23T("本地", "本地", "Local")
-        }
-    }
-}
-
 /// Container header: search field only (V33: big 容器 title + count
 /// deleted — nav bar already says 容器, footer already shows count).
 /// Content-area UI only; navigation-bar actions stay system
@@ -674,16 +659,10 @@ struct LCV22LanguageView: View {
 
 // MARK: - V22 custom lightning icon + JIT page
 struct LCV22BoltIcon: View {
-    /// V27: kept for call-site compatibility only. The caller fed it
-    /// canOpenURL(stikjit/stosdebug/sidestore), so it glowed with no
-    /// pairing at all. Glow now self-detects: only when the channel
-    /// is truly live (经典凭证 + 直连/VPN 回环任一口通，见
-    /// LCPairingManager.isChannelLive). Appearing triggers a stale
-    /// check (>30s) so the icon reflects reality without manual taps.
-    var isReachable: Bool = false
-    @ObservedObject private var pairing = LCPairingManager.shared
+    /// 发光只认内置 JIT 隧道真连上（rsd.isConnected）；图标出现
+    /// 零检测零连接，探口/canOpenURL 都不算。
     @ObservedObject private var rsd = LCRSDJITManager.shared
-    private var glow: Bool { rsd.isConnected } // V30: 发光只认隧道真连上，探口不算
+    private var glow: Bool { rsd.isConnected }
     var body: some View {
         GeometryReader { geo in
             let w = geo.size.width, h = geo.size.height
@@ -700,8 +679,7 @@ struct LCV22BoltIcon: View {
             .shadow(color: glow ? Color.orange.opacity(0.8) : Color.clear, radius: glow ? 6 : 0, x: 0, y: 1)
             .opacity(glow ? 1 : 0.55)
         }
-        .accessibilityLabel(glow ? "JIT，通道已通" : "JIT，通道未通")
-        // V30: 图标出现零检测零连接（探口也不做）；发光只读隧道真连状态。
+        .accessibilityLabel(glow ? "JIT，隧道已连" : "JIT，隧道未连")
     }
 }
 
@@ -718,7 +696,11 @@ struct LCV22JITPageView: View {
                         Text(type.displayName).tag(type)
                     }
                 }
-            } header: { Text("JIT") }
+            } header: { Text("JIT") } footer: {
+                Text("多任务（pid）JIT 只支持内置 JIT、StikDebug、StosDebug（含另一个缝合怪版）；"
+                    + "SideStore、JitStreamer-EB、SideJITServer 不支持多任务，选了会在多任务启动时直接报错，"
+                    + "不会偷偷改走 StikDebug。")
+            }
             Section {
                 NavigationLink { LCV22JITScriptsView() } label: {
                     HStack {
@@ -729,6 +711,13 @@ struct LCV22JITPageView: View {
                             .lineLimit(1)
                     }
                 }
+                // 内置 JIT attach 不执行脚本：入口禁用明说，
+                // 不让用户选了以为生效。
+                .disabled(jitEnabler == .BuiltInScript)
+            } footer: {
+                Text(jitEnabler == .BuiltInScript
+                     ? "当前启动器是内置 JIT：脚本不执行，脚本入口已禁用。脚本仅在启动器为 StikDebug / StosDebug（含另一个缝合怪版）时生效。"
+                     : "脚本仅在启动器为 StikDebug / StosDebug（含另一个缝合怪版）时生效；内置 JIT 不执行脚本。")
             }
             // V24: patches do NOT live in the ⚡️ page — they are
             // the top-toolbar module next to ⚡️.

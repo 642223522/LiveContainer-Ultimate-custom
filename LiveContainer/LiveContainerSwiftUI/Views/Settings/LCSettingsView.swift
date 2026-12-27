@@ -29,7 +29,7 @@ enum JITEnablerType : Int, CaseIterable, Identifiable {
         case .SideStore: "SideStore"
         case .JITStreamerEBLegacy: "JitStreamer-EB (Relaunch)"
         case .SideJITServer: "SideJITServer/JITStreamer 2.0"
-        case .BuiltInScript: "内置 JIT（脚本）"
+        case .BuiltInScript: "内置 JIT"
         }
     }
 
