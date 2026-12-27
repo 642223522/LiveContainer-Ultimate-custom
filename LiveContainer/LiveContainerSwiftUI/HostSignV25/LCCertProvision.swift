@@ -34,6 +34,7 @@ enum LCCertProvisioner {
             if let local = localIdentity(expectedTeamID: team.id) {
                 LCV22LogWrite("证书确保：门户证书列表拉取失败，复用本机已有证书",
                               category: .signing, level: .warning)
+                syncToJITLessStorage(local)
                 return local
             }
             throw error
@@ -46,6 +47,7 @@ enum LCCertProvisioner {
            let listed = certs.first(where: { normalizedSerial($0.serial) == normalizedSerial(serial) }),
            (listed.expiry ?? .distantFuture) > Date() {
             LCV22LogWrite("证书确保：复用本机已有证书", category: .signing)
+            syncToJITLessStorage(local)
             return local
         }
 
@@ -76,6 +78,17 @@ enum LCCertProvisioner {
         LCV22LogWrite("证书确保：新证书已生成并存入签名存储（团队现有 \(refreshed.count) 张）",
                       category: .signing)
         return identity
+    }
+
+    /// V45: 登录证书自动同步到免 JIT 存储（LCCertificateData
+    /// 一套），免 JIT 模式直接识别同一张，不用再手动导入。
+    static func syncToJITLessStorage(_ identity: LCDevSigningIdentity) {
+        LCKeychain.write(identity.p12Data, account: "host.certificate.p12")
+        LCKeychain.write(Data(identity.password.utf8), account: "host.certificate.password")
+        LCUtils.appGroupUserDefault.set(identity.p12Data, forKey: "LCCertificateData")
+        LCUtils.appGroupUserDefault.set(identity.password, forKey: "LCCertificatePassword")
+        LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
+        UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
     }
 
     /// 登出清生成的私钥（按前缀枚举钥匙串条目）。

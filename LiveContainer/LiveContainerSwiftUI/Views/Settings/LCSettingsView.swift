@@ -96,45 +96,6 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
-                if sharedModel.multiLCStatus != 2 {
-                    Section{
-                        if !certificateDataFound {
-                            Button {
-                                Task{ await importCertificate() }
-                            } label: {
-                                Label("lc.settings.importCertificate".loc, systemImage: "checkmark.seal")
-                            }
-                        } else {
-                            Button {
-                                Task{ await removeCertificate() }
-                            } label: {
-                                Label("lc.settings.removeCertificate".loc, systemImage: "checkmark.seal")
-                            }
-                        }
-                        if store == .AltStore || store == .SideStore {
-                            Button {
-                                Task{ await importCertificateFromSideStore() }
-                            } label: {
-                                if certificateDataFound {
-                                    Label("lc.settings.refreshCertificateFromStore %@".localizeWithFormat(storeName), systemImage: "checkmark.seal")
-                                } else {
-                                    Label("lc.settings.importCertificateFromStore %@".localizeWithFormat(storeName), systemImage: "checkmark.seal")
-                                }
-                            }
-                        }
-                        
-                        NavigationLink {
-                            LCJITLessDiagnoseView()
-                        } label: {
-                            Label("lc.settings.jitlessDiagnose".loc, systemImage: "stethoscope")
-                        }
-
-                    } header: {
-                        Text("lc.settings.jitLess".loc)
-                    } footer: {
-                        Text(descText("lc.settings.jitLessDesc".loc))
-                    }
-                }
                 if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
                     Section{
                         NavigationLink {

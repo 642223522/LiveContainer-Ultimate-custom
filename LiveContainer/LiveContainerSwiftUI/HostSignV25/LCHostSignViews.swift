@@ -146,6 +146,8 @@ struct LCHostSignView: View {
                     }
                 }
             }
+            // V45：免 JIT 模式块从设置页移入 ID 块，证书自动同步。
+            LCJITLessSectionView()
             // V41：节点列表收进二级菜单，ID 页只留当前节点一行入口。
             Section {
                 NavigationLink {
@@ -1396,4 +1398,108 @@ private struct LCShareSheet: UIViewControllerRepresentable {
         UIActivityViewController(activityItems: items, applicationActivities: nil)
     }
     func updateUIViewController(_ controller: UIActivityViewController, context: Context) {}
+}
+
+// MARK: - 免 JIT 模式（V45 从设置页移入 ID 块）
+
+/// 免 JIT 证书与登录证书同一张：登录后自动生成/复用的证书由
+/// LCCertProvisioner 同步进 LCCertificateData 存储，这里直接
+/// 识别；手动导入别的证书入口保留在本块内。
+struct LCJITLessSectionView: View {
+    @State private var certificateDataFound = LCUtils.certificateData() != nil
+    @State private var errorShow = false
+    @State private var errorInfo = ""
+    @StateObject private var importAlert = YesNoHelper()
+    @StateObject private var removeAlert = YesNoHelper()
+    @StateObject private var importFileAlert = AlertHelper<URL>()
+    @StateObject private var importPasswordAlert = InputHelper()
+
+    var body: some View {
+        Section {
+            HStack {
+                Label("免 JIT 证书", systemImage: "checkmark.seal")
+                Spacer()
+                Text(certificateDataFound ? "已同步" : "未导入")
+                    .font(.subheadline)
+                    .foregroundColor(certificateDataFound ? .green : .secondary)
+            }
+            if certificateDataFound {
+                Button(role: .destructive) {
+                    Task { await removeCertificate() }
+                } label: {
+                    Label("lc.settings.removeCertificate".loc, systemImage: "trash")
+                }
+            }
+            Button {
+                Task { await importCertificate() }
+            } label: {
+                Label("lc.settings.importCertificate".loc, systemImage: "square.and.arrow.down")
+            }
+            NavigationLink {
+                LCJITLessDiagnoseView()
+            } label: {
+                Label("lc.settings.jitlessDiagnose".loc, systemImage: "stethoscope")
+            }
+        } header: {
+            Text("lc.settings.jitLess".loc)
+        } footer: {
+            Text("登录后生成的证书会自动同步到这里，免 JIT 模式直接用同一张，不用再手动导入。也可以手动导入别的证书。")
+        }
+        .onAppear { certificateDataFound = LCUtils.certificateData() != nil }
+        .alert("lc.common.error".loc, isPresented: $errorShow) {
+        } message: { Text(errorInfo) }
+        .alert("lc.settings.importCertificate".loc, isPresented: $importAlert.show) {
+            Button { importAlert.close(result: true) } label: { Text("lc.common.ok".loc) }
+            Button("lc.common.cancel".loc, role: .cancel) { importAlert.close(result: false) }
+        } message: { Text("lc.settings.importCertificateDesc".loc) }
+        .alert("lc.settings.removeCertificate".loc, isPresented: $removeAlert.show) {
+            Button(role: .destructive) { removeAlert.close(result: true) } label: { Text("lc.common.ok".loc) }
+            Button("lc.common.cancel".loc, role: .cancel) { removeAlert.close(result: false) }
+        } message: { Text("lc.settings.removeCertificateDesc".loc) }
+        .betterFileImporter(isPresented: $importFileAlert.show, types: [.p12], multiple: false, callback: { fileUrls in
+            importFileAlert.close(result: fileUrls[0])
+        }, onDismiss: { importFileAlert.close(result: nil) })
+        .textFieldAlert(
+            isPresented: $importPasswordAlert.show,
+            title: "lc.settings.importCertificateInputPassword".loc,
+            text: $importPasswordAlert.initVal,
+            placeholder: "",
+            action: { newText in importPasswordAlert.close(result: newText) },
+            actionCancel: { _ in
+                importPasswordAlert.close(result: nil)
+                importPasswordAlert.show = false
+            })
+    }
+
+    private func importCertificate() async {
+        guard let doImport = await importAlert.open(), doImport,
+              let certificateURL = await importFileAlert.open(),
+              let certificatePassword = await importPasswordAlert.open() else { return }
+        let certificateData: Data
+        do {
+            certificateData = try Data(contentsOf: certificateURL)
+        } catch {
+            errorInfo = error.localizedDescription
+            errorShow = true
+            return
+        }
+        guard let certTeamId = LCUtils.getCertTeamId(withKeyData: certificateData, password: certificatePassword),
+              certTeamId == LCSharedUtils.teamIdentifier() else {
+            errorInfo = "lc.settings.invalidCertError".loc
+            errorShow = true
+            return
+        }
+        LCCertProvisioner.syncToJITLessStorage(
+            LCDevSigningIdentity(p12Data: certificateData, password: certificatePassword, teamID: certTeamId))
+        certificateDataFound = true
+    }
+
+    private func removeCertificate() async {
+        guard let doRemove = await removeAlert.open(), doRemove else { return }
+        LCUtils.appGroupUserDefault.set(nil, forKey: "LCCertificateData")
+        LCUtils.appGroupUserDefault.set(nil, forKey: "LCCertificatePassword")
+        LCUtils.appGroupUserDefault.set(nil, forKey: "LCCertificateUpdateDate")
+        certificateDataFound = false
+        UserDefaults.standard.set(nil, forKey: "LCAppGroupID")
+    }
 }
