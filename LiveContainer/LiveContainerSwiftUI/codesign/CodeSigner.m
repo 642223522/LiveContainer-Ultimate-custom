@@ -218,6 +218,92 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
     }
 }
 
+
+/// 缝合怪 V43: wrap entitlements plist data in the FADE7171
+/// (CSMAGIC_ENTITLEMENTS) blob SecCodeSigner expects — same
+/// construction as adhocSignMachOAtPath. Already-wrapped data
+/// is passed through unchanged.
+static NSData *entitlementsBlob(NSData *entitlementData) {
+    if (!entitlementData.length) return nil;
+    if (entitlementData.length >= sizeof(uint32_t)) {
+        uint32_t magic;
+        [entitlementData getBytes:&magic length:sizeof(magic)];
+        if (magic == OSSwapHostToBigInt32(0xFADE7171)) return entitlementData;
+    }
+    uint32_t header[] = {OSSwapHostToBigInt32(0xFADE7171),
+                         OSSwapHostToBigInt32((uint32_t)(2 * sizeof(uint32_t) + entitlementData.length))};
+    NSMutableData *blob = [NSMutableData dataWithBytes:header length:sizeof(header)];
+    [blob appendData:entitlementData];
+    return blob;
+}
+
+/// 缝合怪 V43 desktop signing core. Reuses nestedMachOFiles
+/// (deepest-first), fixMachO, signFile/applySignature and
+/// copyPKCS12Identity; only the per-file parameters differ from
+/// the guest signFiles path (own identifier + entitlements
+/// instead of the host bundle ID with none).
+static void signBundleForDesktop(NSURL *appURL, NSData *data, NSString *password,
+                                 NSDictionary<NSString *, NSString *> *identifiers,
+                                 NSDictionary<NSString *, NSData *> *entitlements,
+                                 NSProgress *progress,
+                                 void (^completion)(BOOL, NSError *)) {
+    NSError *error;
+    NSArray<NSURL *> *files = nestedMachOFiles(appURL, &error);
+    if (!files.count) {
+        completion(NO, error ?: securityError(errSecCSNoMainExecutable, @"No Mach-O executables found"));
+        return;
+    }
+    SecIdentityRef identity = copyPKCS12Identity(data, password, &error);
+    if (!identity) {
+        completion(NO, error);
+        return;
+    }
+    id identityObject = CFBridgingRelease(identity);
+
+    // Key lookups by symlink-resolved path: the enumerator and
+    // the caller's constructed URLs may disagree on /var vs
+    // /private/var, which must not silently drop an identifier
+    // or entitlements entry.
+    NSMutableDictionary<NSString *, NSString *> *identifierByPath = [NSMutableDictionary dictionary];
+    for (NSString *path in identifiers) {
+        identifierByPath[[NSURL fileURLWithPath:path].URLByResolvingSymlinksInPath.path] = identifiers[path];
+    }
+    NSMutableDictionary<NSString *, NSData *> *entitlementsByPath = [NSMutableDictionary dictionary];
+    for (NSString *path in entitlements) {
+        entitlementsByPath[[NSURL fileURLWithPath:path].URLByResolvingSymlinksInPath.path] = entitlements[path];
+    }
+
+    progress.totalUnitCount = files.count;
+    NSMutableArray<NSString *> *failures = [NSMutableArray array];
+    for (NSURL *url in files) {
+        @autoreleasepool {
+            NSString *resolvedPath = url.URLByResolvingSymlinksInPath.path;
+            NSString *identifier = identifierByPath[resolvedPath] ?: url.lastPathComponent;
+            NSMutableDictionary *parameters = [@{
+                (__bridge id)kSecCodeSignerIdentity: identityObject,
+                (__bridge id)kSecCodeSignerIdentifier: identifier
+            } mutableCopy];
+            NSData *blob = entitlementsBlob(entitlementsByPath[resolvedPath]);
+            if (blob) {
+                parameters[(__bridge id)kSecCodeSignerEntitlements] = blob;
+            }
+            fixMachO(url);
+            NSError *fileError = signFile(url, parameters);
+            if (fileError) {
+                [failures addObject:[NSString stringWithFormat:@"%@: %@", url.path, fileError.localizedDescription]];
+            }
+            progress.completedUnitCount++;
+        }
+    }
+
+    if (failures.count) {
+        completion(NO, [NSError errorWithDomain:NSOSStatusErrorDomain code:errSecCSUnsigned
+                                        userInfo:@{NSLocalizedDescriptionKey: [failures componentsJoinedByString:@"\n"]}]);
+    } else {
+        completion(YES, nil);
+    }
+}
+
 @implementation SecuritySigner
 
 + (NSProgress *)signWithAppURL:(NSURL *)appURL key:(NSData *)key pass:(NSString *)pass completionHandler:(void (^)(BOOL, NSError *))completionHandler {
@@ -256,7 +342,31 @@ static void signFiles(NSArray<NSURL *> *files, NSData *data, NSString *password,
     return error == nil;
 }
 
+
++ (NSProgress *)signBundleForDesktopAtURL:(NSURL *)appURL
+                                      key:(NSData *)key
+                                     pass:(NSString *)pass
+                              identifiers:(NSDictionary<NSString *, NSString *> *)identifiers
+                             entitlements:(NSDictionary<NSString *, NSData *> *)entitlements
+                        completionHandler:(void (^)(BOOL, NSError *))completionHandler {
+    NSProgress *progress = [NSProgress progressWithTotalUnitCount:1];
+    dispatch_async(dispatch_get_global_queue(QOS_CLASS_USER_INITIATED, 0), ^{
+        signBundleForDesktop(appURL, key, pass, identifiers ?: @{}, entitlements ?: @{},
+                             progress, completionHandler);
+    });
+    return progress;
+}
+
 @end
+
+NSProgress *LCSignBundleForDesktop(NSURL *appURL, NSData * _Nullable key, NSString * _Nullable pass,
+                                   NSDictionary<NSString *, NSString *> *identifiers,
+                                   NSDictionary<NSString *, NSData *> *entitlements,
+                                   void (^completionHandler)(BOOL, NSError *)) {
+    return [SecuritySigner signBundleForDesktopAtURL:appURL key:key pass:pass
+                                         identifiers:identifiers entitlements:entitlements
+                                   completionHandler:completionHandler];
+}
 
 @implementation LCCertWrapper {
     id _certificate;

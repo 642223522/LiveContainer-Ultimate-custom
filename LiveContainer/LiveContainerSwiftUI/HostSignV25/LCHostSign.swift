@@ -1,9 +1,10 @@
 // LCHostSign.swift — 缝合怪 V27 子任务B（登录换现成实现）
 // 宿主 ID 登录/刷新状态机。Anisette 走 LCAnisetteV3（proven V3 协议），
 // GSA 后端 LCGSAAuthBackend。红线：密码不落盘；票据只进 Keychain；
-// 登出清全部票据；无 p12、无开发者工具。
-// 诚实缺口：门户续签未接（见 LCGSAAuth.refresh 明说），refreshIfNeeded
-// 只会把未接原因写进 lastError，不假装续签成功。
+// 登出清全部票据与已导入证书；签名身份走证书页导入的 p12。
+// V43：手动刷新与 ID 签名安装接同一桌面签名流水线
+// （LCDesktopSignPipeline：门户 ensure → 重签 → OTA 安装）；
+// 失败原因写进 lastError，不假装成功。
 
 import Foundation
 
@@ -68,9 +69,12 @@ protocol LCHostSignAuthBackend {
     func signIn(email: String, password: String,
                 anisette: LCAnisetteHeaders,
                 twoFactorPrompt: @escaping (LCTwoFactorPrompt) async -> LCTwoFactorResponse) async throws -> LCHostSession
-    /// 用已有票据续签宿主自身（刷新签名），返回新到期时间。
+    /// 用已有票据续签宿主自身（刷新签名）：门户 ensure → 宿主
+    /// 副本重签 → OTA 覆盖安装。progress 报阶段；返回新到期
+    /// 与实际团队（回填 session.teamID）。
     func refresh(session: LCHostSession,
-                 anisette: LCAnisetteHeaders) async throws -> Date
+                 anisette: LCAnisetteHeaders,
+                 progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome
 }
 
 /// 占位后端：合并前明确报错，不假装登录成功。
@@ -79,7 +83,8 @@ struct LCUnwiredAuthBackend: LCHostSignAuthBackend {
                 twoFactorPrompt: @escaping (LCTwoFactorPrompt) async -> LCTwoFactorResponse) async throws -> LCHostSession {
         throw LCHostSignError.backendNotWired
     }
-    func refresh(session: LCHostSession, anisette: LCAnisetteHeaders) async throws -> Date {
+    func refresh(session: LCHostSession, anisette: LCAnisetteHeaders,
+                 progress: @escaping LCStageProgress) async throws -> LCRefreshOutcome {
         throw LCHostSignError.backendNotWired
     }
 }
@@ -116,6 +121,12 @@ final class LCHostSignManager: ObservableObject {
     @Published private(set) var twoFactorPrompt: LCTwoFactorPrompt?
     private var cancelRequested = false
     func cancelSignIn() { cancelRequested = true; respondTwoFactor(.abort) }
+    /// V43: ID 签名安装/手动刷新流水线阶段（非 nil 时容器页
+    /// 弹进度窗、ID 页状态区显示）；owner 决定哪个页面呈现。
+    @Published private(set) var pipelineStage: String?
+    @Published private(set) var pipelineOwner: LCOtaOwner = .hostSign
+    private var pipelineTask: Task<Void, Never>?
+    func cancelPipeline() { pipelineTask?.cancel() }
     private var twoFactorContinuation: CheckedContinuation<LCTwoFactorResponse, Never>?
     /// 重装后 Keychain 残留的旧票据：首次启动提示用户选继续/清除（修 V20）。
     @Published var hasStaleSessionPrompt = false
@@ -256,16 +267,25 @@ final class LCHostSignManager: ObservableObject {
         twoFactorPrompt = nil
     }
 
-    /// 登出：删全部会话票据含钥匙串 adi.pb 身份（V39 规格）。
+    /// 登出：删全部会话票据含钥匙串 adi.pb 身份（V39 规格），
+    /// V43 连带清已导入签名证书（host.certificate.* 与
+    /// LCCertificateData/Password/UpdateDate，含 standard
+    /// defaults 里设置页写的那份密码），不留可继续签名的私钥。
     func signOut() {
         LCKeychain.delete(account: Self.sessionAccount)
+        LCKeychain.delete(account: "host.certificate.p12")
+        LCKeychain.delete(account: "host.certificate.password")
+        for key in ["LCCertificateData", "LCCertificatePassword", "LCCertificateUpdateDate"] {
+            LCUtils.appGroupUserDefault.removeObject(forKey: key)
+            UserDefaults.standard.removeObject(forKey: key)
+        }
         LCAnisetteV3.shared.purgeIdentities(nodes: LCAnisetteNodePool.shared.allNodes)
         session = nil
         hasStaleSessionPrompt = false
         lastError = nil
         statusText = nil
         UserDefaults.standard.set(true, forKey: Self.seenKey)
-        LCV22LogWrite("ID 已登出，票据与身份已清除", category: .signing)
+        LCV22LogWrite("ID 已登出，票据、身份与已导入证书已清除", category: .signing)
     }
 
     /// 宿主当前签名真实到期：读 embedded.mobileprovision 的
@@ -295,24 +315,97 @@ final class LCHostSignManager: ObservableObject {
         return expiry.timeIntervalSinceNow < threshold.seconds
     }
 
+    /// ID 页「手动刷新签名」入口：存 Task 供取消按钮用。
+    func startManualRefresh() {
+        guard !busy else { return }
+        pipelineTask = Task { [weak self] in
+            await self?.refreshIfNeeded(force: true)
+            self?.pipelineTask = nil
+        }
+    }
+
     func refreshIfNeeded(force: Bool = false) async {
         guard let session, !busy, force || needsRefresh else { return }
         busy = true
         lastError = nil
+        pipelineOwner = .hostSign
         statusText = "正在刷新签名…"
-        defer { busy = false; statusText = nil }
+        pipelineStage = statusText
+        defer { busy = false; statusText = nil; pipelineStage = nil }
         do {
             let anisette = try await LCAnisetteV3.shared.fetchHeaders()
-            let newExpiry = try await backend.refresh(session: session, anisette: anisette)
-            let updated: LCHostSession
-            updated = LCHostSession(email: session.email, dsid: session.dsid,
-                                    authToken: session.authToken, teamID: session.teamID,
-                                    certExpiry: newExpiry)
+            let outcome = try await backend.refresh(
+                session: session, anisette: anisette,
+                progress: { [weak self] stage in
+                    self?.statusText = stage
+                    self?.pipelineStage = stage
+                })
+            // 回写保留 sessionKey/sessionCookie（旧版回写丢了
+            // 门户票据材料，刷新一次门户就废），团队回填实际值。
+            let updated = LCHostSession(
+                email: session.email, dsid: session.dsid,
+                authToken: session.authToken,
+                teamID: outcome.teamID ?? session.teamID,
+                certExpiry: outcome.expiry ?? session.certExpiry,
+                sessionKey: session.sessionKey,
+                sessionCookie: session.sessionCookie)
             persist(updated)
+            LCV22LogWrite("ID 手动刷新已交给系统安装，到期 \(outcome.expiry.map { "\($0)" } ?? "未知")",
+                          category: .signing)
+        } catch LCHostSignError.cancelled {
+            lastError = nil
+            LCV22LogWrite("ID 手动刷新已取消", category: .signing)
         } catch {
             lastError = error.localizedDescription
-            LCV22LogWrite("ID 刷新未接通：\(error.localizedDescription)",
+            LCV22LogWrite("ID 手动刷新失败：\(error.localizedDescription)",
                           category: .signing, level: .warning)
+        }
+    }
+
+    /// V43 ID 签名安装入口（容器页 + 菜单选 IPA 后调用）：同一
+    /// 流水线，identifier 加团队后缀。进度走 pipelineStage
+    /// （容器页进度窗），失败写 lastError 由调用方弹窗。
+    func installIPAForDesktop(at url: URL) {
+        guard let session, !busy else { return }
+        busy = true
+        lastError = nil
+        pipelineOwner = .appList
+        statusText = "正在准备 ID 签名安装…"
+        pipelineStage = statusText
+        pipelineTask = Task { [weak self] in
+            guard let self else { return }
+            defer {
+                self.busy = false
+                self.statusText = nil
+                self.pipelineStage = nil
+                self.pipelineTask = nil
+            }
+            do {
+                let anisette = try await LCAnisetteV3.shared.fetchHeaders()
+                let result = try await LCDesktopSignPipeline.installIPA(
+                    at: url, session: session, anisette: anisette,
+                    progress: { [weak self] stage in
+                        self?.statusText = stage
+                        self?.pipelineStage = stage
+                    })
+                if session.teamID != result.teamID {
+                    self.persist(LCHostSession(
+                        email: session.email, dsid: session.dsid,
+                        authToken: session.authToken, teamID: result.teamID,
+                        certExpiry: session.certExpiry,
+                        sessionKey: session.sessionKey,
+                        sessionCookie: session.sessionCookie))
+                }
+                LCV22LogWrite("ID 签名安装已交给系统安装：\(result.appName)（\(result.bundleID)）",
+                              category: .signing)
+            } catch LCHostSignError.cancelled {
+                self.lastError = nil
+                LCV22LogWrite("ID 签名安装已取消", category: .signing)
+            } catch {
+                self.lastError = error.localizedDescription
+                LCV22LogWrite("ID 签名安装失败：\(error.localizedDescription)",
+                              category: .signing, level: .error)
+            }
         }
     }
 

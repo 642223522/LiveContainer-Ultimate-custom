@@ -4,7 +4,8 @@
 //  登录过程逐步可见不跳回）。登录本体照 SideInstaller 新规则
 //  （见 LCHostSignManager/LCAnisetteV3/LCGSAAuth 注释与
 //  THIRD_PARTY_NOTICES 归属）。密码只进 SRP，不落盘不上传。
-//  门户续签步未接通：手动刷新如实报错，不假装成功。
+//  V43：手动刷新 / ID 签名安装接桌面签名流水线重签 + OTA
+//  安装；已签列表读 LCDesktopSignRegistry。
 //
 
 import SwiftUI
@@ -46,11 +47,22 @@ struct LCHostSignCapsule: View {
 struct LCHostSignView: View {
     @ObservedObject private var sign = LCHostSignManager.shared
     @ObservedObject private var pool = LCAnisetteNodePool.shared
+    @ObservedObject private var ota = LCOtaInstaller.shared
     @State private var email = ""
     @State private var password = ""
 
     var body: some View {
         List {
+            if sign.hasStaleSessionPrompt {
+                Section {
+                    Text("检测到重装前残留的登录票据。要继续用这个账号，还是清除后重新登录？")
+                        .font(.subheadline)
+                    Button("继续使用残留票据") { sign.acceptStaleSession() }
+                    Button("清除票据并登出", role: .destructive) { sign.signOut() }
+                } header: {
+                    Text("残留登录票据")
+                }
+            }
             if sign.isLoggedIn, let session = sign.session {
                 loggedInSection(session)
             } else {
@@ -61,6 +73,9 @@ struct LCHostSignView: View {
                     HStack(spacing: 8) {
                         if sign.busy { ProgressView() }
                         Text(status).font(.subheadline)
+                    }
+                    if sign.pipelineStage != nil {
+                        Button("取消", role: .cancel) { sign.cancelPipeline() }
                     }
                 }
             }
@@ -135,6 +150,16 @@ struct LCHostSignView: View {
             }
             .interactiveDismissDisabled(true)
         }
+        // V43: 手动刷新 OTA 安装窗（owner 门控，容器页另有一份；
+        // 挂 background 节点避开与 2FA sheet 同 view 冲突）。
+        .background(
+            EmptyView().sheet(isPresented: Binding(
+                get: { ota.isPresenting && ota.owner == .hostSign },
+                set: { if !$0 { ota.finish() } }
+            )) {
+                LCOtaInstallSheet()
+            }
+        )
     }
 
     private var currentNodeLabel: String {
@@ -210,23 +235,43 @@ struct LCHostSignView: View {
         }
 
         Section(header: Text("已签应用")) {
-            HStack {
-                Image(systemName: "app.badge.checkmark")
-                VStack(alignment: .leading, spacing: 2) {
-                    Text("缝合怪（本机）")
-                    Text(sign.signingDaysRemaining.map { "剩余 \($0) 天" } ?? "到期未知")
-                        .font(.caption)
-                        .foregroundColor(.secondary)
+            // V43: 读已签注册表（ID 签名安装/手动刷新时登记），
+            // 不再写死一行。到期按描述文件到期算剩余天数。
+            let signedApps = LCDesktopSignRegistry.load()
+            if signedApps.isEmpty {
+                Text("还没有通过 ID 签名安装或手动刷新签过的应用。容器页「+」里选「ID 签名安装」，或点下面手动刷新，签完会登记在这里。")
+                    .font(.caption)
+                    .foregroundColor(.secondary)
+            } else {
+                ForEach(signedApps) { app in
+                    HStack {
+                        Image(systemName: "app.badge.checkmark")
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text(app.name)
+                            Text(app.bundleID)
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                            Text(app.expiry.map {
+                                "到期 \($0.formatted(date: .abbreviated, time: .shortened))（剩 \(max(0, Int(ceil($0.timeIntervalSinceNow / 86_400)))) 天）"
+                            } ?? "到期未知")
+                                .font(.caption)
+                                .foregroundColor(.secondary)
+                        }
+                    }
+                    .swipeActions {
+                        Button("移除登记", role: .destructive) {
+                            LCDesktopSignRegistry.remove(bundleID: app.bundleID)
+                            // 触发列表重读（注册表在 defaults 里）。
+                            sign.objectWillChange.send()
+                        }
+                    }
                 }
             }
-            Text("门户已签应用列表与续签（apptokens 换票+证书/描述文件+重签安装）尚未接通，刷新会如实报错，不会假装成功。")
-                .font(.caption)
-                .foregroundColor(.secondary)
         }
 
         Section {
             Button {
-                Task { await sign.refreshIfNeeded(force: true) }
+                sign.startManualRefresh()
             } label: {
                 Label("手动刷新签名", systemImage: "arrow.clockwise")
             }
@@ -236,7 +281,7 @@ struct LCHostSignView: View {
             }
             .disabled(sign.busy)
         } footer: {
-            Text("自动刷新不开，只手动。登出清除钥匙串里的会话票据与 Anisette 身份。")
+            Text("自动刷新不开，只手动：重签当前应用并 OTA 覆盖安装。登出清除会话票据、Anisette 身份与已导入的签名证书。")
         }
     }
 
