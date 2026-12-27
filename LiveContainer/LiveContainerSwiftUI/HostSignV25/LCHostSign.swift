@@ -34,6 +34,91 @@ enum LCHostSignError: LocalizedError {
 /// GSA 登录/续签后端接缝。实现方负责 SRP、2FA、证书/App ID 门户调用，
 /// Anisette 头由调用方备好传入。2FA 回调：自动选首选方式后向 UI 要码。
 protocol LCHostSignAuthBackend {
+    func signIn(email: String, password: String,
+                anisette: LCAnisetteHeaders,
+                twoFactorCode: @escaping () async -> String?) async throws -> LCHostSession
+    /// 用已有票据续签宿主自身（刷新签名），返回新到期时间。
+    func refresh(session: LCHostSession,
+                 anisette: LCAnisetteHeaders) async throws -> Date
+}
+
+/// 占位后端：合并前明确报错，不假装登录成功。
+struct LCUnwiredAuthBackend: LCHostSignAuthBackend {
+    func signIn(email: String, password: String, anisette: LCAnisetteHeaders,
+                twoFactorCode: @escaping () async -> String?) async throws -> LCHostSession {
+        throw LCHostSignError.backendNotWired
+    }
+    func refresh(session: LCHostSession, anisette: LCAnisetteHeaders) async throws -> Date {
+        throw LCHostSignError.backendNotWired
+    }
+}
+
+enum LCRefreshThreshold: String, CaseIterable, Identifiable {
+    case always, oneDay, threeDays
+    var id: String { rawValue }
+    var label: String {
+        switch self {
+        case .always: return "每次都续"
+        case .oneDay: return "剩 1 天"
+        case .threeDays: return "剩 3 天"
+        }
+    }
+    var seconds: TimeInterval {
+        switch self {
+        case .always: return .infinity
+        case .oneDay: return 86_400
+        case .threeDays: return 259_200
+        }
+    }
+}
+
+@MainActor
+final class LCHostSignManager: ObservableObject {
+    static let shared = LCHostSignManager()
+
+    @Published private(set) var session: LCHostSession?
+    @Published private(set) var busy = false
+    @Published var lastError: String?
+    /// V39: 登录/刷新过程可见状态（界面不跳回，逐步显示）。
+    @Published private(set) var statusText: String?
+    @Published private(set) var awaitingTwoFactor = false
+    private var twoFactorContinuation: CheckedContinuation<String?, Never>?
+    /// 重装后 Keychain 残留的旧票据：首次启动提示用户选继续/清除（修 V20）。
+    @Published var hasStaleSessionPrompt = false
+    @Published var threshold: LCRefreshThreshold {
+        didSet { UserDefaults.standard.set(threshold.rawValue, forKey: Self.thresholdKey) }
+    }
+
+    var backend: LCHostSignAuthBackend = LCGSAAuthBackend()
+
+    private static let sessionAccount = "host.session"
+    private static let seenKey = "LCV25HostSign.seenInstall"
+    private static let thresholdKey = "LCV25HostSign.threshold"
+
+    private init() {
+        threshold = LCRefreshThreshold(
+            rawValue: UserDefaults.standard.string(forKey: Self.thresholdKey) ?? "") ?? .always
+        if let data = LCKeychain.read(account: Self.sessionAccount),
+           let decoded = try? JSONDecoder().decode(LCHostSession.self, from: data) {
+            session = decoded
+            // 本次安装第一次见到旧票据 → 提示，而不是默默已登录。
+            // seen 只在用户作出选择后落盘（accept/signOut/signIn 成功），
+            // 否则提示还没选就杀进程，下次启动会默默已登录。
+            if !UserDefaults.standard.bool(forKey: Self.seenKey) {
+                hasStaleSessionPrompt = true
+            }
+        } else {
+            UserDefaults.standard.set(true, forKey: Self.seenKey)
+        }
+    }
+
+    var isLoggedIn: Bool { session != nil }
+
+    func acceptStaleSession() {
+        hasStaleSessionPrompt = false
+        UserDefaults.standard.set(true, forKey: Self.seenKey)
+    }
+
     /// V39 照 SideInstaller：-29004 是身份被拒，Apple 拒大多数新身份，
     /// 每台服务器最多试 20 个身份、最多两台公共服务器；试通的身份
     /// 与节点保存复用（adi.pb 留钥匙串、节点记 lastGood）。
@@ -44,7 +129,6 @@ protocol LCHostSignAuthBackend {
         defer { busy = false; statusText = nil }
         let pool = LCAnisetteNodePool.shared
         let servers = Array(pool.candidates().prefix(2))
-        var lastMismatch: Error?
         for (serverIndex, node) in servers.enumerated() {
             for identity in 1...20 {
                 do {
@@ -63,7 +147,6 @@ protocol LCHostSignAuthBackend {
                                   category: .signing)
                     return
                 } catch LCHostSignError.environmentMismatch {
-                    lastMismatch = LCHostSignError.environmentMismatch
                     statusText = "身份被 Apple 拒绝（-29004），换新身份重试…"
                     LCV22LogWrite("ID 登录身份被拒 -29004：\(node.name) 身份 \(identity)/20，换身份",
                                   category: .signing, level: .warning)
@@ -82,7 +165,6 @@ protocol LCHostSignAuthBackend {
             pool.markBad(node)
         }
         lastError = "两台服务器各试了 20 个设备身份都被 Apple 拒绝（-29004），与账号密码无关。稍后再试或换节点。"
-        _ = lastMismatch
         LCV22LogWrite("ID 登录失败：身份重试耗尽（2 服务器 × 20 身份）",
                       category: .signing, level: .error)
         // password 是值类型参数，函数返回即释放；全程不落盘、不上传
@@ -143,7 +225,6 @@ protocol LCHostSignAuthBackend {
         return expiry.timeIntervalSinceNow < threshold.seconds
     }
 
-    /// 手动刷新（自动刷新不擅自开）。门户步未接通时如实报错+日志。
     func refreshIfNeeded(force: Bool = false) async {
         guard let session, !busy, force || needsRefresh else { return }
         busy = true
