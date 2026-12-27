@@ -8,3 +8,4 @@
 #include "Global.xcconfig"
 
 PRODUCT_BUNDLE_IDENTIFIER = $(LIVECONTAINER_BUNDLE_IDENTIFIER)
+HEADER_SEARCH_PATHS = $(inherited) "$(SRCROOT)/LiveContainerSwiftUI/GnoixAutoSign/**"
