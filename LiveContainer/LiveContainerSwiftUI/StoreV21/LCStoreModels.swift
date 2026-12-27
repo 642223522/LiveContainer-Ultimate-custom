@@ -193,7 +193,10 @@ struct LCStoreVersion: Identifiable, Equatable, Hashable {
     /// downloadURL/fileName in the UI (non-GitHub sources).
     var assets: [LCStoreAsset] = []
 
-    var isIPA: Bool { fileName.lowercased().hasSuffix(".ipa") }
+    var isIPA: Bool {
+        let lower = fileName.lowercased()
+        return lower.hasSuffix(".ipa") || lower.hasSuffix(".tipa")
+    }
     /// V35: 宿主扩展附件（.gnoixplugin/.fhgplugin，zip 内含扩展
     /// 下载后由扩展导入流程判定）。
     var isExtension: Bool { LCStoreAsset.isExtensionFileName(fileName) }
@@ -207,7 +210,10 @@ struct LCStoreAsset: Identifiable, Equatable, Hashable {
     var sha256: String?
 
     var id: String { downloadURL.absoluteString }
-    var isIPA: Bool { name.lowercased().hasSuffix(".ipa") }
+    var isIPA: Bool {
+        let lower = name.lowercased()
+        return lower.hasSuffix(".ipa") || lower.hasSuffix(".tipa")
+    }
     var isExtension: Bool { Self.isExtensionFileName(name) }
     /// zip 可能是内含扩展的包，给安装动作、导入时判定，
     /// 不是扩展会明确报错，不装成客人 App。

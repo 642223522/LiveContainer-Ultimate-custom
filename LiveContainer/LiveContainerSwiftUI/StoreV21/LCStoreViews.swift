@@ -28,14 +28,21 @@ struct LCStoreRootView: View {
     @StateObject private var viewModel = LCStoreViewModel()
     @EnvironmentObject private var sharedModel: SharedModel
     private let installer: LCStoreInstaller?
+    /// V43: 容器页 handleURL 转交的 livecontainer://source 深链；
+    /// sheet 打开时（或打开期间变化时）交给 viewModel.handleDeepLink。
+    private let deepLink: URL?
 
     @State private var searchText = ""
     @State private var expandedAppID: String?
     @State private var showingManage = false
     @State private var didInitialRefresh = false
+    /// 已消费的深链，防 onAppear 重入/双通道重复添加同一源；
+    /// deepLink 变回 nil（sheet 关闭清 pending）时重置。
+    @State private var handledDeepLink: URL? = nil
 
-    init(installer: LCStoreInstaller? = nil) {
+    init(installer: LCStoreInstaller? = nil, deepLink: URL? = nil) {
         self.installer = installer
+        self.deepLink = deepLink
     }
 
     var body: some View {
@@ -60,10 +67,25 @@ struct LCStoreRootView: View {
             }
             .searchable(text: $searchText,
                         prompt: LCStoreL10n("lc.store.search", "搜索应用"))
+            .onAppear {
+                if let deepLink { consumeDeepLink(deepLink) }
+            }
+            .onChange(of: deepLink) { link in
+                guard let link else {
+                    handledDeepLink = nil
+                    return
+                }
+                consumeDeepLink(link)
+            }
             .onChange(of: sharedModel.deepLink) { link in
-                guard sharedModel.selectedTab == .sources, let link else { return }
+                // 源页是容器页的 sheet，没有 .sources tab；深链在
+                // sheet 已打开时到达也直接处理，不再用 tab 守卫挡掉。
+                // force：同一链接在 sheet 打开期间再点一次也重新处理，
+                // 与参数通道的重复由 handledDeepLink 挡住。
+                guard let link, link.host?.lowercased() == "source"
+                        || link.host?.lowercased() == "sources" else { return }
                 sharedModel.deepLink = nil
-                Task { await viewModel.handleDeepLink(link) }
+                consumeDeepLink(link, force: true)
             }
             .sheet(isPresented: $showingManage) {
                 LCStoreManageView(viewModel: viewModel)
@@ -83,6 +105,12 @@ struct LCStoreRootView: View {
             }
         }
         .navigationViewStyle(.stack)
+    }
+
+    private func consumeDeepLink(_ url: URL, force: Bool = false) {
+        guard force || handledDeepLink != url else { return }
+        handledDeepLink = url
+        Task { await viewModel.handleDeepLink(url) }
     }
 
     // MARK: 空状态：手动添加
@@ -593,7 +621,7 @@ struct LCStoreAppDetailView: View {
             return
         }
         if action == .installToContainer, !asset.isIPA, !asset.isMaybeExtension {
-            errorMessage = "只有 .ipa 附件能安装到容器、扩展附件能装进扩展系统，其它文件请保存。"
+            errorMessage = "只有 .ipa/.tipa 附件能安装到容器、扩展附件能装进扩展系统，其它文件请保存。"
             return
         }
         working = true

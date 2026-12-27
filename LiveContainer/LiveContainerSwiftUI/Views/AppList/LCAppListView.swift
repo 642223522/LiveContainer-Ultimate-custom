@@ -36,6 +36,14 @@ struct AppReplaceOption : Hashable {
     var appToReplace: LCAppModel?
 }
 
+/// V43: 安装被用户取消（替换确认取消/隐藏应用认证未过）单独
+/// 成型：源页 installer 抛回源页显示，普通入口 catch 到它只
+/// 收进度不弹错误，不误报成安装失败。
+enum LCInstallCancelledError: LocalizedError {
+    case cancelled
+    var errorDescription: String? { "已取消安装" }
+}
+
 struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var didAppear = false
     // ipa choosing stuff
@@ -61,7 +69,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @StateObject private var webViewUrlInput = InputHelper()
     
     @EnvironmentObject var downloadHelper: DownloadHelper
-    @StateObject private var installUrlInput = InputHelper()
     
     @State private var jitLog = ""
     @StateObject private var jitAlert = YesNoHelper()
@@ -90,10 +97,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var availableMemoryGB: Double? = nil
     @State private var counterRefreshTick = 0
     // V31: 三合一分组恢复 — 可编辑分类 chips（替代全部/共享/本地）
-    @State private var selectedCategory: String? = nil
+    // V43: 选中分组存 LCCategoryManager，改名跟随/删除回全部。
+    private var selectedCategory: String? { categoryManager.selectedCategory }
     @State private var categoryManagePresent = false
     @ObservedObject private var categoryManager = LCCategoryManager.shared
+    @ObservedObject private var extensionStore = LCExtensionStore.shared
     @State private var showSources = false
+    // V43: livecontainer://source 深链转交源 sheet 的待处理 URL
+    @State private var pendingSourceDeepLink: URL? = nil
     @State private var showPatches = false
     @State private var showJIT = false
     @State private var showExtensions = false
@@ -219,12 +230,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
                 LCCategoryChip(title: "全部", selected: selectedCategory == nil) {
-                    selectedCategory = nil
+                    categoryManager.selectedCategory = nil
                     gridPage = 0
                 }
                 ForEach(categoryManager.allCategories, id: \.self) { category in
                     LCCategoryChip(title: category, selected: selectedCategory == category) {
-                        selectedCategory = selectedCategory == category ? nil : category
+                        categoryManager.selectedCategory =
+                            selectedCategory == category ? nil : category
                         gridPage = 0
                     }
                 }
@@ -425,6 +437,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 app.delegate = self
             }
             UserDefaults.standard.set("\(app.uiIsShared ? "shared" : "local")|\(app.appInfo.relativeBundlePath ?? app.displayName)", forKey: "LCGameSettingsAppId")
+            // V43: 写当前选中容器 folderName 并清旧 Tid，
+            // 游戏设置页不再落到上一个游戏的容器/数据目录。
+            UserDefaults.standard.set(app.uiSelectedContainer?.folderName ?? "",
+                                      forKey: "LCGameSettingsContainer")
+            UserDefaults.standard.removeObject(forKey: "LCGameSettingsTid")
             openNavigationView(view: AnyView(LCGameSettingsView()))
         } label: {
             Label("游戏设置", systemImage: "gamecontroller")
@@ -556,11 +573,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     // V35: 宿主启动加载已启用扩展（只跑一次，
                     // 不触发任何 JIT 检测/连接）
                     LCExtensionStore.shared.loadEnabledIfNeeded()
-                    // V39: 直达行启动快照（加载后取一次，之后
-                    // 导入/启停/删除重启才增减）
-                    if extensionDirectItems == nil {
-                        extensionDirectItems = LCExtensionStore.shared.loadedDirectItems()
-                    }
+                    // V43: 直达行不在加载刚发起时快照（重签中的
+                    // 扩展还没终态会漏）；等启动批次全部终态后
+                    // 快照一次，只含批次内 id，之后导入/启停/
+                    // 删除重启才增减。批次已先完成则这里直接取。
+                }
+                if extensionDirectItems == nil,
+                   extensionStore.initialLoadCompleted {
+                    extensionDirectItems = extensionStore.initialDirectItems()
+                }
+            }
+            .onChange(of: extensionStore.initialLoadCompleted) { completed in
+                if completed, extensionDirectItems == nil {
+                    extensionDirectItems = extensionStore.initialDirectItems()
                 }
             }
             .navigationTitle("容器")
@@ -770,18 +795,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 webViewUrlInput.close(result: nil)
             }
         )
-        .textFieldAlert(
-            isPresented: $installUrlInput.show,
-            title:  "lc.appList.installUrlInputTip".loc,
-            text: $installUrlInput.initVal,
-            placeholder: "https://",
-            action: { newText in
-                installUrlInput.close(result: newText)
-            },
-            actionCancel: {_ in
-                installUrlInput.close(result: nil)
-            }
-        )
         .sheet(isPresented: $jitAlert.show, onDismiss: {
             jitAlert.close(result: false)
         }) {
@@ -837,10 +850,28 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 Task { await installFromUrl(urlStr: installUrl.absoluteString) }
             }
         }
-        .sheet(isPresented: $showSources) {
+        .sheet(isPresented: $showSources, onDismiss: {
+            pendingSourceDeepLink = nil
+        }) {
             LCStoreRootView(installer: { fileURL, _, _ in
-                NotificationCenter.default.post(name: NSNotification.InstallAppNotification, object: ["url": fileURL])
-            })
+                // V43: 直接 await 真安装，失败抛回源页 perform
+                // 的 catch 显示，不再通知转发 fire-and-forget；
+                // 忙时抛错明说，不静默丢弃。
+                defer { try? FileManager.default.removeItem(at: fileURL) }
+                guard !installprogressVisible else {
+                    throw "正在安装另一个应用，等它装完再试。"
+                }
+                guard sharedModel.multiLCStatus != 2 else {
+                    throw "lc.appList.manageInPrimaryTip".loc
+                }
+                installprogressVisible = true
+                do {
+                    try await installIpaFile(fileURL)
+                } catch {
+                    installprogressVisible = false
+                    throw error
+                }
+            }, deepLink: pendingSourceDeepLink)
         }
         .sheet(isPresented: $showPatches) { LCTweaksView() }
         .sheet(isPresented: $showExtensions) { LCExtensionsView() }
@@ -891,13 +922,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
-    func onOpenWebViewTapped() async {
-        guard let urlToOpen = await webViewUrlInput.open(), urlToOpen != "" else {
-            return
-        }
-        await openWebView(urlString: urlToOpen)
-        
-    }
     func updateJITReachable() {
         _ = JITEnablerType.resolved
         jitReachable = ["stikjit://", "stosdebug://", "sidestore://"].contains { scheme in
@@ -998,6 +1022,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             self.installprogressVisible = true
             try await installIpaFile(fileUrl)
             try FileManager.default.removeItem(at: fileUrl)
+        } catch is LCInstallCancelledError {
+            // 用户取消不误报错误
+            self.installprogressVisible = false
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
@@ -1064,16 +1091,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             
             // we found a hidden app, we need to authenticate before proceeding
             if sameBundleIdApp.count > 0 && !sharedModel.isHiddenAppUnlocked {
-                do {
-                    if !(try await LCUtils.authenticateUser()) {
-                        self.installprogressVisible = false
-                        return
-                    }
-                } catch {
-                    errorInfo = error.localizedDescription
-                    errorShow = true
+                // V43: 认证未过=取消型抛错，认证报错原样抛，
+                // 都不再静默 return 让调用方以为装上了。
+                if !(try await LCUtils.authenticateUser()) {
                     self.installprogressVisible = false
-                    return
+                    throw LCInstallCancelledError.cancelled
                 }
             }
             
@@ -1089,10 +1111,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
 
             guard let installOptionChosen = await installReplaceAlert.open() else {
-                // user cancelled
+                // V43: 用户取消单独成型抛回调用方
                 self.installprogressVisible = false
-                try fm.removeItem(at: payloadPath)
-                return
+                try? fm.removeItem(at: payloadPath)
+                throw LCInstallCancelledError.cancelled
             }
             
             if let appToReplace = installOptionChosen.appToReplace, appToReplace.uiIsShared {
@@ -1112,9 +1134,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         finalNewApp?.relativeBundlePath = appRelativePath
         
         guard let finalNewApp else {
-            errorInfo = "lc.appList.appInfoInitError".loc
-            errorShow = true
-            return
+            throw "lc.appList.appInfoInitError".loc
         }
         
         // patch and sign it
@@ -1134,13 +1154,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         })
         
         LCV22LogWrite("IPA 已安装：\(finalNewApp.displayName())\(signSuccess ? "，签名完成" : "，未签名")", category: .source, level: signSuccess ? .info : .warning)
-        // we leave it unsigned even if signing failed
-        if let signError {
-            if signSuccess {
-                errorInfo = "\("lc.appList.signSuccessWithError".loc)\n\n\(signError)"
-            } else {
-                errorInfo = signError.loc
-            }
+        // 签名成功但带警告仍按旧行为弹提示；签名真失败在下面
+        // 注册进列表后抛错回调用方（源页/普通入口各自显示），
+        // 不再只弹个框就 return 成功。
+        if let signError, signSuccess {
+            errorInfo = "\("lc.appList.signSuccessWithError".loc)\n\n\(signError)"
             errorShow = true
         }
         
@@ -1181,19 +1199,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
 
             self.installprogressVisible = false
         }
-    }
-    
-    func startInstallFromUrl() async {
-        guard let installUrlStr = await installUrlInput.open(), installUrlStr.count > 0 else {
-            return
+        if let signError, !signSuccess {
+            throw signError.loc
         }
-        if let url = URL(string:installUrlStr), url.scheme?.lowercased() == "itms-services" {
-            await installFromPlist(urlStr: installUrlStr)
-            return
-        }
-        await installFromUrl(urlStr: installUrlStr)
     }
-    
+
     func installFromPlist(urlStr: String) async {
         if self.installprogressVisible {
             return
@@ -1331,6 +1341,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             
             do {
                 try await installIpaFile(installUrl)
+            } catch is LCInstallCancelledError {
+                // 用户取消不误报错误
             } catch {
                 errorInfo = error.localizedDescription
                 errorShow = true
@@ -1366,6 +1378,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
             try await installIpaFile(destinationURL)
             try fileManager.removeItem(at: destinationURL)
+        } catch is LCInstallCancelledError {
+            // 用户取消不误报错误
         } catch {
             errorInfo = error.localizedDescription
             errorShow = true
@@ -1629,6 +1643,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return
         }
         
+        if url.host?.lowercased() == "source" || url.host?.lowercased() == "sources" {
+            // V43: livecontainer://source?url= 打开源 sheet 并把
+            // URL 交给 LCStoreRootView -> viewModel.handleDeepLink
+            pendingSourceDeepLink = url
+            showSources = true
+            return
+        }
+
         if url.host == "open-web-page" || url.host == "open-url" {
             if let urlComponent = URLComponents(url: url, resolvingAgainstBaseURL: false), let queryItem = urlComponent.queryItems?.first {
                 if queryItem.value?.isEmpty ?? true {

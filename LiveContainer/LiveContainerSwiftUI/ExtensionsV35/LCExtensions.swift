@@ -110,8 +110,16 @@ final class LCExtensionStore: ObservableObject {
     var pendingRestartNotice: String?
 
     private var loadedHandles: [String: UnsafeMutableRawPointer] = [:]
-    private var loadedDependencyNames: Set<String> = []
+    /// V43: 依赖预载记录按扩展 id 分开（id -> 依赖文件名集），
+    /// 删除/覆盖某扩展只清它自己的记录，不误清别的扩展的。
+    private var loadedDependencyNames: [String: Set<String>] = [:]
     private var didLoadEnabled = false
+    /// V43: 启动批次（loadEnabledIfNeeded 首次调用时已启用的 id 集）
+    /// 与其终态发布：批次内全部进入终态（loaded/skipped/failed，
+    /// 或记录已被删）后 initialLoadCompleted 置 true，容器页届时
+    /// 才快照直达行；之后导入/启停不进快照，重启才生效。
+    private(set) var initialBatchIDs: Set<String> = []
+    @Published private(set) var initialLoadCompleted = false
 
     private let rootDirectory: URL
     private let disabledKey = "LCExtensionsDisabledIDs"
@@ -142,7 +150,8 @@ final class LCExtensionStore: ObservableObject {
                 directory: entry,
                 enabled: !disabledIDs.contains(manifest.id),
                 loadState: previous?.loadState
-                    ?? (loadedHandles[manifest.id] != nil ? .loaded : .notLoaded)))
+                    ?? (loadedHandles[manifest.id] != nil && Self.isRegistered(id: manifest.id)
+                        ? .loaded : .notLoaded)))
         }
         records = found.sorted { $0.manifest.name.localizedStandardCompare($1.manifest.name) == .orderedAscending }
     }
@@ -155,9 +164,41 @@ final class LCExtensionStore: ObservableObject {
         LCExtensionShell.installIfNeeded()
         guard !didLoadEnabled else { return }
         didLoadEnabled = true
+        initialBatchIDs = Set(records.filter(\.enabled).map(\.id))
         for record in records where record.enabled {
             load(id: record.id)
         }
+        updateInitialLoadCompletion()
+    }
+
+    /// 批次内是否还有未终态的：signing（重签回调未回）与
+    /// notLoaded 算未终态；记录已被删的不再等。
+    private func updateInitialLoadCompletion() {
+        guard didLoadEnabled, !initialLoadCompleted else { return }
+        let pending = initialBatchIDs.contains { id in
+            guard let record = records.first(where: { $0.id == id }) else {
+                return false
+            }
+            switch record.loadState {
+            case .loaded, .skipped, .failed:
+                return false
+            case .notLoaded, .signing:
+                return true
+            }
+        }
+        if !pending {
+            initialLoadCompleted = true
+        }
+    }
+
+    /// 注册表复核：模块已注册或能力已注册才算真加载。
+    /// 注意 GnoixPluginCapabilityRegistry 没有 unregister API，
+    /// 能力型扩展删除/覆盖后其 capability id 残留到进程结束，
+    /// 这里复核到它不等于新文件已加载（靠 handle 记录已清 +
+    /// 重启语义兜底），残留如实保留、不假装已注销。
+    static func isRegistered(id: String) -> Bool {
+        ModuleRegistry.shared.sortedModules.contains(where: { $0.id == id })
+            || GnoixPluginCapabilityRegistry.shared.hasCapability(id: id)
     }
 
     /// V39: 容器页直达行项——已启用且已加载、且注册了模块
@@ -165,7 +206,20 @@ final class LCExtensionStore: ObservableObject {
     /// 启动时快照一次，之后导入/启停/删除不即时增减页签，
     /// 彻底退出重启后才按新状态出图标（弹窗已明说）。
     func loadedDirectItems() -> [LCExtensionDirectItem] {
-        let loadedIDs = Set(records.filter { $0.enabled && $0.loadState == .loaded }.map(\.id))
+        loadedDirectItems(onlyIDs: nil)
+    }
+
+    /// V43: 启动批次直达行：只含批次内 id，批次外后来导入/
+    /// 启用的不进本次快照，彻底退出重启后才出现。
+    func initialDirectItems() -> [LCExtensionDirectItem] {
+        loadedDirectItems(onlyIDs: initialBatchIDs)
+    }
+
+    private func loadedDirectItems(onlyIDs: Set<String>?) -> [LCExtensionDirectItem] {
+        let loadedIDs = Set(records.filter {
+            $0.enabled && $0.loadState == .loaded
+                && (onlyIDs?.contains($0.id) ?? true)
+        }.map(\.id))
         return ModuleRegistry.shared.sortedModules
             .filter { loadedIDs.contains($0.id) }
             .map { module in
@@ -295,6 +349,12 @@ final class LCExtensionStore: ObservableObject {
             throw LCExtensionError.copyFailed(error.localizedDescription)
         }
 
+        // V43: 覆盖导入清旧 handle/依赖记录，旧加载状态不冒充
+        // 新文件已加载；已 dlopen 的旧代码仍在进程内（无法安全
+        // 卸载），新文件真正生效靠重启，弹窗已明说。能力注册表
+        // 无 unregister，capability id 残留见 isRegistered 注释。
+        loadedHandles.removeValue(forKey: manifest.id)
+        loadedDependencyNames.removeValue(forKey: manifest.id)
         LCV22Log.shared.write("扩展导入：\(manifest.name)（\(manifest.id)）v\(manifest.version)",
                               category: .extension)
         refresh()
@@ -326,13 +386,22 @@ final class LCExtensionStore: ObservableObject {
         disabled.remove(id)
         disabledIDs = disabled
         ModuleRegistry.shared.unregister(id: id)
+        // V43: 清 handle/依赖记录（不 dlclose：已注册代码可能仍
+        // 被引用，进程内残留靠重启清）；能力注册表无 unregister
+        // API，capability id 残留到进程结束，如实不假装已注销。
+        loadedHandles.removeValue(forKey: id)
+        loadedDependencyNames.removeValue(forKey: id)
         LCV22Log.shared.write("扩展删除：\(record.manifest.name)（\(id)）", category: .extension)
         refresh()
+        updateInitialLoadCompletion()
     }
 
     // MARK: 加载
 
     func load(id: String) {
+        // V43: 任一出口（跳过/已加载/失败/转重签）都复核启动
+        // 批次终态；signing 非终态，重签回调里再复核。
+        defer { updateInitialLoadCompletion() }
         guard let index = records.firstIndex(where: { $0.id == id }) else { return }
         let record = records[index]
         guard record.enabled else {
@@ -340,8 +409,15 @@ final class LCExtensionStore: ObservableObject {
             return
         }
         if loadedHandles[id] != nil {
-            records[index].loadState = .loaded
-            return
+            // V43: 早退前复核注册表；模块已被注销（如删除后
+            // 重新导入同 id）时不冒充已加载，清记录后走完整加载。
+            if Self.isRegistered(id: id) {
+                records[index].loadState = .loaded
+                updateInitialLoadCompletion()
+                return
+            }
+            loadedHandles.removeValue(forKey: id)
+            loadedDependencyNames.removeValue(forKey: id)
         }
         if record.loadState == .signing { return }
         let manifest = record.manifest
@@ -372,9 +448,13 @@ final class LCExtensionStore: ObservableObject {
     }
 
     private func setFailed(id: String, summary: String, detail: String, needsCertificate: Bool) {
-        guard let index = records.firstIndex(where: { $0.id == id }) else { return }
+        guard let index = records.firstIndex(where: { $0.id == id }) else {
+            updateInitialLoadCompletion()
+            return
+        }
         records[index].loadState = .failed(summary: summary, detail: detail,
                                            needsCertificate: needsCertificate)
+        updateInitialLoadCompletion()
         LCV22Log.shared.write(
             "扩展加载失败：\(records[index].manifest.name)（\(id)）— \(summary)；\(detail)",
             category: .extension, level: .error)
@@ -386,7 +466,7 @@ final class LCExtensionStore: ObservableObject {
         let record = records[index]
         let manifest = record.manifest
 
-        preloadBundledDependencies(directory: record.directory, binaryURL: binaryURL)
+        preloadBundledDependencies(id: id, directory: record.directory, binaryURL: binaryURL)
 
         // 同步落盘：插件在宿主进程内运行，自身崩溃会带崩宿主，
         // 崩前最后一步留得住。
@@ -421,13 +501,15 @@ final class LCExtensionStore: ObservableObject {
             return
         }
         entry.register()
-        loadedHandles[id] = handle
-
-        if ModuleRegistry.shared.sortedModules.contains(where: { $0.id == id })
-            || GnoixPluginCapabilityRegistry.shared.hasCapability(id: id) {
+        // V43: handle 只在注册表/能力校验通过后才记录；校验
+        // 不过不记录（也不 dlclose，register 已跑过任意代码），
+        // 下次 load 会重新 dlopen+register，不冒充已加载。
+        if Self.isRegistered(id: id) {
+            loadedHandles[id] = handle
             if let i = records.firstIndex(where: { $0.id == id }) {
                 records[i].loadState = .loaded
             }
+            updateInitialLoadCompletion()
             LCV22Log.shared.write("扩展已加载：\(manifest.name)（\(id)）", category: .extension)
         } else {
             setFailed(id: id, summary: "加载失败：模块未注册",
@@ -519,11 +601,19 @@ final class LCExtensionStore: ObservableObject {
         return result.sorted { $0.path < $1.path }
     }
 
-    private func preloadBundledDependencies(directory: URL, binaryURL: URL) {
+    private func preloadBundledDependencies(id: String, directory: URL, binaryURL: URL) {
         for dep in Self.bundledDependencyBinaries(directory: directory, binaryURL: binaryURL) {
-            guard !loadedDependencyNames.contains(dep.lastPathComponent) else { continue }
+            // 任一扩展已预载过同名依赖就跳过 dlopen（同名不同
+            // 路径在进程内只能有一份），但记录记到本扩展名下，
+            // 删别的扩展不会把这份记录一起清掉。
+            let alreadyLoaded = loadedDependencyNames.values
+                .contains { $0.contains(dep.lastPathComponent) }
+            if alreadyLoaded {
+                loadedDependencyNames[id, default: []].insert(dep.lastPathComponent)
+                continue
+            }
             if dlopen(dep.path, RTLD_LAZY | RTLD_GLOBAL) != nil {
-                loadedDependencyNames.insert(dep.lastPathComponent)
+                loadedDependencyNames[id, default: []].insert(dep.lastPathComponent)
             } else {
                 let detail = dlerror().map { String(cString: $0) } ?? "未知错误"
                 LCV22Log.shared.write("扩展依赖预载失败：\(dep.lastPathComponent) — \(detail)",
@@ -794,7 +884,6 @@ struct LCExtensionsView: View {
     @State private var errorMessage: String?
     @State private var restartNotice: String?
     @State private var pendingReplace: (url: URL, name: String)?
-    @State private var pendingDelete: LCExtensionRecord?
     @State private var importingBackup = false
     @State private var backupShareURL: URL?
     @State private var backupMessage: String?
@@ -804,6 +893,9 @@ struct LCExtensionsView: View {
             List {
                 Section {
                     Button {
+                        // V43: 本地导入入口先清备份标记，备份选择
+                        // 取消后残留的标记不误吞这次本地导入。
+                        importingBackup = false
                         showingImporter = true
                     } label: {
                         Label("本地导入扩展", systemImage: "square.and.arrow.down")
@@ -887,11 +979,14 @@ struct LCExtensionsView: View {
                 allowedContentTypes: Self.importTypes,
                 allowsMultipleSelection: false
             ) { result in
+                // V43: 成功/空结果/失败（含取消报错）都先清备份
+                // 标记再分发，标记不残留到下一次导入。
+                let wasImportingBackup = importingBackup
+                importingBackup = false
                 switch result {
                 case .success(let urls):
                     if let url = urls.first {
-                        if importingBackup {
-                            importingBackup = false
+                        if wasImportingBackup {
                             importBackup(url)
                         } else {
                             importPicked(url, replace: false)
