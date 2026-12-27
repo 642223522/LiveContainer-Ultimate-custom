@@ -100,15 +100,27 @@ final class LCRSDJITManager: ObservableObject {
         engineTouched = true
         state = .connecting
         LCV22LogWrite("JIT 开始连接隧道", category: .jit)
-        let result: Result<String, String> = await withCheckedContinuation { cont in
-            engineQueue.async {
-                do {
-                    try SideRemoteInstallerService.shared.ensureConnected(pairing: pairing)
-                    let v = ProcessInfo.processInfo.operatingSystemVersion
-                    cont.resume(returning: .success("\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"))
-                } catch {
-                    cont.resume(returning: .failure(error.localizedDescription))
+        // V47 隧道保活：关飞行后连接可能被系统掐断，同一通道
+        // 自动重连（最多 3 轮、间隔 2 秒），不回蜂窝引导循环；
+        // 已建立连接 ensureConnected 内部复用不主动断。
+        var result: Result<String, String> = .failure("隧道连接未完成")
+        for attempt in 1...3 {
+            result = await withCheckedContinuation { cont in
+                engineQueue.async {
+                    do {
+                        try SideRemoteInstallerService.shared.ensureConnected(pairing: pairing)
+                        let v = ProcessInfo.processInfo.operatingSystemVersion
+                        cont.resume(returning: .success("\(v.majorVersion).\(v.minorVersion).\(v.patchVersion)"))
+                    } catch {
+                        cont.resume(returning: .failure(error.localizedDescription))
+                    }
                 }
+            }
+            if case .success = result { break }
+            if attempt < 3 {
+                LCV22LogWrite("JIT 隧道第 \(attempt) 轮没连上，2 秒后同通道重连",
+                              category: .jit, level: .warning)
+                try? await Task.sleep(nanoseconds: 2_000_000_000)
             }
         }
         guard gen == generation else { return false }
@@ -325,13 +337,19 @@ struct LCRSDSection: View {
     }
 }
 
-// MARK: - V46 蜂窝模式引导（飞行模式切换绕过）
+// MARK: - V47 蜂窝模式引导（照 SideInstaller 形态：小窗弹窗+
+// 一步一停+手动飞行模式；状态机/隧道保活对齐上游口径）
 //
-// 蜂窝下 iOS 不接受回环 VPN 新连接（SideInstaller 同款问题）：
-// 开飞行模式 → 隧道（Surge reflect / LocalDevVPN / 任意回环
-// 隧道软件）连上 → 关飞行恢复蜂窝 → 继续。认隧道真连通
-// （10.7.0.1 lockdownd/RSD 口可达），不认软件名。Wi-Fi 或
-// 隧道已通时不打扰。ID 签名安装/手动刷新/JIT 连接三处共用。
+// 蜂窝下 iOS 不接受回环 VPN 新连接：先弹窗提示、用户确认才
+// 开始引导 → 开飞行模式 → 隧道（Surge reflect / LocalDevVPN /
+// 任意回环隧道软件）连上 → 关飞行恢复蜂窝 → 等隧道保活/重连
+// 确认后继续原任务。认隧道真连通（10.7.0.1 lockdownd/RSD 口
+// 可达），不认软件名。网络识别：Wi-Fi 看 en0 真实地址+路径
+// .wifi，蜂窝看路径 .cellular，无网（飞行）不误判成蜂窝。
+// 弹窗走 UIKit UIAlertController 小窗、触发即弹（旧版三处
+// SwiftUI sheet 互相冲突，要滑后台才出来），回前台立即重显。
+// 关飞行后隧道断了等同一通道自动重连（30 秒），不回第 1 步
+// 无限循环；等不到明说失败停当前步，用户可重试或取消。
 
 import Network
 
@@ -340,44 +358,65 @@ final class LCCellularGuide: ObservableObject {
     static let shared = LCCellularGuide()
 
     enum Step: Equatable {
-        case airplaneOn    // 等用户开飞行模式
-        case tunnelUp      // 等隧道连上
-        case airplaneOff   // 等关飞行恢复蜂窝
+        case confirm     // 先提示，用户确认才开始
+        case airplaneOn
+        case tunnelUp
+        case airplaneOff
+        case tunnelHold  // 关飞行后等隧道保活/重连
     }
 
     @Published private(set) var presenting = false
-    @Published private(set) var step: Step = .airplaneOn
+    @Published private(set) var step: Step = .confirm
     @Published private(set) var actionName = ""
 
     private var continuation: CheckedContinuation<Bool, Never>?
     private var pollTask: Task<Void, Never>?
+    private var holdDeadline: Date?
+    private weak var alert: UIAlertController?
     private let monitor = NWPathMonitor()
-    private let monitorQueue = DispatchQueue(label: "LCV46.cellular.guide")
+    private let monitorQueue = DispatchQueue(label: "LCV47.cellular.guide")
 
-    private init() { monitor.start(queue: monitorQueue) }
+    private init() {
+        monitor.start(queue: monitorQueue)
+        NotificationCenter.default.addObserver(
+            forName: UIApplication.didBecomeActiveNotification,
+            object: nil, queue: .main) { [weak self] _ in
+            Task { @MainActor in self?.presentAlertIfNeeded() }
+        }
+    }
 
-    /// 隧道真连通：回环 lockdownd(62078) 或 RSD(49152) 任一可达。
     nonisolated static func tunnelReachable() -> Bool {
         LoopbackVPNManager.isHostPortReachable(
             host: "10.7.0.1", ports: [62078, 49152], timeoutSeconds: 0.6)
     }
 
-    private var pathSatisfied: Bool { monitor.currentPath.status == .satisfied }
-    private var onCellular: Bool { monitor.currentPath.usesInterfaceType(.cellular) }
+    private var path: NWPath { monitor.currentPath }
+    private var onWiFi: Bool {
+        CellularNetworkChecker.isWiFiInterfaceActive()
+            || path.usesInterfaceType(.wifi)
+    }
+    private var onCellular: Bool {
+        !onWiFi && path.status == .satisfied
+            && path.usesInterfaceType(.cellular)
+    }
 
-    /// 蜂窝且隧道没通才引导；返回 false 表示用户取消，调用方停。
+    /// 蜂窝且隧道没通才引导，且先弹窗提示、用户确认才开始；
+    /// Wi-Fi/隧道已通直接放行。返回 false = 用户取消/等不到隧道。
     func prepareIfNeeded(action: String) async -> Bool {
-        guard CellularNetworkChecker.shared.isNoWiFi else { return true }
-        if await Task.detached(priority: .userInitiated, operation: { Self.tunnelReachable() }).value {
+        guard onCellular else { return true }
+        if await Task.detached(priority: .userInitiated,
+                               operation: { Self.tunnelReachable() }).value {
             return true
         }
         guard continuation == nil else { return false }
         actionName = action
-        step = .airplaneOn
+        step = .confirm
         presenting = true
-        LCV22LogWrite("蜂窝模式引导开始：\(action)（隧道未通，走飞行模式切换）", category: .jit)
+        LCV22LogWrite("蜂窝模式提示：\(action)（蜂窝且隧道未通，等用户确认）",
+                      category: .jit)
         return await withCheckedContinuation { cont in
             continuation = cont
+            presentAlertIfNeeded()
             pollTask = Task { [weak self] in
                 while !Task.isCancelled {
                     try? await Task.sleep(nanoseconds: 1_000_000_000)
@@ -389,98 +428,138 @@ final class LCCellularGuide: ObservableObject {
     }
 
     private func advance() async {
+        guard presenting else { return }
         switch step {
+        case .confirm:
+            break // 等用户点确认，不自动开始
         case .airplaneOn:
-            // 飞行模式开：网络路径不再 satisfied（蜂窝+Wi-Fi 都断，
-            // 回环隧道接口不算 satisfied 的主路径时也可能仍
-            // satisfied——同时认隧道已通直接跳下一步）。
-            if !pathSatisfied {
-                step = .tunnelUp
-            } else if await Task.detached(priority: .userInitiated,
-                                            operation: { Self.tunnelReachable() }).value {
-                step = .airplaneOff
+            if path.status != .satisfied {
+                setStep(.tunnelUp)
+            } else if await tunnelUp() {
+                setStep(.airplaneOff)
             }
         case .tunnelUp:
-            if await Task.detached(priority: .userInitiated,
-                                    operation: { Self.tunnelReachable() }).value {
-                step = .airplaneOff
+            if await tunnelUp() {
                 LCV22LogWrite("蜂窝模式引导：隧道已连上，等关飞行模式", category: .jit)
+                setStep(.airplaneOff)
             }
         case .airplaneOff:
-            if pathSatisfied && (onCellular || !CellularNetworkChecker.shared.isNoWiFi) {
+            if onCellular || onWiFi {
+                // 蜂窝回来了：不立刻放行，等隧道保活确认，
+                // 断了等同一通道重连，不回第 1 步循环。
+                holdDeadline = Date().addingTimeInterval(30)
+                setStep(.tunnelHold)
+            }
+        case .tunnelHold:
+            if await tunnelUp() {
                 finish(true)
+            } else if let deadline = holdDeadline, Date() > deadline {
+                LCV22LogWrite("蜂窝模式引导：关飞行后隧道 30 秒没保住/重连上，停当前步",
+                              category: .jit, level: .warning)
+                holdDeadline = nil
+                setStep(.tunnelUp) // 停在等隧道步重试，不回第 1 步
             }
         }
     }
 
-    /// 手动重检当前步（切网/回前台后状态没推进时点它；
-    /// 失败停在当前步可重试，不静默结束原任务）。
-    func recheck() {
-        Task { await advance() }
+    private func tunnelUp() async -> Bool {
+        await Task.detached(priority: .userInitiated,
+                            operation: { Self.tunnelReachable() }).value
     }
 
+    func recheck() { Task { await advance() } }
     func cancel() { finish(false) }
+
+    private func setStep(_ newStep: Step) {
+        step = newStep
+        presentAlertIfNeeded()
+    }
 
     private func finish(_ ok: Bool) {
         pollTask?.cancel()
         pollTask = nil
         presenting = false
+        holdDeadline = nil
+        alert?.dismiss(animated: true)
+        alert = nil
         LCV22LogWrite("蜂窝模式引导\(ok ? "完成，继续" : "被用户取消")：\(actionName)",
                       category: .jit)
         continuation?.resume(returning: ok)
         continuation = nil
     }
-}
 
-struct LCCellularGuideSheet: View {
-    @ObservedObject private var guide = LCCellularGuide.shared
+    // MARK: 小窗弹窗（UIAlertController，触发即弹）
 
-    var body: some View {
-        VStack(spacing: 16) {
-            Image(systemName: "airplane.circle.fill")
-                .font(.system(size: 44))
-                .foregroundColor(.orange)
-            Text("蜂窝模式：\(guide.actionName)")
-                .font(.headline)
-            Text(stepText)
-                .font(.subheadline)
-                .multilineTextAlignment(.center)
-            ProgressView()
-            Text("隧道软件不限（Surge 回环 / LocalDevVPN 都行），以隧道真连通为准。")
-                .font(.caption)
-                .foregroundColor(.secondary)
-                .multilineTextAlignment(.center)
-            Button("我已操作，重新检测") { guide.recheck() }
-                .buttonStyle(.borderedProminent)
-            Button("取消", role: .cancel) { guide.cancel() }
+    private var stepTitle: String {
+        switch step {
+        case .confirm: return "蜂窝模式：\(actionName)"
+        case .airplaneOn: return "第 1 步：打开飞行模式"
+        case .tunnelUp: return "第 2 步：连上隧道"
+        case .airplaneOff: return "第 3 步：关闭飞行模式"
+        case .tunnelHold: return "正在确认隧道"
         }
-        .padding(24)
-        .interactiveDismissDisabled()
     }
 
-    private var stepText: String {
-        switch guide.step {
+    private var stepMessage: String {
+        switch step {
+        case .confirm:
+            return "现在用的是蜂窝流量，隧道还没连上。\(actionName)需要先开飞行模式连上隧道、再关飞行恢复蜂窝。点「开始」才引导，不会自动开始。"
         case .airplaneOn:
-            return "第 1 步：在控制中心手动打开飞行模式。蜂窝下系统不接受回环隧道新连接，先断开蜂窝隧道才能连上。检测到断开自动下一步，不用快捷指令。"
+            return "在控制中心手动打开飞行模式。检测到断开自动下一步。"
         case .tunnelUp:
-            return "第 2 步：保持飞行模式，打开你的隧道软件（Surge 回环 / LocalDevVPN）连上，正在检测隧道…"
+            return "保持飞行模式，打开隧道软件（Surge 回环 / LocalDevVPN 都行）连上，正在检测隧道…"
         case .airplaneOff:
-            return "第 3 步：隧道已连上。手动关闭飞行模式恢复蜂窝，检测到蜂窝回来就自动继续原任务。"
+            return "隧道已连上。手动关闭飞行模式恢复蜂窝，检测到蜂窝回来并确认隧道还在，就自动继续。"
+        case .tunnelHold:
+            return "蜂窝已恢复，正在确认隧道保活/重连同一通道…（最多等 30 秒，不用再开飞行模式）"
         }
+    }
+
+    private func presentAlertIfNeeded() {
+        guard presenting, UIApplication.shared.applicationState == .active else { return }
+        if let alert, alert.presentingViewController != nil {
+            alert.title = stepTitle
+            alert.message = stepMessage
+            return
+        }
+        guard let top = Self.topViewController() else { return }
+        let controller = UIAlertController(
+            title: stepTitle, message: stepMessage, preferredStyle: .alert)
+        if step == .confirm {
+            controller.addAction(UIAlertAction(title: "开始", style: .default) { [weak self] _ in
+                self?.alert = nil
+                self?.setStep(.airplaneOn)
+            })
+        } else {
+            controller.addAction(UIAlertAction(
+                title: "我已操作，重新检测", style: .default) { [weak self] _ in
+                self?.alert = nil
+                self?.recheck()
+                self?.presentAlertIfNeeded()
+            })
+        }
+        controller.addAction(UIAlertAction(title: "取消", style: .cancel) { [weak self] _ in
+            self?.cancel()
+        })
+        alert = controller
+        top.present(controller, animated: true)
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first { $0.isKeyWindow }
+            ?? scenes.flatMap(\.windows).first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        return top
     }
 }
 
-/// 挂引导弹窗的修饰器：ID 页 / 容器页 / ⚡️区共用。
+/// 旧挂载点保留为空修饰器：弹窗改由引导器自己小窗呈现，
+/// 三处 SwiftUI sheet 冲突（要滑后台才出来）就此消除。
 struct LCCellularGuidePresenter: ViewModifier {
-    @ObservedObject private var guide = LCCellularGuide.shared
-    func body(content: Content) -> some View {
-        content.sheet(isPresented: Binding(
-            get: { guide.presenting },
-            set: { if !$0 { guide.cancel() } }
-        )) {
-            LCCellularGuideSheet()
-        }
-    }
+    func body(content: Content) -> some View { content }
 }
 
 extension View {
