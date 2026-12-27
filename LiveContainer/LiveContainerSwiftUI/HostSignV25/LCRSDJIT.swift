@@ -419,6 +419,10 @@ final class LCCellularGuide: ObservableObject {
     private var forceFreshEstablish = false
     /// 相同失败只落盘一次（poll 每秒一轮，不刷日志）。
     private var lastFailureSignature: String?
+    /// 第 2 步最近一轮探测明细（弹窗明说探了哪些、隧道接口
+    /// 在不在，给可操作提示，不干等；V49 Surge reflect 卡
+    /// 第 2 步真机反馈后加）。
+    private var lastProbeReport = ""
     private weak var alert: UIAlertController?
     /// 当前弹窗的按钮组签名，变了才拆掉重弹（同组只更新文案）。
     private var presentedButtonKind: String?
@@ -469,6 +473,7 @@ final class LCCellularGuide: ObservableObject {
         step = .confirm
         holdFailure = nil
         lastFailureSignature = nil
+        lastProbeReport = ""
         presenting = true
         LCV22LogWrite("蜂窝模式提示：\(action)（蜂窝且未持有隧道连接，等用户确认）",
                       category: .jit)
@@ -667,12 +672,36 @@ final class LCCellularGuide: ObservableObject {
     /// 探测候选：10.7.0.1 + 当前 utun 接口 IPv4，认隧道真
     /// 连通不认软件名（Surge reflect / LocalDevVPN 都行）。
     private static func candidateHosts() -> [String] {
+        // 10.7.0.1 优先（Surge reflect / LocalDevVPN 标准
+        // 回环），再带全部 utun 接口 IPv4：Surge 与系统
+        // 其它 utun（iCloud 专用代理等）并存时只取第一个
+        // 会探错接口（V49）。
         var hosts = ["10.7.0.1"]
-        if let utun = NetworkInterface.activeUtunIPv4(),
-           !hosts.contains(utun.address) {
-            hosts.append(utun.address)
+        for entry in NetworkInterface.ipv4Entries()
+        where entry.name.hasPrefix("utun")
+            && (entry.isUp || entry.isRunning)
+            && !entry.address.isEmpty
+            && !hosts.contains(entry.address) {
+            hosts.append(entry.address)
         }
         return hosts
+    }
+
+    /// 接口快照（弹窗/日志诊断）：utun 在不在直接决定
+    /// Surge 是否还运行——飞行模式下 Surge 常被系统断开，
+    /// utun 消失时探什么都不通，必须明说让用户去 Surge
+    /// 重新打开，而不是干等（V49）。
+    private static func interfaceSnapshot() -> String {
+        let entries = NetworkInterface.ipv4Entries()
+        let utuns = entries.filter {
+            $0.name.hasPrefix("utun") && ($0.isUp || $0.isRunning)
+        }
+        let utunText = utuns.isEmpty
+            ? "无 utun 接口（隧道软件没在运行）"
+            : "utun 接口 \(utuns.count) 个（"
+                + utuns.map { "\($0.name) \(maskedHost($0.address))" }
+                    .joined(separator: "、") + "）"
+        return utunText
     }
 
     private func establishHeldConnection() async {
@@ -701,7 +730,7 @@ final class LCCellularGuide: ObservableObject {
             for port in [62078, 49152] {
                 let result = await Task.detached(priority: .userInitiated) {
                     Self.connectSocket(host: host, port: port,
-                                       timeoutSeconds: 0.6)
+                                       timeoutSeconds: 1.5)
                 }.value
                 switch result {
                 case .success(let fd):
@@ -715,10 +744,19 @@ final class LCCellularGuide: ObservableObject {
             if probed != nil { break }
         }
         guard let probed else {
+            lastProbeReport = "已探：" + failures.joined(separator: "；")
+                + "。\n" + Self.interfaceSnapshot() + "。"
+                + "\nSurge 在飞行模式下常被系统断开：去 Surge "
+                + "重新打开开关（保持飞行模式），确认回环规则 "
+                + "10.7.0.1 = reflect 还在，再回来等自动检测；"
+                + "LocalDevVPN 同理确认已连接。"
             logFailureOnce(
                 signature: "probe-\(failures.joined(separator: ";"))",
                 message: "蜂窝模式引导：飞行中探测隧道未通（"
-                    + failures.joined(separator: "；") + "），保持飞行等隧道连上")
+                    + failures.joined(separator: "；") + "；"
+                    + Self.interfaceSnapshot()
+                    + "），保持飞行等隧道连上")
+            presentAlertIfNeeded()
             return
         }
         heldTargetHost = probed.host
@@ -769,7 +807,7 @@ final class LCCellularGuide: ObservableObject {
             // ensure 失败：仍在飞行中，裸 socket 持有兜底。
             let retry = await Task.detached(priority: .userInitiated) {
                 Self.connectSocket(host: probed.host, port: probed.port,
-                                   timeoutSeconds: 0.6)
+                                   timeoutSeconds: 1.5)
             }.value
             switch retry {
             case .success(let fd):
@@ -781,6 +819,11 @@ final class LCCellularGuide: ObservableObject {
                     category: .jit)
                 if presenting { setStep(.airplaneOff) }
             case .failure(let reason):
+                lastProbeReport = "探通了 \(Self.maskedHost(probed.host)):\(probed.port)，"
+                    + "但建持有连接失败：\(lastHoldError)；裸 socket "
+                    + "重试也失败：\(reason)。保持飞行模式，确认隧道"
+                    + "软件还连着，等自动重试。"
+                presentAlertIfNeeded()
                 logFailureOnce(
                     signature: "raw-hold-\(reason)",
                     message: "蜂窝模式引导：裸 socket 持有也失败（\(reason)），保持飞行重试")
@@ -913,6 +956,7 @@ final class LCCellularGuide: ObservableObject {
         holdFailure = nil
         holdDeadline = nil
         lastFailureSignature = nil
+        lastProbeReport = ""
         let wasService: Bool
         if case .service = held { wasService = true } else {
             wasService = false
@@ -980,8 +1024,10 @@ final class LCCellularGuide: ObservableObject {
             return "现在用的是蜂窝流量，隧道还没连上。\(actionName)需要先开飞行模式建立并持有隧道连接、再关飞行恢复蜂窝（连接保住就能继续）。点「开始」才引导，不会自动开始。"
         case .airplaneOn:
             return "在控制中心手动打开飞行模式。检测到断开自动下一步。"
-        case .tunnelUp:
-            return "保持飞行模式，打开隧道软件（Surge 回环 / LocalDevVPN 都行）连上，正在建立并持有隧道连接…"
+                case .tunnelUp:
+            let base = "保持飞行模式，打开隧道软件（Surge 回环 / LocalDevVPN 都行）连上，正在建立并持有隧道连接…"
+            return lastProbeReport.isEmpty
+                ? base : base + "\n\n" + lastProbeReport
         case .airplaneOff:
             return "隧道连接已建立并持有。手动关闭飞行模式恢复蜂窝，确认持有连接还活着就自动继续。"
         case .tunnelHold:
