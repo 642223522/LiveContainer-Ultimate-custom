@@ -14,3 +14,4 @@ HEADER_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../Vendor/OpenSSL.framework/Heade
 LIBRARY_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64"
 OTHER_LDFLAGS = $(inherited) -framework OpenSSL -l apple_auth
 SWIFT_INCLUDE_PATHS = $(inherited) "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64/Headers"
+OTHER_SWIFT_FLAGS = $(inherited) -I "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64/Headers"
