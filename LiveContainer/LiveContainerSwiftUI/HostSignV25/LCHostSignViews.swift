@@ -91,14 +91,13 @@ struct LCHostSignView: View {
             } else {
                 loginSection
             }
-            if let status = sign.statusText {
+            // V52: 刷新/安装流水线进度走小窗口弹窗，不在页内
+            // 占块（页内状态块文字重叠）；登录等状态仍页内显示。
+            if let status = sign.statusText, sign.pipelineStage == nil {
                 Section {
                     HStack(spacing: 8) {
                         if sign.busy { ProgressView() }
                         Text(status).font(.subheadline)
-                    }
-                    if sign.pipelineStage != nil {
-                        Button("取消", role: .cancel) { sign.cancelPipeline() }
                     }
                 }
             }
@@ -182,6 +181,12 @@ struct LCHostSignView: View {
             }
         }
         .onDisappear { sign.idPageVisible = false }
+        // V52: 刷新进度小窗，步骤在窗内更新，完成自动关窗。
+        .onChange(of: sign.pipelineStage) { stage in
+            LCRefreshProgressPopup.shared.update(stage: stage) {
+                sign.cancelPipeline()
+            }
+        }
         .cellularGuideSheet()
         .onChange(of: sign.certLimitNonce) { nonce in
             guard nonce != handledCertLimitNonce else { return }
@@ -1594,5 +1599,58 @@ struct LCJITLessSectionView: View {
         LCUtils.appGroupUserDefault.set(nil, forKey: "LCCertificateUpdateDate")
         certificateDataFound = false
         UserDefaults.standard.set(nil, forKey: "LCAppGroupID")
+    }
+}
+
+/// V52: 刷新进度小窗口弹窗（UIAlertController）。步骤文字
+/// 在窗内更新，完成（stage 变 nil）自动关窗；取消按钮停流水线。
+final class LCRefreshProgressPopup {
+    static let shared = LCRefreshProgressPopup()
+    private weak var alert: UIAlertController?
+    private var onCancel: (() -> Void)?
+
+    func update(stage: String?, onCancel: @escaping () -> Void) {
+        self.onCancel = onCancel
+        guard let stage else {
+            alert?.dismiss(animated: true)
+            alert = nil
+            return
+        }
+        if let alert, alert.presentingViewController != nil {
+            alert.message = stage
+            return
+        }
+        guard UIApplication.shared.applicationState == .active,
+              let top = Self.topViewController(),
+              top.presentedViewController == nil else { return }
+        let controller = UIAlertController(
+            title: "刷新签名", message: stage, preferredStyle: .alert)
+        let spinner = UIActivityIndicatorView(style: .medium)
+        spinner.translatesAutoresizingMaskIntoConstraints = false
+        spinner.startAnimating()
+        controller.view.addSubview(spinner)
+        NSLayoutConstraint.activate([
+            spinner.centerXAnchor.constraint(
+                equalTo: controller.view.centerXAnchor),
+            spinner.bottomAnchor.constraint(
+                equalTo: controller.view.bottomAnchor, constant: -52),
+        ])
+        controller.addAction(UIAlertAction(
+            title: "取消", style: .cancel) { [weak self] _ in
+            self?.alert = nil
+            self?.onCancel?()
+        })
+        alert = controller
+        top.present(controller, animated: true)
+    }
+
+    private static func topViewController() -> UIViewController? {
+        let scenes = UIApplication.shared.connectedScenes
+            .compactMap { $0 as? UIWindowScene }
+        let window = scenes.flatMap(\.windows).first { $0.isKeyWindow }
+            ?? scenes.flatMap(\.windows).first
+        var top = window?.rootViewController
+        while let presented = top?.presentedViewController { top = presented }
+        return top
     }
 }
