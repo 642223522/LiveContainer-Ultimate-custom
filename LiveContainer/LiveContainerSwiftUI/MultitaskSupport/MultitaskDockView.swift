@@ -115,12 +115,25 @@ class AppInfoProvider {
     @objc let appUUID: String
     let appInfo: LCAppInfo?
     let view: UIView?
-    
+    // Custom V73: extension-plugin window entry in the same dock.
+    // No guest appInfo/icon; dock renders the plugin's SF Symbol.
+    let iconSystemName: String?
+
     @objc init(appName: String, appUUID: String, appInfo: LCAppInfo? = nil, view: UIView?) {
         self.appName = appName
         self.appUUID = appUUID
         self.appInfo = appInfo
         self.view = view
+        self.iconSystemName = nil
+        super.init()
+    }
+
+    init(appName: String, appUUID: String, iconSystemName: String?, view: UIView?) {
+        self.appName = appName
+        self.appUUID = appUUID
+        self.appInfo = nil
+        self.view = view
+        self.iconSystemName = iconSystemName
         super.init()
     }
 }
@@ -433,7 +446,10 @@ class AppInfoProvider {
     }
     
     @objc public func removeRunningApp(_ appUUID: String) {
-        guard isDockEnabled() else { return }
+        // V73: extension entries register even when guests use
+        // native windows (dock disabled for guests); their removal
+        // must still land.
+        guard isDockEnabled() || apps.contains(where: { $0.appUUID == appUUID }) else { return }
         
         DispatchQueue.main.async {
             self.apps.removeAll { $0.appUUID == appUUID }
@@ -447,7 +463,11 @@ class AppInfoProvider {
     }
     
     @objc public func showDock() {
-        guard isDockEnabled() else { return }
+        showDock(force: false)
+    }
+
+    public func showDock(force: Bool) {
+        guard force || isDockEnabled() else { return }
         guard !isVisible, let hostingController = hostingController else { return }
         
         guard let keyWindow = self.keyWindow else { return }
@@ -607,8 +627,10 @@ class AppInfoProvider {
     private func passURLSchemeToView(_ view: UIView) {
         if let launchUrl = UserDefaults.standard.string(forKey: "launchAppUrlScheme") {
             UserDefaults.standard.removeObject(forKey: "launchAppUrlScheme")
-            if let decoratedVC = view._viewDelegate() as? DecoratedAppSceneViewController {
-                decoratedVC.appSceneVC.openURLScheme(launchUrl)
+            // V73: extension windows have no guest scene VC.
+            if let decoratedVC = view._viewDelegate() as? DecoratedAppSceneViewController,
+               let sceneVC = decoratedVC.appSceneVC {
+                sceneVC.openURLScheme(launchUrl)
             }
         }
     }
@@ -716,6 +738,27 @@ class AppInfoProvider {
         }
     }
     
+    // Custom V73: extension-plugin window joins the same dock as
+    // guest windows (tap icon = bringMultitaskViewToFront, same
+    // restore animation; minimize-all includes it). Registered
+    // regardless of the guest virtual/native mode setting, since
+    // the extension window itself is a virtual window. Append is
+    // synchronous so reopen/dedupe sees it immediately.
+    @objc public func addRunningExtensionApp(_ appName: String, appUUID: String, iconSystemName: String?, view: UIView?) {
+        if apps.contains(where: { $0.appUUID == appUUID }) {
+            return
+        }
+        apps.append(DockAppModel(appName: appName, appUUID: appUUID,
+                                 iconSystemName: iconSystemName, view: view))
+        if apps.count == 1 {
+            showDock(force: true)
+        } else if isVisible {
+            updateDockFrame()
+        } else {
+            showDock(force: true)
+        }
+    }
+
     @objc public func minimizeAllWindows(except: DecoratedAppSceneViewController? = nil) {
         DispatchQueue.main.async {
             self.apps.forEach { app in
@@ -1106,7 +1149,18 @@ struct AppIconView: View {
     
     var body: some View {
         Group {
-            if isLoading && appIcon == nil {
+            if let iconSystemName = app.iconSystemName {
+                // V73: extension entry — plugin SF Symbol, never a
+                // same-named guest app's icon.
+                RoundedRectangle(cornerRadius: 16)
+                    .fill(Color(uiColor: UIColor.secondarySystemBackground))
+                    .overlay {
+                        Image(systemName: iconSystemName.isEmpty
+                              ? "puzzlepiece.extension.fill" : iconSystemName)
+                            .font(.system(size: iconSize * 0.45))
+                            .foregroundColor(Color(uiColor: UIColor.label))
+                    }
+            } else if isLoading && appIcon == nil {
                 LoadingIconView()
             } else if let icon = appIcon {
                 IconImageView(icon: icon)
@@ -1138,6 +1192,7 @@ struct AppIconView: View {
     }
     
     private func loadAppIcon() {
+        guard app.iconSystemName == nil else { return }
         let cacheKey = "\(app.appName)_\(app.appUUID)"
         
         if let cachedIcon = IconCacheManager.shared.getIcon(for: cacheKey) {

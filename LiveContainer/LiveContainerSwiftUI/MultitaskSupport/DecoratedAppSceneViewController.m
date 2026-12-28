@@ -27,6 +27,10 @@
 @property(nonatomic) UIView* statusDotView;
 @property(nonatomic) UIImageView* titleIconView;
 @property(nonatomic) BOOL isMigratingToNative;
+// Custom V73: extension content window (contentVC hosted, no guest).
+@property(nonatomic) BOOL isExtensionWindow;
+@property(nonatomic) NSString* iconSystemName;
+@property(nonatomic) BOOL didNotifyClose;
 @property(nonatomic, weak) UIViewController* rootVC;
 @property(nonatomic) BOOL titleBarWasNarrow;
 @end
@@ -109,6 +113,57 @@
     return self;
 }
 
+// Custom V73: extension window — same decorated guest window and
+// same dock, hosting an in-process content VC instead of a guest
+// scene. No guest registry / saved-frame / pid machinery.
+- (instancetype)initWindowName:(NSString*)windowName iconSystemName:(NSString*)iconSystemName extensionID:(NSString*)extensionID rootVC:(UIViewController*)rootVC contentVC:(UIViewController*)contentVC {
+    self = [super initWithNibName:nil bundle:nil];
+    self.view = [[UIStackView alloc] initWithFrame:self.view.frame];
+    UIView *hostingView = MultitaskDockManager.shared.windowHostingView;
+    UIViewController *hostRootVC = hostingView.window.rootViewController;
+    if (hostRootVC) {
+        rootVC = hostRootVC;
+    }
+    if (!self.parentViewController && rootVC) {
+        [rootVC addChildViewController:self];
+    }
+    [hostingView addSubview:self.view];
+    [self didMoveToParentViewController:rootVC];
+    _rootVC = rootVC;
+    _isExtensionWindow = YES;
+    _iconSystemName = iconSystemName;
+    _contentVC = contentVC;
+    _dataUUID = [@"extension:" stringByAppendingString:extensionID ?: @""];
+    _bundleId = extensionID;
+    _scaleRatio = 1.0;
+    _isMaximized = NO;
+    self.title = windowName;
+    [self setupDecoratedView];
+    // Cascade slightly like guest windows stack, so a second plugin
+    // window is not exactly under the first.
+    NSUInteger existing = hostingView.subviews.count > 0 ? hostingView.subviews.count - 1 : 0;
+    CGFloat step = (existing % 5) * 24;
+    if (step > 0) {
+        CGRect frame = self.view.frame;
+        frame.origin.x += step;
+        frame.origin.y += step;
+        self.view.frame = frame;
+        [self updateOriginalFrame];
+    }
+    [MultitaskDockManager.shared addRunningExtensionApp:windowName appUUID:_dataUUID iconSystemName:iconSystemName view:self.view];
+    [self setupTitleBar];
+    [self updateTitleLabel];
+    UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(maximizeWindow)];
+    doubleTap.numberOfTapsRequired = 2;
+    [self.navigationBar addGestureRecognizer:doubleTap];
+    return self;
+}
+
+// The VC whose view fills the window: guest scene or extension content.
+- (UIViewController *)hostedVC {
+    return _contentVC ?: _appSceneVC;
+}
+
 - (void)setupDecoratedView {
     CGFloat navBarHeight = 38;
     BOOL isLandscape = UIInterfaceOrientationIsLandscape(UIApp.statusBarOrientation);
@@ -187,22 +242,25 @@
     // Custom v18: guest VC may still be parented to the native
     // window's hosting controller on return-to-virtual; unparent
     // before re-adding or UIKit throws a parenting exception.
-    if (_appSceneVC.parentViewController && _appSceneVC.parentViewController != self) {
-        [_appSceneVC willMoveToParentViewController:nil];
-        [_appSceneVC.view removeFromSuperview];
-        [_appSceneVC removeFromParentViewController];
+    // Custom V73: same attach for extension contentVC.
+    UIViewController *hosted = [self hostedVC];
+    if (!hosted) return;
+    if (hosted.parentViewController && hosted.parentViewController != self) {
+        [hosted willMoveToParentViewController:nil];
+        [hosted.view removeFromSuperview];
+        [hosted removeFromParentViewController];
     }
-    if (!_appSceneVC.parentViewController) {
-        [self addChildViewController:_appSceneVC];
+    if (!hosted.parentViewController) {
+        [self addChildViewController:hosted];
     }
-    [self.view insertSubview:_appSceneVC.view atIndex:0];
-    _appSceneVC.view.translatesAutoresizingMaskIntoConstraints = NO;
+    [self.view insertSubview:hosted.view atIndex:0];
+    hosted.view.translatesAutoresizingMaskIntoConstraints = NO;
     [self updateVerticalConstraints];
     [NSLayoutConstraint activateConstraints:@[
-        [_appSceneVC.view.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
-        [_appSceneVC.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
+        [hosted.view.leadingAnchor constraintEqualToAnchor:self.view.leadingAnchor],
+        [hosted.view.trailingAnchor constraintEqualToAnchor:self.view.trailingAnchor]
     ]];
-    [_appSceneVC didMoveToParentViewController:self];
+    [hosted didMoveToParentViewController:self];
 }
 
 // Custom v15: native window never adopted the guest (scene request
@@ -264,8 +322,13 @@
     self.titleSeparatorView.backgroundColor = [UIColor.separatorColor colorWithAlphaComponent:0.35];
     [self.navigationBar addSubview:self.titleSeparatorView];
 
-    UIImage *icon = [LCWindowMenuFacade iconForBundlePath:self.bundleId];
+    UIImage *icon = self.isExtensionWindow
+        ? [UIImage systemImageNamed:self.iconSystemName.length ? self.iconSystemName : @"puzzlepiece.extension.fill"]
+        : [LCWindowMenuFacade iconForBundlePath:self.bundleId];
     self.titleIconView = [[UIImageView alloc] initWithImage:icon ?: [UIImage systemImageNamed:@"app.fill"]];
+    if (self.isExtensionWindow) {
+        self.titleIconView.tintColor = UIColor.labelColor;
+    }
     self.titleIconView.contentMode = UIViewContentModeScaleAspectFit;
     self.titleIconView.clipsToBounds = YES;
     self.titleIconView.layer.cornerRadius = 5;
@@ -311,7 +374,7 @@
     self.titleSeparatorView.frame = bottomBar ? CGRectMake(0, 0, width, 0.5) : CGRectMake(0, headerH - 0.5, width, 0.5);
     CGFloat btnSize = 24, spacing = 3;
     // PiP button drops out under 260pt, exactly like Gnoix.
-    BOOL showPiP = width >= 260;
+    BOOL showPiP = width >= 260 && !self.isExtensionWindow;
     self.pipButton.alpha = showPiP ? 1.0 : 0.0;
     self.pipButton.userInteractionEnabled = showPiP;
     NSMutableArray<UIButton *> *buttons = [NSMutableArray array];
@@ -345,6 +408,14 @@
 
 - (void)viewDidLayoutSubviews {
     [super viewDidLayoutSubviews];
+    // V73: maximized extension window has no guest scene settings
+    // to reframe it on rotation; keep the guest maximized frame.
+    if (self.isExtensionWindow && self.isMaximized && self.view.window) {
+        CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
+        if (!CGRectEqualToRect(self.view.frame, maxFrame)) {
+            self.view.frame = maxFrame;
+        }
+    }
     [self layoutTitleBar];
     BOOL narrow = self.view.bounds.size.width > 0 && self.view.bounds.size.width < 340;
     if (narrow != self.titleBarWasNarrow) {
@@ -372,7 +443,7 @@
     // V32: menu title is the app name (running adds PID); terminated
     // state must not show the generic terminated sentence.
     NSString *appName = weakSelf.title.length ? weakSelf.title : weakSelf.bundleId;
-    NSString *pidText = weakSelf.appSceneVC.isAppRunning
+    NSString *pidText = (!weakSelf.isExtensionWindow && weakSelf.appSceneVC.isAppRunning)
         ? [NSString stringWithFormat:@"%@ · PID: %d", appName, weakSelf.appSceneVC.pid]
         : appName;
     return [UIMenu menuWithTitle:pidText children:@[deferred]];
@@ -380,6 +451,26 @@
 
 - (NSArray<UIMenuElement *> *)windowMenuItems {
     __weak typeof(self) weakSelf = self;
+    if (self.isExtensionWindow) {
+        // Guest-only items (PID/native window/PiP/scale/restart)
+        // do not exist for in-process extension content.
+        NSMutableArray<UIMenuElement *> *extItems = [NSMutableArray array];
+        [extItems addObject:[UIAction actionWithTitle:@"最小化" image:[UIImage systemImageNamed:@"minus.circle"] identifier:nil handler:^(UIAction *action) {
+            [weakSelf minimizeWindow];
+        }]];
+        [extItems addObject:[UIAction actionWithTitle:self.isMaximized ? @"还原窗口" : @"最大化" image:[UIImage systemImageNamed:@"arrow.up.left.and.arrow.down.right"] identifier:nil handler:^(UIAction *action) {
+            [weakSelf maximizeWindow];
+        }]];
+        UIAction *swapExt = [UIAction actionWithTitle:@"切换横竖屏比例" image:[UIImage systemImageNamed:@"rectangle.2.swap"] identifier:nil handler:^(UIAction *action) {
+            [weakSelf swapWindowOrientation];
+        }];
+        swapExt.attributes = self.isMaximized ? UIMenuElementAttributesDisabled : 0;
+        [extItems addObject:swapExt];
+        [extItems addObject:[UIAction actionWithTitle:@"关闭窗口" image:[UIImage systemImageNamed:@"xmark.circle"] identifier:nil handler:^(UIAction *action) {
+            [weakSelf closeWindow];
+        }]];
+        return extItems;
+    }
     BOOL running = self.appSceneVC.isAppRunning;
     NSMutableArray<UIMenuElement *> *items = [NSMutableArray array];
 
@@ -438,6 +529,7 @@
 }
 
 - (void)applyScale:(CGFloat)value {
+    if (!_appSceneVC) return;
     self.scaleRatio = value;
     self.appSceneVC.scaleRatio = value;
     if (self.appSceneVC.usesHostingControllerAPI) {
@@ -475,10 +567,12 @@
         [self.view layoutIfNeeded];
     }];
     [self updateOriginalFrame];
-    __weak typeof(self) weakSelf = self;
-    [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
-        [weakSelf updateWindowedFrameWithSettings:settings];
-    }];
+    if (_appSceneVC) {
+        __weak typeof(self) weakSelf = self;
+        [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
+            [weakSelf updateWindowedFrameWithSettings:settings];
+        }];
+    }
 }
 
 // Custom v12: explicit restart — save frame, terminate as manual close
@@ -568,6 +662,7 @@
 
 // Custom: title-bar PiP toggle.
 - (void)togglePiP {
+    if (!_appSceneVC) return;
     if ([PiPManager.shared isPiPWithVC:self.appSceneVC]) {
         [PiPManager.shared stopPiP];
     } else if (self.appSceneVC.isAppRunning) {
@@ -576,6 +671,23 @@
 }
 
 - (void)closeWindow {
+    if (self.isExtensionWindow) {
+        [MultitaskDockManager.shared removeRunningApp:self.dataUUID];
+        self.view.layer.masksToBounds = NO;
+        __weak typeof(self) weakSelf = self;
+        [UIView transitionWithView:self.view duration:0.4 options:UIViewAnimationOptionTransitionCurlUp animations:^{
+            weakSelf.view.hidden = YES;
+        } completion:^(BOOL b){
+            [weakSelf.view removeFromSuperview];
+            [weakSelf willMoveToParentViewController:nil];
+            [weakSelf removeFromParentViewController];
+            if (!weakSelf.didNotifyClose) {
+                weakSelf.didNotifyClose = YES;
+                if (weakSelf.onCloseHandler) weakSelf.onCloseHandler();
+            }
+        }];
+        return;
+    }
     _isAppTerminationRequested = true;
     if([_appSceneVC isAppRunning]) {
         [_appSceneVC terminate];
@@ -626,8 +738,10 @@
             self.view.frame = newFrame;
             self.view.layer.borderWidth = 0.75;
             self.resizeHandle.alpha = 1;
-            
-            [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
+
+            if (self.appSceneVC) {
+                [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
+            }
             
             [self.view layoutIfNeeded];
         } completion:^(BOOL finished) {
@@ -647,8 +761,14 @@
             
             self.view.layer.borderWidth = 0;
             self.resizeHandle.alpha = 0;
-            
-            [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
+
+            if (self.appSceneVC) {
+                [self.appSceneVC updateSettingsWithBlock:updateSettingsBlock];
+            } else {
+                // No guest scene to drive the frame: maximize the
+                // window itself, same safe-area frame guests get.
+                self.view.frame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
+            }
             
             [self.view layoutIfNeeded];
         } completion:^(BOOL finished) {
@@ -776,7 +896,7 @@
         [self layoutTitleBar];
         [self updateVerticalConstraints];
         
-        if(_isMaximized) {
+        if(_isMaximized && _appSceneVC) {
             [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
                 [self updateMaximizedFrameWithSettings:settings];
             }];
@@ -824,7 +944,7 @@
         self.navigationBar.hidden = hideWindowBar;
         
         // Update safe area insets
-        if(self.isMaximized) {
+        if(self.isMaximized && self.appSceneVC) {
             self.appSceneVC.shouldSkipDebounceOnce = YES;
             __weak typeof(self) weakSelf = self;
             [self.appSceneVC updateSettingsWithBlock:^(UIMutableApplicationSceneSettings *settings) {
@@ -833,16 +953,18 @@
         }
         
         [NSLayoutConstraint deactivateConstraints:self.activatedVerticalConstraints];
+        UIView *hostedView = [self hostedVC].view;
+        if (!hostedView) return;
         if(bottomWindowBar) {
             self.activatedVerticalConstraints = @[
-                [self.appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor],
-                [self.appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-navBarHeight],
+                [hostedView.topAnchor constraintEqualToAnchor:self.view.topAnchor],
+                [hostedView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor constant:-navBarHeight],
                 [self.navigationBar.heightAnchor constraintEqualToConstant:navBarHeight]
             ];
         } else {
             self.activatedVerticalConstraints = @[
-                [self.appSceneVC.view.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:navBarHeight],
-                [self.appSceneVC.view.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
+                [hostedView.topAnchor constraintEqualToAnchor:self.view.topAnchor constant:navBarHeight],
+                [hostedView.bottomAnchor constraintEqualToAnchor:self.view.bottomAnchor],
                 [self.navigationBar.heightAnchor constraintEqualToConstant:navBarHeight]
             ];
         }

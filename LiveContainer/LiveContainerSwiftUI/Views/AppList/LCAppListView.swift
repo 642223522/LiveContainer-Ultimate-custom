@@ -176,7 +176,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                         Button {
                             if extensionStore.isMultitask(id: item.id) {
                                 LCExtensionMultitaskManager.shared.open(
-                                    id: item.id, title: item.title)
+                                    id: item.id, title: item.title,
+                                    iconSystemName: item.iconSystemName)
                             } else {
                                 openedExtensionID = item.id
                             }

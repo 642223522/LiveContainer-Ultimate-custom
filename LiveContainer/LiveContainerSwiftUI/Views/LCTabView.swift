@@ -48,9 +48,8 @@ struct LCTabView: View {
         // V39: 照 Gnoix ContentView 全局挂载正在播放承载：
         // 全屏播放器 presenter 常驻，迷你条有曲目时悬浮底栏上方。
         // tick 变化（模块打开后 refresh）触发重读注册表。
-        // V72: 扩展多任务窗全局挂载，像容器客人窗口那样
-        // 多窗共存/停靠，切 tab 不销毁。
-        LCExtensionMultitaskOverlay()
+        // V73: 扩展多任务窗就是客人虚拟窗口本体，挂
+        // windowHostingView + 同一个停靠坞，不再有自制覆盖层。
         if extensionShellState.tick >= 0,
            let nowPlaying = LCExtensionShellState.shared.nowPlayingProvider {
             LCExtensionEnvironmentRoot { nowPlaying.makeFullPlayerPresenter() }

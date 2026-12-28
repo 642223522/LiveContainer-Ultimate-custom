@@ -13,6 +13,15 @@ API_AVAILABLE(ios(16.0))
 
 @property(nonatomic) BOOL isMaximized;
 @property(nonatomic) CGFloat scaleRatio;
+// Custom V73: extension-plugin windows reuse this exact guest
+// window (same chrome, drag/resize/minimize/maximize/close and
+// the same MultitaskDockManager dock) with an in-process content
+// VC hosted where the guest scene VC normally sits. appSceneVC
+// stays nil for those; guest-only actions (PiP/native/scale/
+// restart/PID) are not offered.
+@property(nonatomic) UIViewController* contentVC;
+@property(nonatomic, copy) void (^onCloseHandler)(void);
+- (instancetype)initWindowName:(NSString*)windowName iconSystemName:(NSString*)iconSystemName extensionID:(NSString*)extensionID rootVC:(UIViewController*)rootVC contentVC:(UIViewController*)contentVC;
 - (instancetype)initWindowName:(NSString*)windowName bundleId:(NSString*)bundleId dataUUID:(NSString*)dataUUID rootVC:(UIViewController*)rootVC;
 // Custom v15: wrap an already-running guest scene VC (live native→virtual
 // rehost, no restart).
