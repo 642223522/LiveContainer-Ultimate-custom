@@ -899,23 +899,9 @@ public final class IPAParserService {
             return true
         }
         
-        // 3. 应用名称为 Gnoix（不区分大小写）
-        if let name = appName?.trimmingCharacters(in: .whitespacesAndNewlines).lowercased(), name == "gnoix" {
-            return true
-        }
-        
-        // 4. 输入包与宿主均属于 Gnoix 根前缀 (如 cn.oily.gnoix 与 cn.oily.gnoix.admin)
-        let isInputGnoixRoot = cleanInput == "cn.oily.gnoix" || cleanInput.hasPrefix("cn.oily.gnoix.")
-        let isHostGnoixRoot = cleanHost == "cn.oily.gnoix" || cleanHost.hasPrefix("cn.oily.gnoix.")
-        if isInputGnoixRoot && isHostGnoixRoot {
-            return true
-        }
-        
-        // 5. 宿主带自定义后缀 (如 cn.oily.gnoix.admin)，而传入的是官方标准根 ID (cn.oily.gnoix)
-        if cleanHost.hasPrefix(cleanInput + ".") || cleanInput.hasPrefix(cleanHost + ".") {
-            return true
-        }
-        
+        // V64 收紧：只有与当前宿主 Bundle ID 精确一致（剥 Team 后缀后一致）
+        // 才算宿主。旧规则按名称/前缀判定会把别的软件误判宿主，
+        // ID 签名时把其 Bundle ID 改成缝合怪自己的覆盖自己，已删。
         return false
     }
 

@@ -193,7 +193,7 @@ final class OfficialSigningBackend: SigningBackend {
             targetCertificateSHA1: sha1,
             targetDeviceUDID: pairingFile?.udid,
             preserveExactBundleID: false,
-            enableAppGroups: config.enableAppGroupsOnSign
+            enableAppGroups: false // V64 App Group 注入已删
         )
         return profileData
     }

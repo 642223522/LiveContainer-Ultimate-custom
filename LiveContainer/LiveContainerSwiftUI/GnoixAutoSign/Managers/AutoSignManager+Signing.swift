@@ -2254,7 +2254,7 @@ extension AutoSignManager {
         let isCloneWithOverride = (targetBundleIDOverride?.isEmpty == false) && !isCanonicalHostOverride
         let isHostApp = isCanonicalHostOverride || (!isCloneWithOverride && IPAParserService.isHostApplication(bundleID: originalBundleID, appName: appName, specificTeamID: currentEffectiveTeamID))
         let effectiveBundleIDToFetch = targetBundleIDOverride ?? (isHostApp ? hostRealID : originalBundleID)
-        let enableAppGroups = self.config.enableAppGroupsOnSign
+        let enableAppGroups = false // V64 App Group 注入已删，ID 签名不注入、不改 Bundle ID 为宿主
         let extractedAppGroups = enableAppGroups ? IPAParserService.shared.extractAppGroups(fromIPA: ipaURL) : []
         // P1: 提取原应用完整 entitlements（内嵌 profile + Mach-O 内嵌签名取并集），供能力补注册（P1-B）与签发后差异明示（P1-A）。
         // 提取不到（未签名包等）传 nil，表示「原 entitlements 未知」，不做补注册也不做差异提示。
@@ -2267,7 +2267,7 @@ extension AutoSignManager {
             let desc = extractedAppGroups.isEmpty ? "自动创建/复用团队应用组" : "原包声明应用组: \(extractedAppGroups.joined(separator: ", "))"
             self.logSigning(">>> [官方通道] 🛡️ 已开启 App Group 权限注入 (\(desc))")
         } else {
-            self.logSigning(">>> [官方通道] ℹ️ 已按用户设置关闭 App Group 自动注入")
+            self.logSigning(">>> [官方通道] ℹ️ App Group 注入已删（V64），按原 Bundle ID 签名")
         }
         var (profileData, actualBundleID): (Data, String)
         let profileFetchStart = Date()

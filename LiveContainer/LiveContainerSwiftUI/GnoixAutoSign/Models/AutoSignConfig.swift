@@ -135,8 +135,8 @@ public struct AutoSignConfig: Codable, Equatable {
     /// 是否保留 LiveContainer 多任务扩展 (LiveProcess) 插件支持浮窗
     public var keepLiveContainerExtensions: Bool
     
-    /// 自签安装时是否自动注册并注入 App Group 应用组权限（类似 SideStore / AltStore，兼容 GestaltX / WQFiles 等需要 App Group 的应用）
-    public var enableAppGroupsOnSign: Bool
+    /// V64 已删 App Group 注入：恒 false，仅保留字段兼容旧配置解码。
+    public var enableAppGroupsOnSign: Bool { false }
 
     /// 默认签名通道偏好（每个应用实际使用的通道仍单独记录在 appSigningRoutes）
     public var preferredSigningRoute: SigningRoute
@@ -164,7 +164,7 @@ public struct AutoSignConfig: Codable, Equatable {
         clientInfo: String = defaultClientInfo,
         userAgent: String = defaultUserAgent,
         keepLiveContainerExtensions: Bool = true,
-        enableAppGroupsOnSign: Bool = true,
+        enableAppGroupsOnSign: Bool = false,
         preferredSigningRoute: SigningRoute = .automatic,
         appSigningRoutes: [String: SigningRoute] = [:]
     ) {
@@ -178,7 +178,7 @@ public struct AutoSignConfig: Codable, Equatable {
         self.clientInfo = clientInfo
         self.userAgent = userAgent
         self.keepLiveContainerExtensions = keepLiveContainerExtensions
-        self.enableAppGroupsOnSign = enableAppGroupsOnSign
+        _ = enableAppGroupsOnSign // V64 注入已删，忽略旧值
         self.preferredSigningRoute = preferredSigningRoute
         self.appSigningRoutes = appSigningRoutes
         if !shortcutsSecretKey.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
@@ -203,7 +203,7 @@ public struct AutoSignConfig: Codable, Equatable {
         self.clientInfo = try container.decodeIfPresent(String.self, forKey: .clientInfo) ?? Self.defaultClientInfo
         self.userAgent = try container.decodeIfPresent(String.self, forKey: .userAgent) ?? Self.defaultUserAgent
         self.keepLiveContainerExtensions = try container.decodeIfPresent(Bool.self, forKey: .keepLiveContainerExtensions) ?? true
-        self.enableAppGroupsOnSign = try container.decodeIfPresent(Bool.self, forKey: .enableAppGroupsOnSign) ?? true
+        _ = try container.decodeIfPresent(Bool.self, forKey: .enableAppGroupsOnSign) // V64 注入已删，旧配置一律忽略
         self.preferredSigningRoute = try container.decodeIfPresent(SigningRoute.self, forKey: .preferredSigningRoute) ?? .automatic
         let rawRoutes = try container.decodeIfPresent([String: SigningRoute].self, forKey: .appSigningRoutes) ?? [:]
         // 过滤历史/异常值：只持久化明确通道
@@ -223,7 +223,7 @@ public struct AutoSignConfig: Codable, Equatable {
         try container.encode(clientInfo, forKey: .clientInfo)
         try container.encode(userAgent, forKey: .userAgent)
         try container.encode(keepLiveContainerExtensions, forKey: .keepLiveContainerExtensions)
-        try container.encode(enableAppGroupsOnSign, forKey: .enableAppGroupsOnSign)
+        try container.encode(false, forKey: .enableAppGroupsOnSign)
         try container.encode(preferredSigningRoute, forKey: .preferredSigningRoute)
         try container.encode(appSigningRoutes, forKey: .appSigningRoutes)
     }

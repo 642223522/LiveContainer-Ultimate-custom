@@ -1610,7 +1610,7 @@ public final class AppleAuthService {
         targetCertificateSHA1: String? = nil,
         targetDeviceUDID: String? = nil,
         preserveExactBundleID: Bool = false,
-        enableAppGroups: Bool = true,
+        enableAppGroups: Bool = false, // V64 注入已删
         requestedAppGroups: [String] = [],
         originalEntitlements: [String: Any]? = nil,
         retryOnExpired: Bool = true

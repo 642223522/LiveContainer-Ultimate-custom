@@ -144,23 +144,7 @@ struct LCHostSignView: View {
                     }
                 }
             }
-            // V55：App Group 注入开关接进 ID 页（原高级自签选项，
-            // 开关真生效：签名链读 config.enableAppGroupsOnSign）。
-            Section {
-                Toggle(isOn: Binding(
-                    get: { AutoSignManager.shared.config.enableAppGroupsOnSign },
-                    set: {
-                        AutoSignManager.shared.config.enableAppGroupsOnSign = $0
-                        AutoSignManager.shared.saveConfig()
-                    }
-                )) {
-                    Label("注入 App Group", systemImage: "person.2.badge.gearshape")
-                }
-            } header: {
-                Text("ID 签名安装")
-            } footer: {
-                Text("开启后 ID 签名安装时自动注册并注入 App Group 权限（需要应用组的软件要开）。")
-            }
+            // V64：App Group 注入开关已删（用户定），ID 签名保留。
             // V45：免 JIT 模式块从设置页移入 ID 块，证书自动同步。
             LCJITLessSectionView()
             // V41：节点列表收进二级菜单，ID 页只留当前节点一行入口。
