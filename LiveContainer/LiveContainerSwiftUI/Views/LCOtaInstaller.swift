@@ -2,6 +2,10 @@
 //  LCOtaInstaller.swift
 //  LiveContainerSwiftUI
 //
+//  缝合怪 V67: p12 装桌面恢复 V55 小窗控制台形态。
+//  V66 OTA 弹大白 sheet 界面用户不要——OTA 只后台
+//  伺服，界面改居中小黑窗控制台（同 SigningConsoleCard
+//  形态），不再弹大页。
 //  缝合怪 V66: p12 装桌面改 OTA 直装，完全不用配对隧道。
 //  V65 真机 p12 控制台卡配对隧道 40% 不动——p12 证书签
 //  好的包装桌面本就不需要配对/回环/隧道，V54 起接进
@@ -25,6 +29,8 @@ final class LCOtaInstaller: ObservableObject {
     @Published var statusText = ""
     @Published var installPageURL: URL? = nil
     @Published var itmsURL: URL? = nil
+    @Published var progress: Double = 0
+    @Published var displayAppName = ""
 
     private var listener: NWListener?
     private var ipaURL: URL?
@@ -47,6 +53,9 @@ final class LCOtaInstaller: ObservableObject {
         self.token = UUID().uuidString
             .replacingOccurrences(of: "-", with: "").lowercased()
         self.servedBytes = 0
+        self.progress = 0
+        self.displayAppName = self.appName
+        self.statusText = "正在启动本地伺服…"
         self.totalBytes = (try? FileManager.default
             .attributesOfItem(atPath: ipaURL.path)[.size]
             as? NSNumber)?.int64Value ?? 0
@@ -128,7 +137,7 @@ final class LCOtaInstaller: ObservableObject {
             withAllowedCharacters: .alphanumerics) ?? manifest
         itmsURL = URL(string:
             "itms-services://?action=download-manifest&url=\(encoded)")
-        statusText = "系统弹窗点安装，别关缝合怪，等桌面图标装完再关这个页面。"
+        statusText = "系统弹窗点安装，别关缝合怪，等桌面图标装完。"
         isPresenting = true
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
             self?.triggerInstall()
@@ -251,6 +260,7 @@ final class LCOtaInstaller: ObservableObject {
                     if self.totalBytes > 0 {
                         let pct = min(100, Int(
                             self.servedBytes * 100 / self.totalBytes))
+                        self.progress = Double(pct) / 100.0
                         if pct >= 100 {
                             self.statusText = "系统已拉取 100%，安装中，页面马上自动关闭。"
                             let sid = self.sessionID
@@ -298,55 +308,139 @@ final class LCOtaInstaller: ObservableObject {
     }
 }
 
-// MARK: - Sheet UI
+// MARK: - 小窗控制台 UI（V67，V55 形态）
 
-struct LCOtaInstallSheet: View {
+/// 居中小黑窗控制台：OTA 只后台伺服，不弹大白页。
+struct LCOtaConsoleOverlay: View {
     @ObservedObject var installer = LCOtaInstaller.shared
-    @Environment(\.dismiss) private var dismiss
 
     var body: some View {
-        NavigationView {
-            VStack(spacing: 16) {
-                Image(systemName: "arrow.down.app")
-                    .font(.system(size: 44))
-                    .foregroundStyle(.blue)
-                Text(installer.statusText)
-                    .font(.subheadline)
-                    .foregroundStyle(.secondary)
-                    .multilineTextAlignment(.center)
-                    .padding(.horizontal)
-                if installer.itmsURL != nil {
+        ZStack {
+            Color.black.opacity(0.45)
+                .ignoresSafeArea()
+            VStack(spacing: 0) {
+                HStack(spacing: 8) {
+                    HStack(spacing: 6) {
+                        Circle().fill(Color(red: 1.0, green: 0.37, blue: 0.34)).frame(width: 10, height: 10)
+                        Circle().fill(Color(red: 1.0, green: 0.74, blue: 0.18)).frame(width: 10, height: 10)
+                        Circle().fill(Color(red: 0.15, green: 0.79, blue: 0.25)).frame(width: 10, height: 10)
+                    }
+                    Spacer()
+                    HStack(spacing: 5) {
+                        Image(systemName: "terminal.fill")
+                            .font(.system(size: 11))
+                            .foregroundColor(.green)
+                        Text("控制台")
+                            .font(.system(size: 13, weight: .bold, design: .monospaced))
+                            .foregroundColor(.white)
+                    }
+                    Spacer()
                     Button {
-                        installer.triggerInstall()
+                        installer.finish()
                     } label: {
-                        Label("安装到桌面", systemImage: "arrow.down.app.fill")
-                            .font(.headline)
+                        Image(systemName: "xmark.circle.fill")
+                            .font(.system(size: 18))
+                            .foregroundColor(Color(white: 0.6))
+                    }
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Color(red: 0.11, green: 0.11, blue: 0.12))
+
+                Divider().background(Color(white: 0.2))
+
+                VStack(spacing: 8) {
+                    HStack {
+                        HStack(spacing: 6) {
+                            Image(systemName: "cube.box.fill")
+                                .font(.system(size: 13))
+                                .foregroundColor(.green)
+                            Text(installer.displayAppName.isEmpty
+                                 ? "安装到桌面" : installer.displayAppName)
+                                .font(.system(size: 13.5, weight: .semibold))
+                                .foregroundColor(.white)
+                                .lineLimit(1)
+                        }
+                        Spacer()
+                        Text(installer.progress >= 1.0
+                             ? "100% · 就绪"
+                             : "\(Int(installer.progress * 100))%")
+                            .font(.system(size: 12, weight: .bold, design: .monospaced))
+                            .foregroundColor(.green)
+                    }
+                    ProgressView(value: installer.progress, total: 1.0)
+                        .progressViewStyle(LinearProgressViewStyle(tint: .green))
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 10)
+                .background(Color(red: 0.07, green: 0.07, blue: 0.08))
+
+                Divider().background(Color(white: 0.18))
+
+                HStack(alignment: .top, spacing: 5) {
+                    Text(">")
+                        .font(.system(size: 11, weight: .bold, design: .monospaced))
+                        .foregroundColor(.teal)
+                    Text(installer.statusText.isEmpty
+                         ? "正在准备…" : installer.statusText)
+                        .font(.system(size: 11, design: .monospaced))
+                        .foregroundColor(.white)
+                        .fixedSize(horizontal: false, vertical: true)
+                    Spacer(minLength: 0)
+                }
+                .padding(10)
+                .frame(maxWidth: .infinity, minHeight: 64, alignment: .topLeading)
+                .background(Color.black)
+
+                Divider().background(Color(white: 0.2))
+
+                VStack(spacing: 8) {
+                    if installer.itmsURL != nil {
+                        Button {
+                            installer.triggerInstall()
+                        } label: {
+                            HStack(spacing: 6) {
+                                Image(systemName: "arrow.down.app.fill")
+                                    .font(.system(size: 13, weight: .bold))
+                                Text("安装到桌面")
+                                    .font(.system(size: 13.5, weight: .bold))
+                            }
                             .frame(maxWidth: .infinity)
+                            .padding(.vertical, 11)
+                            .background(Color.green)
+                            .foregroundColor(.white)
+                            .cornerRadius(10)
+                        }
+                        .buttonStyle(PlainButtonStyle())
+                        Button("没弹窗？用 Safari 打开") {
+                            installer.openInSafari()
+                        }
+                        .font(.system(size: 12.5, weight: .medium))
+                        .foregroundColor(Color(white: 0.65))
+                    } else {
+                        ProgressView()
+                            .progressViewStyle(CircularProgressViewStyle(tint: .white))
                             .padding(.vertical, 6)
                     }
-                    .buttonStyle(.borderedProminent)
-                    .padding(.horizontal)
-                    Button("没弹窗？用 Safari 打开") {
-                        installer.openInSafari()
-                    }
-                    .font(.subheadline)
-                } else {
-                    ProgressView()
-                }
-                Spacer()
-            }
-            .padding(.top, 32)
-            .navigationTitle("安装到桌面")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .topBarTrailing) {
-                    Button("完成") {
+                    Button("完成并关闭控制台") {
                         installer.finish()
-                        dismiss()
                     }
+                    .font(.system(size: 12.5, weight: .medium))
+                    .foregroundColor(Color(white: 0.65))
+                    .padding(.vertical, 3)
                 }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 12)
+                .background(Color(red: 0.11, green: 0.11, blue: 0.12))
             }
+            .frame(width: min(UIScreen.main.bounds.width - 32, 380))
+            .background(Color(red: 0.08, green: 0.08, blue: 0.09))
+            .clipShape(RoundedRectangle(cornerRadius: 18))
+            .overlay(
+                RoundedRectangle(cornerRadius: 18)
+                    .stroke(Color.white.opacity(0.18), lineWidth: 1)
+            )
+            .shadow(color: Color.black.opacity(0.65), radius: 28, x: 0, y: 12)
         }
-        .interactiveDismissDisabled(true)
     }
 }

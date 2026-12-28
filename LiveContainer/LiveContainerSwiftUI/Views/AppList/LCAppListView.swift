@@ -1119,10 +1119,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $showExtensions) { LCExtensionsView() }
         .sheet(isPresented: $categoryManagePresent) { LCCategoryManageView() }
         .sheet(isPresented: $showJIT) { NavigationView { LCV22JITPageView() } }
-        .sheet(isPresented: Binding(
-            get: { otaInstaller.isPresenting },
-            set: { if !$0 { otaInstaller.finish() } })) {
-            LCOtaInstallSheet()
+        .overlay {
+            // V67: p12 OTA 小窗控制台，不弹大白页。
+            if otaInstaller.isPresenting {
+                LCOtaConsoleOverlay()
+                    .zIndex(998)
+                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
         }
 
     }
