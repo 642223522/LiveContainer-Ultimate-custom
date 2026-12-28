@@ -342,6 +342,50 @@ final class LCHostSignManager: ObservableObject {
         }
     }
 
+    /// V58: 弹窗直接吊销咱们旧证书（来源 FengHeGuai/Gnoix，
+    /// 最旧一张）并自动续生成，不跳页、不吊 SideStore 的。
+    /// 没有咱们的证书明说，不擅自吊别人的。
+    @discardableResult
+    func revokeOurOldCertificateAndRegenerate() async -> Bool {
+        guard let session, !busy else { return false }
+        busy = true
+        defer { busy = false; statusText = nil }
+        do {
+            statusText = "正在吊销咱们的旧证书…"
+            let anisette = try await LCAnisetteV3.shared.fetchHeaders(sessionNodeURL: session.anisetteNodeURL)
+            let portal = LCDeveloperPortal(session: session)
+            let teams = try await portal.listTeams(anisette: anisette)
+            guard let team = teams.first(where: { $0.id == session.teamID }) ?? teams.first else {
+                lastError = "门户里没有团队，没法吊销/生成证书。"
+                return false
+            }
+            let certs = try await portal.listCertificates(teamID: team.id, anisette: anisette)
+            let ours = certs.filter {
+                ($0.machineName == "FengHeGuai" || $0.machineName == "Gnoix")
+                    && !($0.serial ?? "").isEmpty
+            }.sorted { ($0.expiry ?? .distantFuture) < ($1.expiry ?? .distantFuture) }
+            guard let target = ours.first, let serial = target.serial else {
+                lastError = "云端没有咱们之前生成的证书可吊销（不吊 SideStore/别人的）。本机私钥不在，只能去「证书」页选一张吊销。"
+                return false
+            }
+            try await portal.revokeCertificate(teamID: team.id, serial: serial, anisette: anisette)
+            LCV22LogWrite("已吊销咱们的旧证书，自动续生成", category: .signing)
+            statusText = "已吊销旧证书，正在生成新证书…"
+            _ = try await LCCertProvisioner.ensureIdentity(
+                session: session, portal: portal, team: team, anisette: anisette,
+                progress: { [weak self] stage in self?.statusText = stage })
+            certLimitReached = false
+            lastError = nil
+            statusText = "新证书已生成。"
+            return true
+        } catch {
+            lastError = "吊销/生成证书失败：\(error.localizedDescription)"
+            LCV22LogWrite("吊销咱们旧证书续生成失败：\(error.localizedDescription)",
+                          category: .signing, level: .warning)
+            return false
+        }
+    }
+
     private func presentTwoFactorPrompt(_ prompt: LCTwoFactorPrompt) async -> LCTwoFactorResponse {
         statusText = prompt.sentDescription.map { "验证码已发送到\($0)，在弹窗里输入" }
             ?? "需要双重认证，在弹窗里选验证码发到哪里"

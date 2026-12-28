@@ -3062,6 +3062,20 @@ public final class AppleAuthService {
                 candidates.append((source: "主存储", p12Data: mainStored, password: mainPass, sha1: sha1.lowercased()))
             }
         }
+        // V58: 宿主证书三路镜像（钥匙串/App Group/沙盒文件，
+        // 覆盖安装保留）也作候选——旧版只读 UserDefaults
+        // 主存储，覆盖后读不到就误报本机缺私钥。
+        if let hostP12 = LCKeychain.read(account: "host.certificate.p12")
+            ?? LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"),
+           hostP12.count >= 500 && hostP12.first == 0x30 {
+            let hostPass = LCKeychain.read(account: "host.certificate.password")
+                .flatMap { String(data: $0, encoding: .utf8) }
+                ?? LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword")
+                ?? ""
+            if let sha1 = GnoixContainerManager.getP12CertificateInfo(p12Data: hostP12, password: hostPass).certSHA1, !sha1.isEmpty {
+                candidates.append((source: "宿主镜像", p12Data: hostP12, password: hostPass, sha1: sha1.lowercased()))
+            }
+        }
         // 第三批 hotd0g：Documents/cert.p12 + pass.txt 明文双文件轨已停写并删除存量，不再作为候选读取。
         // 第二个候选：.prev 备份槽已加密迁入 Vault
         if let prev = GnoixContainerManager.loadPreviousCertificate(),
@@ -3118,6 +3132,11 @@ public final class AppleAuthService {
             // 同步刷新 Keychain 密码与 P12 镜像，防止 Keychain 旧密码与新复用 P12 失步导致自愈误判
             GnoixContainerManager.syncJITLessCertificatePasswordToKeychain(matched.password)
             GnoixContainerManager.updateJITLessCertificateKeychainMirror(p12Data: matched.p12Data)
+            // V58: 私钥 p12 三路镜像持久保存，覆盖不丢。
+            LCKeychain.write(matched.p12Data, account: "host.certificate.p12")
+            LCKeychain.write(Data(matched.password.utf8), account: "host.certificate.password")
+            LCUtils.appGroupUserDefault.set(matched.p12Data, forKey: "LCCertificateData")
+            LCUtils.appGroupUserDefault.set(matched.password, forKey: "LCCertificatePassword")
             UserDefaults.standard.synchronize()
             NSLog("[AppleAuthService] ♻️ 云端预检命中已有证书 (SHA1: %@，来源: %@)，复用本地副本，未新申请", matched.sha1, matched.source)
             return (p12Data: matched.p12Data, password: matched.password, p12URL: p12URL)
@@ -3278,6 +3297,11 @@ public final class AppleAuthService {
             // 第 3 批 hotd0g 修复：同步刷新 Keychain 密码与 P12 镜像，避免 UD/Keychain 密码失步
             GnoixContainerManager.syncJITLessCertificatePasswordToKeychain(requestPassword)
             GnoixContainerManager.updateJITLessCertificateKeychainMirror(p12Data: p12Data)
+            // V58: 新证书私钥三路镜像持久保存，覆盖不丢。
+            LCKeychain.write(p12Data, account: "host.certificate.p12")
+            LCKeychain.write(Data(requestPassword.utf8), account: "host.certificate.password")
+            LCUtils.appGroupUserDefault.set(p12Data, forKey: "LCCertificateData")
+            LCUtils.appGroupUserDefault.set(requestPassword, forKey: "LCCertificatePassword")
             UserDefaults.standard.synchronize()
             
             NSLog("[AppleAuthService] 🎉 成功通过官方 REST 通道生成并持久化免 JIT 证书 (大小: %d 字节)", p12Data.count)

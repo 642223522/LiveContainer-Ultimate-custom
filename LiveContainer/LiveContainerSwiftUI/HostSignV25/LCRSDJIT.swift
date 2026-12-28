@@ -468,13 +468,12 @@ final class LCCellularGuide: ObservableObject {
     /// 那是 V47 必卡的根因），只认已持有连接存活。
     func prepareIfNeeded(action: String) async -> Bool {
         if onWiFi { return true }
-        if heldConnectionAlive().alive {
-            forceFreshEstablish = false
-            LCV22LogWrite("蜂窝模式：隧道已持有连接活着，\(action)直接放行",
-                          category: .jit)
-            return true
-        }
         guard onCellular else { return true }
+        // V58: 严格三步真检测，不认旧持有连接直接放行
+        // （旧服务标志误判活着，第1步开飞行直跳第3步，
+        // 控制台报 RemotePairing 必须开本地回环）。
+        forceFreshEstablish = true
+        clearDeadHeld()
         guard continuation == nil else { return false }
         actionName = action
         step = .confirm
@@ -578,8 +577,9 @@ final class LCCellularGuide: ObservableObject {
             if onWiFi {
                 finishOverWiFi()
             } else if path.status != .satisfied {
-                // 原 SideInstaller 顺序：飞行中开隧道建连接并持有。
-                setStep(heldConnectionAlive().alive ? .airplaneOff : .tunnelUp)
+                // V58: 第1步后必进第2步开隧道建连持有，
+                // 不许凭旧持有标志直跳第3步关飞行。
+                setStep(.tunnelUp)
             }
         case .tunnelUp:
             if onWiFi {
@@ -837,35 +837,17 @@ final class LCCellularGuide: ObservableObject {
             case .failure(let message):
                 lastHoldError = message
             }
-            LCV22LogWrite(
-                "蜂窝模式引导：服务建连失败（\(lastHoldError)），改持有裸 socket",
-                category: .jit, level: .warning)
-            // ensure 失败：仍在飞行中，裸 socket 持有兜底。
-            let retry = await Task.detached(priority: .userInitiated) {
-                Self.connectSocket(host: probed.host, port: probed.port,
-                                   timeoutSeconds: 1.0)
-            }.value
-            switch retry {
-            case .success(let fd):
-                held = .rawSocket(fd: fd, host: probed.host,
-                                  port: probed.port)
-                lastFailureSignature = nil
-                LCV22LogWrite(
-                    "蜂窝模式引导：裸 socket 已建立并持有 \(Self.maskedHost(probed.host)):\(probed.port)，等关飞行模式",
-                    category: .jit)
-                if presenting { setStep(successStep) }
-                return true
-            case .failure(let reason):
-                lastProbeReport = "探通了 \(Self.maskedHost(probed.host)):\(probed.port)，"
-                    + "但建持有连接失败：\(lastHoldError)；裸 socket "
-                    + "重试也失败：\(reason)。保持飞行模式，确认隧道"
-                    + "软件还连着，等自动重试。"
-                presentAlertIfNeeded()
-                logFailureOnce(
-                    signature: "raw-hold-\(reason)",
-                    message: "蜂窝模式引导：裸 socket 持有也失败（\(reason)），保持飞行重试")
-                return false
-            }
+            // V58: 有配对时裸 socket 活着不算隧道建连成功
+            // （控制台 RemotePairing 仍报必须开本地回环），
+            // 停第2步明说真实错误，点重新检测再建服务连接。
+            lastProbeReport = "探通了 \(Self.maskedHost(probed.host)):\(probed.port)，"
+                + "但隧道服务建连失败：\(lastHoldError)。保持飞行模式，"
+                + "确认 LocalDevVPN 已连上，点「重新检测」。"
+            presentAlertIfNeeded()
+            logFailureOnce(
+                signature: "service-hold-\(lastHoldError)",
+                message: "蜂窝模式引导：服务建连失败停第2步（\(lastHoldError)）")
+            return false
         }
 
         // 3) 无配对（或 IDevice.framework 未加载）：探通的
