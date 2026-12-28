@@ -55,6 +55,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var lastSignRoute: SigningRoute = .appleID
     // V52: ID 签名安装全走 Gnoix AutoSign 原链（居中弹窗+签名控制台）。
     @ObservedObject private var autoSign = AutoSignManager.shared
+    @ObservedObject private var otaInstaller = LCOtaInstaller.shared
     @State var gnoixModal: CustomModalType? = nil
     @State var errorShow = false
     @State var errorInfo = ""
@@ -673,6 +674,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     return
                 }
             }
+            // V66: p12 产物 OTA 直装，不用配对隧道。
+            if lastSignRoute == .customCertificate {
+                LCOtaInstaller.shared.startInstall(
+                    ipaURL: url, bundleID: bundleID,
+                    appName: autoSign.lastSignedApp?.appName ?? bundleID,
+                    version: autoSign.lastSignedApp?.version ?? "1.0")
+                autoSign.isProcessing = false
+                autoSign.signingCompletedSuccessfully = true
+                autoSign.progress = 1.0
+                autoSign.statusMessage = "已发起 OTA 安装，系统弹窗点安装"
+                autoSign.logSigning("✔ OTA 直装已发起：\(bundleID)")
+                return
+            }
             guard let pairing = autoSign.pairingFile,
                   pairing.hasValidCredentials else {
                 autoSign.logSigning("❌ 还没有配对文件。先到 ID 签名页完成配对，再回来装桌面。")
@@ -1105,6 +1119,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $showExtensions) { LCExtensionsView() }
         .sheet(isPresented: $categoryManagePresent) { LCCategoryManageView() }
         .sheet(isPresented: $showJIT) { NavigationView { LCV22JITPageView() } }
+        .sheet(isPresented: Binding(
+            get: { otaInstaller.isPresenting },
+            set: { if !$0 { otaInstaller.finish() } })) {
+            LCOtaInstallSheet()
+        }
 
     }
     

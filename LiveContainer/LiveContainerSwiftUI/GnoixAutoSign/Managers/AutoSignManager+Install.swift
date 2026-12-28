@@ -725,14 +725,26 @@ extension AutoSignManager {
             // D. 应用安装分流
             var installSuccessMessage = "🎉 《\(effectiveAppName)》签名成功！"
 
-            // V56: p12 与 ID 签统一走配对通道装机（控制台流程，
-            // 飞行模式真机可装）；离线直装整套已删。
+            // V66: p12 OTA 直装不用配对隧道；ID 签走配对通道。
             // 签名本身已经完成，优先保存产物引用以便控制台随时支持「导出已签名 IPA」或「重试写入桌面」
             lastSignedPackageURL = packageToInstall
             lastSignedApp = newApp
             signingCompletedSuccessfully = true
-            logSigning(">>> IPA 签名打包已完成，正在调用配对通道写入主屏幕...")
-            if let pairing = pairingFile, pairing.hasValidCredentials {
+            // V66: p12 装桌面 OTA 直装，完全不用配对隧道。
+            if resolvedRoute == .customCertificate {
+                logSigning(">>> IPA 签名打包已完成，OTA 直装写入主屏幕（不用配对隧道）...")
+                progress = 0.70
+                statusMessage = "OTA 直装《\(effectiveAppName)》至主屏幕..."
+                await MainActor.run {
+                    LCOtaInstaller.shared.startInstall(
+                        ipaURL: packageToInstall,
+                        bundleID: finalBundleID,
+                        appName: effectiveAppName,
+                        version: metadata.version)
+                }
+                installSuccessMessage = "《\(effectiveAppName)》已发起 OTA 安装，系统弹窗点安装。"
+            } else if let pairing = pairingFile, pairing.hasValidCredentials {
+                logSigning(">>> IPA 签名打包已完成，正在调用配对通道写入主屏幕...")
                 progress = 0.70
                 statusMessage = "正在安装《\(effectiveAppName)》至主屏幕..."
                 if isTargetHostApp {
@@ -1035,6 +1047,21 @@ extension AutoSignManager {
 
         if app.isHostApp || app.bundleID == (Bundle.main.bundleIdentifier ?? "cn.oily.Gnoix") {
             await HostUpdatePreparation.prepareForHostUpdate(stopVPN: true)
+        }
+        // V66: p12 路由 OTA 直装，不走配对隧道。
+        if signingRoute(for: app) == .customCertificate {
+            progress = 0.4
+            statusMessage = "OTA 直装《\(app.appName)》至主屏幕..."
+            await MainActor.run {
+                LCOtaInstaller.shared.startInstall(
+                    ipaURL: packageToInstall,
+                    bundleID: finalBundleID,
+                    appName: app.appName,
+                    version: app.version)
+            }
+            progress = 1.0
+            statusMessage = "《\(app.appName)》已发起 OTA 安装，系统弹窗点安装。"
+            return (true, statusMessage)
         }
         progress = 0.4
         statusMessage = "正在通过 iOS 17 RemotePairing RSD 隧道安装《\(app.appName)》..."

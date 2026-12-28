@@ -1202,7 +1202,7 @@ final class LCCertSignModel: ObservableObject {
             }
             resultMessage = message
             if globalInstallAfterSign, cert != nil {
-                await installOutputToDesktop(record)
+                installOutputToDesktop(record)
             }
             return true
         } catch {
@@ -1213,149 +1213,46 @@ final class LCCertSignModel: ObservableObject {
 
     // MARK: Output actions
 
-    /// 装桌面（回环 AFC）：现底配对安装通道（已签好的包直接装，
-    /// 不重签）。需要配对文件 + 回环/隧道在线。
-    func installOutputToDesktop(_ output: LCCertSignOutput) async {
-        await installOutputViaPairing(output, label: "回环 AFC")
+    /// V66: p12 装桌面 OTA 直装，完全不用配对隧道。
+    /// 已签好的包本机伺服 + itms-services 系统弹窗，
+    /// 只需有网拉 manifest。三个旧入口（控制台/免回环
+    /// 直连/回环 AFC）全收敛到这一条。
+    @MainActor
+    func installOutputToDesktop(_ output: LCCertSignOutput) {
+        installOutputOTA(output)
     }
 
-    /// 装桌面（免回环直连）：现底无经典配对直连 FFI，改走同一
-    /// 配对安装通道（通道由现底按配对类型自动选）。
-    func installOutputDirect(_ output: LCCertSignOutput) async {
-        await installOutputViaPairing(output, label: "配对通道")
+    @MainActor
+    func installOutputDirect(_ output: LCCertSignOutput) {
+        installOutputOTA(output)
     }
 
-    private func installOutputViaPairing(_ output: LCCertSignOutput, label: String) async {
-        guard !isBusy else { return }
-        // V58: p12 直接安装不走流量回环流程，直接装。
+    @MainActor
+    func installOutputConsole(_ output: LCCertSignOutput) {
+        installOutputOTA(output)
+    }
+
+    @MainActor
+    private func installOutputOTA(_ output: LCCertSignOutput) {
         let url = LCCertSignStore.outputURL(output)
         guard FileManager.default.fileExists(atPath: url.path) else {
             resultMessage = "文件不存在，可能已被删除"
             return
         }
-        // V65: 配对现读双槽，不用管理器里可能过期的旧配对
-        // （删了重装/重新配对后旧凭证 early eof）。
-        let pairing = await MainActor.run {
-            LCGnoixJITBridge.currentPairingFile()
-        } ?? AutoSignManager.shared.pairingFile
-        guard let pairing else {
-            resultMessage = "安装到桌面失败：还没有配对文件。先到 ID 签名页完成配对。"
-            return
-        }
-        stage = "安装到桌面（\(label)）…"
-        defer { stage = nil }
-        do {
-            try await SideRemoteInstallerService.shared.installIPA(
-                packageURL: url,
-                bundleID: output.bundleID,
-                pairingFile: pairing
-            ) { [weak self] status, _ in
-                Task { @MainActor in self?.stage = status }
-            }
-            resultMessage = "已安装到桌面：\(output.bundleID)"
-            if globalDeleteAfterInstall {
-                deleteOutput(output)
-            }
-        } catch {
-            resultMessage = "安装到桌面失败：\(error.localizedDescription)（需要回环 VPN/隧道在线）"
-        }
-    }
-
-    /// 装桌面（控制台）：控制台小窗 + 配对通道装机，与 ID
-    /// 签名同一条装机调用（SideRemoteInstallerService），
-    /// 飞行模式下回环/隧道在线即可装。
-    @MainActor
-    func installOutputConsole(_ output: LCCertSignOutput) {
-        let url = LCCertSignStore.outputURL(output)
-        guard FileManager.default.fileExists(atPath: url.path) else {
-            resultMessage = "文件不存在，可能已被删除"
-            return
-        }
-        // V58: p12 控制台直接装，不走流量回环流程。
-        beginConsoleInstall(output, url: url)
-    }
-
-    @MainActor
-    private func beginConsoleInstall(
-        _ output: LCCertSignOutput, url: URL) {
         pendingConsoleOutput = output
-        let manager = AutoSignManager.shared
-        manager.signingLogs = []
-        manager.currentSigningAppName = output.appName.isEmpty ? output.fileName : output.appName
-        manager.isProcessing = true
-        manager.progress = 0.1
-        manager.statusMessage = "正在准备安装到桌面…"
-        manager.signingCompletedSuccessfully = false
-        manager.lastSignedPackageURL = url
-        manager.lastSignedApp = nil
-        manager.logSigning("p12 证书签名产物：\(output.fileName)")
-        if !output.bundleID.isEmpty {
-            manager.logSigning("Bundle ID：\(output.bundleID)\(output.version.isEmpty ? "" : " · v\(output.version)")")
-        }
-        consoleModal = .signingConsole(appName: manager.currentSigningAppName)
-        // 控制台先上屏，再开始配对装机，进度回控制台。
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            self?.triggerPendingConsoleInstall()
-        }
+        LCOtaInstaller.shared.startInstall(
+            ipaURL: url,
+            bundleID: output.bundleID,
+            appName: output.appName.isEmpty
+                ? output.fileName : output.appName,
+            version: output.version)
     }
 
-    /// 控制台底部「写入桌面」/ 首次自动触发共用。
-    /// V58: p12 直接装，不走流量回环流程。
+    /// 控制台「写入桌面」重试回调保留：同走 OTA 直装。
     @MainActor
     func triggerPendingConsoleInstall() {
-        guard pendingConsoleOutput != nil else { return }
-        performPendingConsoleInstall()
-    }
-
-    @MainActor
-    private func performPendingConsoleInstall() {
         guard let output = pendingConsoleOutput else { return }
-        let manager = AutoSignManager.shared
-        // V65: 配对现读双槽，旧配对 early eof 不再装不了。
-        let pairing = LCGnoixJITBridge.currentPairingFile()
-            ?? manager.pairingFile
-        guard let pairing else {
-            manager.isProcessing = false
-            manager.signingCompletedSuccessfully = false
-            manager.progress = 0
-            manager.statusMessage = "还没有配对文件"
-            manager.logSigning("❌ 还没有配对文件。先到 ID 签名页完成配对，再回来装桌面。")
-            return
-        }
-        manager.isProcessing = true
-        manager.progress = 0.3
-        manager.statusMessage = "正在通过配对通道安装到桌面…"
-        manager.logSigning("正在通过配对通道写入桌面…")
-        let url = LCCertSignStore.outputURL(output)
-        Task { @MainActor [weak self] in
-            do {
-                try await SideRemoteInstallerService.shared.installIPA(
-                    packageURL: url,
-                    bundleID: output.bundleID,
-                    pairingFile: pairing
-                ) { status, progress in
-                    Task { @MainActor in
-                        manager.statusMessage = status
-                        manager.progress = 0.3 + progress * 0.7
-                    }
-                }
-                manager.isProcessing = false
-                manager.signingCompletedSuccessfully = true
-                manager.progress = 1.0
-                manager.statusMessage = "已安装到桌面"
-                manager.logSigning("✔ 已安装到桌面：\(output.bundleID)")
-                if self?.globalDeleteAfterInstall == true {
-                    self?.deleteOutput(output)
-                    manager.logSigning("已按设置删除「应用」里的签名产物。")
-                }
-            } catch {
-                manager.isProcessing = false
-                manager.signingCompletedSuccessfully = false
-                manager.progress = 0
-                manager.statusMessage = "安装到桌面失败"
-                manager.logSigning("❌ 安装到桌面失败：\(error.localizedDescription)（需要回环 VPN/隧道在线）")
-            }
-        }
+        installOutputOTA(output)
     }
 
     func installOutputToContainer(_ output: LCCertSignOutput) {
@@ -1415,6 +1312,7 @@ final class LCCertSignModel: ObservableObject {
 
 struct LCCertSignView: View {
     @StateObject private var model = LCCertSignModel()
+    @ObservedObject private var otaInstaller = LCOtaInstaller.shared
     @EnvironmentObject private var sharedModel: SharedModel
     @State private var choosingIPA = false
 
@@ -1544,6 +1442,11 @@ struct LCCertSignView: View {
                 .zIndex(996)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
+        }
+        .sheet(isPresented: Binding(
+            get: { otaInstaller.isPresenting },
+            set: { if !$0 { otaInstaller.finish() } })) {
+            LCOtaInstallSheet()
         }
     }
 
@@ -1728,14 +1631,8 @@ struct LCCertSignOutputRow: View {
             }
         }
         .confirmationDialog("安装到哪里？", isPresented: $showInstallDestination, titleVisibility: .visible) {
-            Button("安装到桌面（控制台）") {
+            Button("安装到桌面") {
                 model.installOutputConsole(output)
-            }
-            Button("安装到桌面（免回环直连）") {
-                Task { await model.installOutputDirect(output) }
-            }
-            Button("安装到桌面（回环 AFC）") {
-                Task { await model.installOutputToDesktop(output) }
             }
             Button("安装到容器") {
                 model.installOutputToContainer(output)
@@ -1744,7 +1641,7 @@ struct LCCertSignOutputRow: View {
         } message: {
             Text(output.certName.isEmpty
                  ? "这份是仅修改配置（不签名），装到桌面会被系统拒绝，装到容器没问题。"
-                 : "控制台：小窗显示装机进度，走配对安装通道，需要配对文件和回环/隧道在线，飞行模式下也能装。免回环直连/回环 AFC：同一配对通道直接装。")
+                 : "OTA 直装：不用配对/回环/隧道，有网即可，系统弹窗点安装。")
         }
     }
 
