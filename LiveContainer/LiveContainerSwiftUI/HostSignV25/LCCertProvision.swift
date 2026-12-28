@@ -1,4 +1,4 @@
-// LCCertProvision.swift — 缝合怪 V44
+// LCCertProvision.swift — 缝合怪 V62
 // 登录后自动确保证书（照 SideInstaller/isideload cert_identity 口径）：
 // 本机已有可用 p12（团队一致、序列号在门户列表、未过期）直接复用；
 // 否则用本机持久私钥（钥匙串，按团队存）先在门户证书里找公钥匹配
@@ -45,6 +45,27 @@ enum LCCertProvisioner {
         // 完必挂 latestCertificateInvalidErr）。先明说并清
         // 死配对，再走复用/新申请；绝不自动吊销任何证书。
         _ = verifyLocalCertificateAgainstPortal(certs: certs, teamID: team.id)
+
+        // V62 根治第二张证书：先匹配宿主签名证书
+        // （embedded.mobileprovision DeveloperCertificates
+        // 序列号），只复用它对应的私钥/p12。宿主证书在
+        // 门户里但本机无其私钥时明说停下，绝不生成第二张
+        // （第二张与宿主签名不同源，客人/插件必失效）。
+        let hostSerials = hostCertificateSerials()
+        if !hostSerials.isEmpty {
+            LCV22LogWrite("证书确保：宿主签名证书序列号 \(hostSerials.count) 张，先匹配复用",
+                          category: .signing)
+            if let identity = reuseHostCertificate(
+                certs: certs, teamID: team.id, hostSerials: hostSerials) {
+                return identity
+            }
+            if certs.contains(where: {
+                normalizedSerial($0.serial).map(hostSerials.contains) ?? false
+            }) {
+                throw LCHostSignError.server(
+                    "宿主签名证书在云端，但本机没有它的私钥。不会生成第二张证书（与宿主不同源，客人会打不开）；请在「证书」页导入宿主证书对应的 p12 备份，或用已有证书重新覆盖安装宿主后再登录。")
+            }
+        }
 
         // 1) 本机 p12 复用：团队一致 + 序列号还在门户列表 + 未过期。
         let local = localIdentity(expectedTeamID: team.id)
@@ -94,8 +115,13 @@ enum LCCertProvisioner {
             return identity
         }
 
-        // 3) 新申请：CSR 提交。满了（7460）由 devRequest 抛
-        //    .certificateLimitReached，界面跳证书页选吊销。
+        // 3) 新申请只许团队一张证书都没有时（首张）。
+        //    已有证书却无私钥可复用时绝不生成第二张，
+        //    明说停下等用户导入 p12/手动处理。
+        guard certs.filter({ ($0.expiry ?? .distantFuture) > Date() }).isEmpty else {
+            throw LCHostSignError.server(
+                "云端已有 \(certs.count) 张证书，但本机没有可复用的私钥。不会生成第二张证书；请导入已有证书的 p12 备份，或在「证书」页手动处理后再试。")
+        }
         await progress("正在生成签名证书…")
         let csr = try makeCSR(privateKey: privateKey)
         let requestID = try await portal.submitDevelopmentCSR(
@@ -110,6 +136,63 @@ enum LCCertProvisioner {
         LCV22LogWrite("证书确保：新证书已生成并存入签名存储（团队现有 \(refreshed.count) 张）",
                       category: .signing)
         return identity
+    }
+
+    /// 宿主签名证书序列号：embedded.mobileprovision 的
+    /// DeveloperCertificates（DER 列表）逐张取序列号。
+    static func hostCertificateSerials() -> Set<String> {
+        guard let plist = LCHostSignManager.hostProvisionPlist(),
+              let ders = plist["DeveloperCertificates"] as? [Data]
+        else { return [] }
+        var serials = Set<String>()
+        for der in ders {
+            guard let cert = SecCertificateCreateWithData(nil, der as CFData),
+                  let serial = SecCertificateCopySerialNumberData(cert, nil)
+            else { continue }
+            let hex = (serial as Data).map { String(format: "%02X", $0) }.joined()
+            if let normalized = normalizedSerial(hex) {
+                serials.insert(normalized)
+            }
+        }
+        return serials
+    }
+
+    /// 只复用宿主签名证书：本机 p12 序列号命中宿主，或
+    /// 本机私钥公钥匹配门户里宿主那张。命中回写全部存储。
+    private static func reuseHostCertificate(
+        certs: [LCDevCert], teamID: String,
+        hostSerials: Set<String>) -> LCDevSigningIdentity? {
+        let active = certs.filter { ($0.expiry ?? .distantFuture) > Date() }
+        for source in p12Sources() {
+            for password in source.passwords {
+                guard let serial = normalizedSerial(
+                        certSerial(p12Data: source.data, password: password)),
+                      hostSerials.contains(serial),
+                      active.contains(where: {
+                          normalizedSerial($0.serial) == serial
+                      }) else { continue }
+                let identity = LCDevSigningIdentity(
+                    p12Data: source.data, password: password, teamID: teamID)
+                syncToJITLessStorage(identity)
+                LCV22LogWrite("证书确保：复用宿主签名证书（本机 p12），不生成第二张",
+                              category: .signing)
+                return identity
+            }
+        }
+        let hostCerts = active.filter {
+            normalizedSerial($0.serial).map(hostSerials.contains) ?? false
+        }
+        for key in collectPrivateKeys(teamID: teamID) {
+            guard let matched = matchingCertificate(privateKey: key, in: hostCerts),
+                  let content = matched.certContent,
+                  let identity = try? store(certDER: content, privateKey: key,
+                                            teamID: teamID)
+            else { continue }
+            LCV22LogWrite("证书确保：本机私钥匹配宿主签名证书，复用不生成第二张",
+                          category: .signing)
+            return identity
+        }
+        return nil
     }
 
     /// V59: 只复用已有证书，返回 (身份, 失败原因)。

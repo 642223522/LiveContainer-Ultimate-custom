@@ -1,13 +1,12 @@
-// LCKeychain.swift — 缝合怪 V61
-// V61 回退 V58 存法（用户定）：钥匙串 + App Group 镜像 +
-// 沙盒文件镜像三路同写、择新、任一存活恢复回写，为唯一
-// 存法。V59/V60 的 Vault/SecureStore 存法真机废了（覆盖
-// 后客人打不开、测试库 latestCertificateInvalidErr、插件
-// 签名失效），不再写入；只在三路全无时一次性救援读其
-// 残留（purpose "hostsign."+account、fallback
-// "hostsign.fallback."+account），读到即三路回写，绝不删
-// 任何存活镜像/残留（显式 delete/deleteAll 除外，否则
-// 登出/清私钥会被残留复活）。密码永不落盘（本层存的
+// LCKeychain.swift — 缝合怪 V62
+// 用户定用绑 Team 存法（市面都绑 Team）：SecureStore
+// （宿主私有 access group）+ GnoixVault（KEK 存
+// SecureStore）为主存。V59 真机废的根因是迁移后删旧
+// 镜像、KEK 随换 Team 丢失无处恢复；V62 迁移绝不删旧
+// 镜像：写主存回读验证通过才算切换，旧三路镜像
+// （钥匙串+App Group+沙盒文件）永久保留同写保活，
+// 任一存活恢复回写其余。显式 delete/deleteAll 才全清
+// （登出/清私钥，防残留复活）。密码永不落盘（本层存的
 // host.certificate.password 是证书 p12 密码，非 Apple ID
 // 密码；后者从不存）。
 
@@ -149,8 +148,73 @@ enum LCKeychain {
         writeSandboxMirror(data, account: account, at: t)
     }
 
+    private static func purpose(_ account: String) -> String {
+        "hostsign." + account
+    }
+    private static func fallbackKey(_ account: String) -> String {
+        "hostsign.fallback." + account
+    }
+    private static let indexKey = "LCVaultAccountIndex"
+    private static func indexAdd(_ account: String) {
+        var list = UserDefaults.standard.stringArray(forKey: indexKey) ?? []
+        if !list.contains(account) {
+            list.append(account)
+            UserDefaults.standard.set(list, forKey: indexKey)
+        }
+    }
+
+    /// V62 写绑 Team 主存：Vault 存带戳信封，回读验证
+    /// 通过才算切换成功；失败落 SecureStore 兜底。
+    /// 无论主存成败，旧三路镜像同写保留，绝不删除。
+    @discardableResult
+    private static func writeBound(_ data: Data, account: String,
+                                   at t: TimeInterval) -> Bool {
+        indexAdd(account)
+        guard let raw = envelopeData(data, at: t) else { return false }
+        do {
+            try GnoixVault.shared.store(purpose: purpose(account), data: raw)
+            if GnoixVault.shared.read(purpose: purpose(account)) == raw {
+                return true
+            }
+            NSLog("[LCKeychain] Vault 回读不一致 account=%@，落 SecureStore 兜底", account)
+        } catch {
+            NSLog("[LCKeychain] Vault 写入失败 account=%@：%@，落 SecureStore 兜底",
+                  account, error.localizedDescription)
+        }
+        let ok = SecureStore.setVerified(
+            "b64:" + raw.base64EncodedString(), for: fallbackKey(account))
+        if ok,
+           let back = SecureStore.value(for: fallbackKey(account)),
+           back.hasPrefix("b64:"),
+           Data(base64Encoded: String(back.dropFirst(4))) == raw {
+            return true
+        }
+        NSLog("[LCKeychain] 绑 Team 主存写入未验证 account=%@，靠旧镜像保活", account)
+        return false
+    }
+
+    /// 读绑 Team 主存：Vault 优先，SecureStore 兜底；
+    /// V59/V60 裸值记录按 t=0 读（旧镜像带戳更新时择新）。
+    private static func readBound(
+        _ account: String) -> (data: Data, t: TimeInterval)? {
+        if let raw = GnoixVault.shared.read(purpose: purpose(account)),
+           let decoded = decodeMirror(raw) {
+            return (decoded.data, decoded.t ?? 0)
+        }
+        if let raw = SecureStore.value(for: fallbackKey(account)),
+           raw.hasPrefix("b64:"),
+           let data = Data(base64Encoded: String(raw.dropFirst(4))),
+           let decoded = decodeMirror(data) {
+            return (decoded.data, decoded.t ?? 0)
+        }
+        return nil
+    }
+
     static func write(_ data: Data, account: String) {
-        writeAll(data, account: account, at: Date().timeIntervalSince1970)
+        let t = Date().timeIntervalSince1970
+        _ = writeBound(data, account: account, at: t)
+        // 旧镜像永久保留同写，迁移/切换绝不删。
+        writeAll(data, account: account, at: t)
     }
 
     static func read(account: String) -> Data? {
@@ -200,21 +264,31 @@ enum LCKeychain {
                 NSLog("[LCKeychain] account=%@ 旧版镜像恢复", account)
             }
         }
-        guard let chosen else {
-            // V61: 三路全无才救援读 V59/V60 残留，读到三路
-            // 回写；残留本身不删（下次三路已有，不再走这里）。
-            if let rescued = readV59Residue(account: account) {
-                NSLog("[LCKeychain] account=%@ V59/V60 残留救援恢复并三路回写",
-                      account)
-                writeAll(rescued, account: account,
-                         at: Date().timeIntervalSince1970)
-                return rescued
+        // V62: 绑 Team 主存与旧镜像择新。主存更新用主存
+        // 并回写镜像；镜像更新（迁移/主存随换 Team 读不到）
+        // 用镜像并回写主存验证切换，旧镜像绝不删除。
+        let bound = readBound(account)
+        if let bound, chosen == nil || bound.t >= chosenT {
+            if kc != bound.data || ag?.data != bound.data
+                || sb?.data != bound.data {
+                writeAll(bound.data, account: account,
+                         at: bound.t > 0 ? bound.t
+                             : Date().timeIntervalSince1970)
             }
-            return nil
+            indexAdd(account)
+            return bound.data
         }
-        // 任一存活即回写其余两路（同值同戳，不刷新时间戳免择新误判）。
+        guard let chosen else { return nil }
         if kc != chosen || ag?.data != chosen || sb?.data != chosen {
             writeAll(chosen, account: account, at: chosenT)
+        }
+        // 镜像择新：迁移进绑 Team 主存，回读验证才算切换，
+        // 验证不过也保留镜像原样，下次再试。
+        if bound?.data != chosen {
+            if writeBound(chosen, account: account, at: chosenT) {
+                NSLog("[LCKeychain] account=%@ 已迁移绑 Team 主存并回读验证，旧镜像保留",
+                      account)
+            }
         }
         return chosen
     }
@@ -266,22 +340,6 @@ enum LCKeychain {
         return found.sorted()
     }
 
-    /// V61 一次性救援读 V59/V60 残留：Vault 记录优先，
-    /// SecureStore b64 兜底其次。只读不删。
-    private static func readV59Residue(account: String) -> Data? {
-        if let data = GnoixVault.shared.read(
-            purpose: "hostsign." + account) {
-            return data
-        }
-        if let raw = SecureStore.value(
-            for: "hostsign.fallback." + account),
-           raw.hasPrefix("b64:"),
-           let data = Data(base64Encoded: String(raw.dropFirst(4))) {
-            return data
-        }
-        return nil
-    }
-
     /// 显式删除时一并清 V59/V60 残留与名单，否则救援读
     /// 会把已删条目（登出会话/清掉的私钥/死证书）复活。
     /// 迁移/救援路径绝不调用本函数。
@@ -298,7 +356,7 @@ enum LCKeychain {
 
     /// 按 account 前缀枚举删除（V44 登出清生成的证书私钥）。
     static func deleteAll(accountPrefix: String) {
-        // V61: 先按全来源枚举清残留（只剩 Vault 的条目
+        // V62: 先按全来源枚举清主存（只剩 Vault 的条目
         // 钥匙串/镜像枚举不到），再走原三路清理。
         for account in accounts(prefix: accountPrefix) {
             deleteV59Residue(account: account)
