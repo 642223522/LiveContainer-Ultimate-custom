@@ -40,6 +40,11 @@ enum LCCertProvisioner {
             throw error
         }
         LCV22LogWrite("证书确保：团队现有证书 \(certs.count) 张", category: .signing)
+        // V61: 本地 p12 序列号不在门户列表 = 已被吊销的死
+        // 证书（同 Team、诊断有效也过不了 LV 校验，客人签
+        // 完必挂 latestCertificateInvalidErr）。先明说并清
+        // 死配对，再走复用/新申请；绝不自动吊销任何证书。
+        _ = verifyLocalCertificateAgainstPortal(certs: certs, teamID: team.id)
 
         // 1) 本机 p12 复用：团队一致 + 序列号还在门户列表 + 未过期。
         let local = localIdentity(expectedTeamID: team.id)
@@ -112,9 +117,9 @@ enum LCCertProvisioner {
     /// key.* 账户 + 各 p12 抽取，密码多口径试）与门户证书
     /// 公钥匹配时重打包。无匹配明说原因，绝不吊销/新申请。
     /// 私钥存哪：host.certificate.key.<TeamID> 与
-    /// host.certificate.p12 经 LCKeychain 存 GnoixVault
-    /// 密文记录（KEK 在 SecureStore），旧三路镜像一次性
-    /// 迁移后删除。匹配不上常见因：私钥从未落盘/旧镜像
+    /// host.certificate.p12 经 LCKeychain 三路镜像存
+    /// （V61 回退 V58 存法；V59/V60 残留只救援读）。
+    /// 匹配不上常见因：私钥从未落盘/旧镜像
     /// 已随换 Team 丢失、p12 密码口径失步、团队账户对不上
     /// （V59 已扩到全账户全来源，仍无即真无私钥）。
     static func reuseOnlyIdentity(portal: LCDeveloperPortal,
@@ -126,6 +131,12 @@ enum LCCertProvisioner {
         let machineNames = active.compactMap { $0.machineName }.joined(separator: "/")
         LCV22LogWrite("证书复用：门户活跃证书 \(active.count) 张（\(machineNames)）",
                       category: .signing)
+        // V61: 先查本地现行配对是否已被吊销（序列号不在
+        // 门户列表），死配对清掉明说，再找可复用的活证书。
+        let deadCheck = verifyLocalCertificateAgainstPortal(
+            certs: certs, teamID: team.id)
+        let deadNote = deadCheck?.state == "revoked"
+            ? "本地证书已被吊销，死配对已清除。 " : ""
         // 1) 任一本机 p12 序列号在门户列表
         for source in p12Sources() {
             for password in source.passwords {
@@ -159,9 +170,9 @@ enum LCCertProvisioner {
         }
         let reason: String
         if keys.isEmpty && p12Sources().isEmpty {
-            reason = "本机没有存下任何证书私钥/p12（旧存法镜像可能已随换签名丢失），没法复用云端 \(active.count) 张证书。不会吊销之前的证书；请导入该证书的 p12 备份到「证书」页，或在证书页手动处理。"
+            reason = deadNote + "本机没有存下任何证书私钥/p12（旧存法镜像可能已随换签名丢失），没法复用云端 \(active.count) 张证书。不会吊销之前的证书；请导入该证书的 p12 备份到「证书」页，或在证书页手动处理。"
         } else {
-            reason = "本机有私钥/p12，但与云端 \(active.count) 张证书（\(machineNames)）公钥都对不上，没法复用。不会吊销之前的证书（SideStore 的更不会动）；请导入云端证书对应的 p12 备份，或在证书页手动处理。"
+            reason = deadNote + "本机有私钥/p12，但与云端 \(active.count) 张证书（\(machineNames)）公钥都对不上，没法复用。不会吊销之前的证书（SideStore 的更不会动）；请导入云端证书对应的 p12 备份，或在证书页手动处理。"
         }
         LCV22LogWrite("证书复用失败：\(reason)", category: .signing, level: .warning)
         return (nil, reason)
@@ -260,13 +271,17 @@ enum LCCertProvisioner {
     }
 
     /// V60: 证书 p12+密码成对写全部存储（App Group 免
-    /// JIT 一套、主存储、LCKeychain/Vault+沙盒镜像）。
+    /// JIT 一套、主存储、LCKeychain 三路镜像）。
     /// V59 前各入口只写其中一两套，覆盖/换 Team 后失步：
     /// 诊断页证书有效、客人/插件却拿另一套签名而失效。
     static func writeAllCertificateStores(p12Data: Data, password: String) {
         // 旧对与新对不同先留备份槽，任一存活可恢复。
+        // V61: 已知死证书不进备份槽，免得盖掉活的备份。
         if let old = LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"),
-           old != p12Data {
+           old != p12Data,
+           !isKnownDead(p12Data: old,
+                        password: LCUtils.appGroupUserDefault
+                            .string(forKey: "LCCertificatePassword") ?? "") {
             LCUtils.appGroupUserDefault.set(old, forKey: "LCCertificateDataPrev")
             LCUtils.appGroupUserDefault.set(
                 LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword") ?? "",
@@ -284,10 +299,12 @@ enum LCCertProvisioner {
 
     /// V60 证书自愈结果：ok=已配对且与宿主 Team 一致；
     /// mismatch=有有效证书但 Team 与宿主不一致（明说引导
-    /// 重新同步，绝不静默拿它签客人/插件）；missing=无
-    /// 任一可用配对。changed=本次回写改了现行存储。
+    /// 重新同步，绝不静默拿它签客人/插件）；revoked=本地
+    /// 证书已被吊销（V61，序列号不在门户列表/校验报吊销，
+    /// 签客人必然失效）；missing=无任一可用配对。
+    /// changed=本次回写改了现行存储。
     struct CertHealResult {
-        var state: String  // ok / mismatch / missing
+        var state: String  // ok / mismatch / revoked / missing
         var message: String
         var changed: Bool
     }
@@ -326,10 +343,17 @@ enum LCCertProvisioner {
             addData("备份槽2", prev.p12Data)
         }
         var valid: [(source: String, data: Data, password: String, team: String)] = []
+        var deadPairs: [(source: String, data: Data, password: String, team: String)] = []
         for (name, data) in datas {
             for password in passwords {
                 if let team = LCUtils.getCertTeamId(withKeyData: data, password: password) {
-                    valid.append((name, data, password, team))
+                    // V61: 已知被吊销的死证书不算可用配对，
+                    // 绝不再报「证书正常」误导（同 Team 也一样）。
+                    if isKnownDead(p12Data: data, password: password) {
+                        deadPairs.append((name, data, password, team))
+                    } else {
+                        valid.append((name, data, password, team))
+                    }
                     break
                 }
             }
@@ -367,10 +391,219 @@ enum LCCertProvisioner {
                 message: "证书 Team（\(any.team)）与宿主签名 Team（\(hostTeam ?? "未知")）不一致：拿它签客人/插件必然失效。不会吊销任何证书；请重新登录同步证书，或在「证书」页导入与宿主同 Team 的 p12，或用该证书重新覆盖安装宿主。",
                 changed: changed))
         }
+        if !deadPairs.isEmpty {
+            // 现行配对就是死证书：各存储一致清掉（备份槽
+            // 保留不动），不再拿它签客人/插件。
+            let cleared = currentData.map { cur in
+                deadPairs.contains { $0.data == cur }
+            } ?? false
+            if cleared { clearActiveCertificatePairing() }
+            return finish(CertHealResult(
+                state: "revoked",
+                message: Self.revokedMessage,
+                changed: cleared))
+        }
         return finish(CertHealResult(
             state: "missing",
             message: "本机没有可用的证书配对（p12 与密码对不上或已丢失）：请重新登录同步证书，或在「证书」页导入 p12。不会吊销任何证书。",
             changed: false))
+    }
+
+
+    // MARK: V61 死证书（已被吊销）校验
+
+    static let revokedMessage =
+        "本地证书已被吊销，签客人必然失效（latestCertificateInvalidErr）。"
+        + "死配对已从各存储清除（备份槽保留），不会自动吊销任何证书；"
+        + "请重新登录同步证书，或在「证书」页导入 p12，"
+        + "或在证书页处理门户里剩下的那张（团队证书已满时先在证书页"
+        + "手动吊销一张，再重新登录自动生成）。"
+
+    private static let deadSerialsKey = "LCCertDeadSerials"
+
+    private static func deadSerials() -> Set<String> {
+        Set(UserDefaults.standard.stringArray(forKey: deadSerialsKey) ?? [])
+    }
+
+    private static func markDeadSerial(_ normalized: String) {
+        var set = deadSerials()
+        if set.insert(normalized).inserted {
+            UserDefaults.standard.set(Array(set), forKey: deadSerialsKey)
+        }
+    }
+
+    private static func unmarkDeadSerial(_ normalized: String) {
+        var set = deadSerials()
+        if set.remove(normalized) != nil {
+            UserDefaults.standard.set(Array(set), forKey: deadSerialsKey)
+        }
+    }
+
+    private static func isKnownDead(p12Data: Data, password: String) -> Bool {
+        guard let serial = normalizedSerial(
+            certSerial(p12Data: p12Data, password: password))
+        else { return false }
+        return deadSerials().contains(serial)
+    }
+
+    /// 清现行证书配对：App Group / 主存储 / LCKeychain
+    /// （含 V59/V60 残留，免救援读复活死证书）一致清；
+    /// 备份槽（Prev / previous）保留不动。
+    static func clearActiveCertificatePairing() {
+        LCUtils.appGroupUserDefault.removeObject(forKey: "LCCertificateData")
+        LCUtils.appGroupUserDefault.removeObject(forKey: "LCCertificatePassword")
+        LCUtils.appGroupUserDefault.removeObject(forKey: "LCCertificateUpdateDate")
+        UserDefaults.standard.removeObject(forKey: "LCCertificateData")
+        UserDefaults.standard.removeObject(forKey: "LCCertificatePassword")
+        LCKeychain.delete(account: "host.certificate.p12")
+        LCKeychain.delete(account: "host.certificate.password")
+    }
+
+    /// V61: 把本地现行 p12 序列号与门户证书列表比对。
+    /// 同团队但序列号不在列表 = 已被吊销：标记死序列号、
+    /// 清死配对、明说引导，绝不自动吊销任何证书；清完
+    /// 再自愈一次（备份槽有活证书就恢复）。序列号在列表
+    /// 则解除死标记。门户列表无序列号可比时不下结论。
+    /// 返回 nil = 没查出死证书（或没法比对）。
+    @discardableResult
+    static func verifyLocalCertificateAgainstPortal(
+        certs: [LCDevCert], teamID: String) -> CertHealResult? {
+        let portalSerials = Set(certs.compactMap {
+            normalizedSerial($0.serial)
+        })
+        guard !portalSerials.isEmpty else {
+            LCV22LogWrite("证书死活校验：门户列表无序列号可比对，未下结论",
+                          category: .signing, level: .warning)
+            return nil
+        }
+        var passwords: [String] = []
+        func addPass(_ v: String?) {
+            if let v, !passwords.contains(v) { passwords.append(v) }
+        }
+        addPass(LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword"))
+        addPass(UserDefaults.standard.string(forKey: "LCCertificatePassword"))
+        addPass(LCKeychain.read(account: "host.certificate.password")
+            .flatMap { String(data: $0, encoding: .utf8) })
+        addPass("")
+        var datas: [Data] = []
+        for d in [LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"),
+                  UserDefaults.standard.data(forKey: "LCCertificateData"),
+                  LCKeychain.read(account: "host.certificate.p12")] {
+            if let d, d.count >= 500, d.first == 0x30, !datas.contains(d) {
+                datas.append(d)
+            }
+        }
+        var foundDead = false
+        for data in datas {
+            for password in passwords {
+                guard let team = LCUtils.getCertTeamId(
+                        withKeyData: data, password: password),
+                      let serial = normalizedSerial(
+                        certSerial(p12Data: data, password: password))
+                else { continue }
+                if team != teamID { break }
+                if portalSerials.contains(serial) {
+                    unmarkDeadSerial(serial)
+                } else {
+                    markDeadSerial(serial)
+                    foundDead = true
+                    LCV22LogWrite(
+                        "证书死活校验：本地证书序列号不在门户列表（团队现有 \(certs.count) 张），判定已被吊销，清死配对",
+                        category: .signing, level: .warning)
+                }
+                break
+            }
+        }
+        guard foundDead else { return nil }
+        clearActiveCertificatePairing()
+        let heal = healCertificateStorage()
+        if heal.state == "ok" { return heal }
+        let result = CertHealResult(state: "revoked",
+                                    message: revokedMessage,
+                                    changed: true)
+        UserDefaults.standard.set(result.message, forKey: "LCCertHealMessage")
+        LCV22LogWrite("证书死活校验：\(result.message)",
+                      category: .signing, level: .warning)
+        return result
+    }
+
+    /// V61: 已登录时联网核对本地证书死活（启动/诊断页）。
+    /// 未登录返回 nil（本地自愈结论为准）；联网失败不下
+    /// 死结论，只在「证书正常」结论后注明未能核对吊销
+    /// 状态，不误导。绝不自动吊销任何证书。
+    @discardableResult
+    static func verifyCertificateLivenessIfLoggedIn() async -> CertHealResult? {
+        guard let data = LCKeychain.read(account: "host.session"),
+              let session = try? JSONDecoder().decode(
+                LCHostSession.self, from: data)
+        else { return nil }
+        do {
+            let anisette = try await LCAnisetteV3.shared.fetchHeaders(
+                sessionNodeURL: session.anisetteNodeURL)
+            let portal = LCDeveloperPortal(session: session)
+            let teamID: String
+            if let saved = session.teamID {
+                teamID = saved
+            } else {
+                let teams = try await portal.listTeams(anisette: anisette)
+                guard let team = teams.first(where: {
+                    $0.id == LCSharedUtils.teamIdentifier()
+                }) ?? teams.first else { return nil }
+                teamID = team.id
+            }
+            let certs = try await portal.listCertificates(
+                teamID: teamID, anisette: anisette)
+            if let dead = verifyLocalCertificateAgainstPortal(
+                certs: certs, teamID: teamID) {
+                return dead
+            }
+            // 活证书确认在门户列表：刷新自愈结论。
+            return healCertificateStorage()
+        } catch {
+            LCV22LogWrite(
+                "证书死活校验：联网核对失败（\(error.localizedDescription)），未下死结论",
+                category: .signing, level: .warning)
+            if let message = UserDefaults.standard
+                .string(forKey: "LCCertHealMessage"),
+               message.hasPrefix("证书正常"),
+               !message.contains("未能联网核对") {
+                UserDefaults.standard.set(
+                    message + "（未能联网核对是否已被吊销）",
+                    forKey: "LCCertHealMessage")
+            }
+            return nil
+        }
+    }
+
+    /// V61: 诊断页 validateCertificate 报吊销（status 1，
+    /// checkValidity 的 errSecCertificateRevoked）时调用：
+    /// 标记现行证书序列号为死、清死配对、结论明说。
+    @discardableResult
+    static func markCurrentCertificateRevoked() -> CertHealResult {
+        let data = LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData")
+            ?? UserDefaults.standard.data(forKey: "LCCertificateData")
+            ?? LCKeychain.read(account: "host.certificate.p12")
+        let password = LCUtils.appGroupUserDefault
+            .string(forKey: "LCCertificatePassword")
+            ?? UserDefaults.standard.string(forKey: "LCCertificatePassword")
+            ?? LCKeychain.read(account: "host.certificate.password")
+                .flatMap { String(data: $0, encoding: .utf8) }
+            ?? ""
+        if let data,
+           let serial = normalizedSerial(
+            certSerial(p12Data: data, password: password)) {
+            markDeadSerial(serial)
+        }
+        clearActiveCertificatePairing()
+        let heal = healCertificateStorage()
+        if heal.state == "ok" { return heal }
+        let result = CertHealResult(state: "revoked",
+                                    message: revokedMessage,
+                                    changed: true)
+        UserDefaults.standard.set(result.message, forKey: "LCCertHealMessage")
+        LCV22LogWrite("证书校验报吊销：\(result.message)",
+                      category: .signing, level: .warning)
+        return result
     }
 
     /// 登出清生成的私钥（按前缀枚举钥匙串条目）。
@@ -390,6 +623,8 @@ enum LCCertProvisioner {
             ?? ""
         guard LCUtils.getCertTeamId(withKeyData: data, password: password) == expectedTeamID
         else { return nil }
+        // V61: 已知死证书不复用（门户列表拉不到时也一样）。
+        guard !isKnownDead(p12Data: data, password: password) else { return nil }
         return LCDevSigningIdentity(p12Data: data, password: password, teamID: expectedTeamID)
     }
 

@@ -1,224 +1,386 @@
-// LCKeychain.swift — 缝合怪 V60
-// 登录状态/密钥存储直接搬 SideStore/Gnoix 那一块（归属
-// oilycn/Gnoix，AGPL-3.0，界面无该字样）：SecureStore
-// （宿主私有 access group 候选组、AfterFirstUnlockThis
-// DeviceOnly、旧组懒迁移）+ GnoixVault（AES-256-GCM
-// 沙盒密文记录、KEK 存 SecureStore、回读校验、commit
-// 标记），与 GrandSlam 长效票据/证书同一套存法。
-// V60 紧急修：V59 一次性迁移后删旧镜像是单点故障——
-// KEK 随换 Team 读不到/被新生成覆盖时 Vault 密文全废，
-// 旧镜像又已删，证书 p12/密码/私钥无处恢复，客人应用
-// 与插件签名全失效。V60 恢复沙盒文件存活镜像：每次写
-// Vault 的同时写沙盒信封镜像，读任一存活即恢复并回写
-// 其余存储，绝不再删存活镜像（只有显式 delete 才删）。
-// 密码永不落盘：SecureStore 已在源头拦截密码键（见
-// GnoixPluginKit/SecureStore.swift），本层也不存密码。
-// account 名单（仅名字、无内容）存 UserDefaults 供
-// 按前缀枚举（Vault 记录文件名是哈希、不可枚举）。
+// LCKeychain.swift — 缝合怪 V61
+// V61 回退 V58 存法（用户定）：钥匙串 + App Group 镜像 +
+// 沙盒文件镜像三路同写、择新、任一存活恢复回写，为唯一
+// 存法。V59/V60 的 Vault/SecureStore 存法真机废了（覆盖
+// 后客人打不开、测试库 latestCertificateInvalidErr、插件
+// 签名失效），不再写入；只在三路全无时一次性救援读其
+// 残留（purpose "hostsign."+account、fallback
+// "hostsign.fallback."+account），读到即三路回写，绝不删
+// 任何存活镜像/残留（显式 delete/deleteAll 除外，否则
+// 登出/清私钥会被残留复活）。密码永不落盘（本层存的
+// host.certificate.password 是证书 p12 密码，非 Apple ID
+// 密码；后者从不存）。
 
 import Foundation
 import Security
 import GnoixPluginKit
 
 enum LCKeychain {
-    private static func purpose(_ account: String) -> String {
-        "hostsign." + account
+    /// V49：service 写死不随签名 bundle 后缀变；同时双写
+    /// App Group 容器（覆盖安装保留），钥匙串 access group
+    /// 随签名 Team 变读不到旧条目时从镜像恢复并回写。
+    /// 覆盖安装后登录态/试通身份/证书私钥都保留。
+    /// V56：App Group 镜像本身也随 Team 变（group.com.SideStore.
+    /// SideStore.<TeamID>），换签名团队时钥匙串默认组与 App
+    /// Group 两路同死——这正是覆盖安装丢登录的根因。再加第三路
+    /// 沙盒文件镜像（Application Support，同 bundle id 覆盖安装
+    /// 必保留，不随 Team 变）：三路同写、任一存活即恢复并回写
+    /// 其余两路。沙盒/App Group 镜像带写入时间戳信封，冲突时
+    /// 择新（V56 起每次写三路同写，带戳镜像不旧于钥匙串）；
+    /// 旧版裸 Data 镜像按 legacy 读。文件保护
+    /// completeUntilFirstUserAuthentication + 0600。
+    private static let service = "com.kdt.livecontainer.hostsign"
+    private static var legacyService: String {
+        Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer"
     }
-    private static func fallbackKey(_ account: String) -> String {
-        "hostsign.fallback." + account
+    private static func mirrorKey(_ account: String) -> String {
+        "LCKeychainMirror." + account
     }
-    private static let indexKey = "LCVaultAccountIndex"
 
-    // MARK: account 名单
-    private static func indexAccounts() -> [String] {
-        UserDefaults.standard.stringArray(forKey: indexKey) ?? []
+    private struct MirrorEnvelope: Codable {
+        var t: TimeInterval
+        var d: Data
     }
-    private static func indexAdd(_ account: String) {
-        var list = indexAccounts()
-        if !list.contains(account) {
-            list.append(account)
-            UserDefaults.standard.set(list, forKey: indexKey)
+
+    private static func envelopeData(_ data: Data, at t: TimeInterval) -> Data? {
+        try? JSONEncoder().encode(MirrorEnvelope(t: t, d: data))
+    }
+
+    /// 解镜像：信封返回 (数据, 时间戳)；旧版裸 Data 返回 (数据, nil)。
+    private static func decodeMirror(_ raw: Data) -> (data: Data, t: TimeInterval?)? {
+        if let env = try? JSONDecoder().decode(MirrorEnvelope.self, from: raw),
+           env.t > 0 {
+            return (env.d, env.t)
+        }
+        return (raw, nil)
+    }
+
+    private static var sandboxMirrorDir: URL? {
+        guard let base = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask).first
+        else { return nil }
+        return base.appendingPathComponent("LCKeychainMirror", isDirectory: true)
+    }
+
+    private static func sandboxMirrorURL(_ account: String) -> URL? {
+        guard let dir = sandboxMirrorDir else { return nil }
+        var allowed = CharacterSet.alphanumerics
+        allowed.insert(charactersIn: ".-_")
+        let name = account.addingPercentEncoding(withAllowedCharacters: allowed)
+            ?? account
+        return dir.appendingPathComponent(name + ".bin")
+    }
+
+    private static func writeSandboxMirror(_ data: Data, account: String,
+                                           at t: TimeInterval) {
+        guard let dir = sandboxMirrorDir,
+              let url = sandboxMirrorURL(account),
+              let raw = envelopeData(data, at: t) else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        try? fm.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication],
+            ofItemAtPath: dir.path)
+        do {
+            try raw.write(to: url, options: [.atomic])
+            try? fm.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
+                 .posixPermissions: 0o600],
+                ofItemAtPath: url.path)
+        } catch {
+            NSLog("[LCKeychain] 沙盒镜像写入失败 account=%@：%@",
+                  account, error.localizedDescription)
         }
     }
-    private static func indexRemove(_ account: String) {
-        UserDefaults.standard.set(
-            indexAccounts().filter { $0 != account }, forKey: indexKey)
+
+    private static func readSandboxMirror(
+        _ account: String) -> (data: Data, t: TimeInterval?)? {
+        guard let url = sandboxMirrorURL(account),
+              let raw = try? Data(contentsOf: url) else { return nil }
+        return decodeMirror(raw)
     }
 
-    /// 按 account 前缀枚举（名单 + 旧镜像残留，未迁移的也算）。
+    private static func keychainRead(service svc: String,
+                                     account: String) -> Data? {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: svc,
+            kSecAttrAccount as String: account,
+            kSecReturnData as String: true,
+            kSecMatchLimit as String: kSecMatchLimitOne,
+        ]
+        var item: CFTypeRef?
+        let status = SecItemCopyMatching(query as CFDictionary, &item)
+        if status == errSecSuccess { return item as? Data }
+        if status != errSecItemNotFound {
+            // -34018 = 当前签名 access group 未授权（换 Team 常见），
+            // 不当作条目不存在删任何东西，走镜像恢复。
+            NSLog("[LCKeychain] 钥匙串读取 status=%d account=%@，走镜像恢复",
+                  Int(status), account)
+        }
+        return nil
+    }
+
+    private static func keychainWrite(_ data: Data, account: String) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+        var add = query
+        add[kSecValueData as String] = data
+        add[kSecAttrAccessible as String] =
+            kSecAttrAccessibleAfterFirstUnlock
+        let status = SecItemAdd(add as CFDictionary, nil)
+        if status != errSecSuccess {
+            NSLog("[LCKeychain] 钥匙串写入 status=%d account=%@，靠镜像保活",
+                  Int(status), account)
+        }
+    }
+
+    /// 三路同写（钥匙串裸值保旧版兼容，镜像带戳信封）。
+    private static func writeAll(_ data: Data, account: String,
+                                 at t: TimeInterval) {
+        keychainWrite(data, account: account)
+        if let raw = envelopeData(data, at: t) {
+            LCUtils.appGroupUserDefault.set(raw, forKey: mirrorKey(account))
+        }
+        writeSandboxMirror(data, account: account, at: t)
+    }
+
+    static func write(_ data: Data, account: String) {
+        writeAll(data, account: account, at: Date().timeIntervalSince1970)
+    }
+
+    static func read(account: String) -> Data? {
+        let kc = keychainRead(service: service, account: account)
+            ?? keychainRead(service: legacyService, account: account)
+        let ag = LCUtils.appGroupUserDefault.data(forKey: mirrorKey(account))
+            .flatMap(decodeMirror)
+        let sb = readSandboxMirror(account)
+
+        // 带戳镜像择新（沙盒/App Group 谁新用谁）。
+        let stamped: (data: Data, t: TimeInterval)? = {
+            let candidates = [ag, sb].compactMap { m -> (Data, TimeInterval)? in
+                guard let m, let t = m.t else { return nil }
+                return (m.data, t)
+            }
+            return candidates.max(by: { $0.1 < $1.1 })
+                .map { (data: $0.0, t: $0.1) }
+        }()
+
+        let chosen: Data?
+        var chosenT = Date().timeIntervalSince1970
+        if let kc {
+            if let stamped, stamped.data != kc {
+                // 旧版（无信封）写过：App Group 裸镜像与钥匙串一致
+                // 说明降级期间写过新值，信封是更旧的，信钥匙串。
+                if let ag, ag.t == nil, ag.data == kc {
+                    chosen = kc
+                } else {
+                    // V56 起三路同写，带戳镜像与钥匙串不一致只可能
+                    // 是钥匙串停在旧 Team 的旧值，择新恢复。
+                    chosen = stamped.data
+                    chosenT = stamped.t
+                    NSLog("[LCKeychain] account=%@ 钥匙串为旧值，镜像择新恢复",
+                          account)
+                }
+            } else {
+                chosen = kc
+            }
+        } else if let stamped {
+            chosen = stamped.data
+            chosenT = stamped.t
+            NSLog("[LCKeychain] account=%@ 钥匙串读不到，镜像恢复", account)
+        } else {
+            // 只剩旧版裸镜像（App Group 或沙盒）。
+            chosen = ag?.data ?? sb?.data
+            if chosen != nil {
+                NSLog("[LCKeychain] account=%@ 旧版镜像恢复", account)
+            }
+        }
+        guard let chosen else {
+            // V61: 三路全无才救援读 V59/V60 残留，读到三路
+            // 回写；残留本身不删（下次三路已有，不再走这里）。
+            if let rescued = readV59Residue(account: account) {
+                NSLog("[LCKeychain] account=%@ V59/V60 残留救援恢复并三路回写",
+                      account)
+                writeAll(rescued, account: account,
+                         at: Date().timeIntervalSince1970)
+                return rescued
+            }
+            return nil
+        }
+        // 任一存活即回写其余两路（同值同戳，不刷新时间戳免择新误判）。
+        if kc != chosen || ag?.data != chosen || sb?.data != chosen {
+            writeAll(chosen, account: account, at: chosenT)
+        }
+        return chosen
+    }
+
+    /// 按 account 前缀枚举：钥匙串（本 service + 旧 bundle
+    /// service）/ App Group 镜像键 / 沙盒镜像文件三处，
+    /// 再加 V59 account 名单残留（只有名字，供救援读定位
+    /// 只剩 Vault 残留的条目，如各团队私钥）。
     static func accounts(prefix: String) -> [String] {
-        var found = Set(indexAccounts().filter { $0.hasPrefix(prefix) })
-        for key in LCUtils.appGroupUserDefault.dictionaryRepresentation().keys
-        where key.hasPrefix("LCKeychainMirror." + prefix) {
-            found.insert(String(key.dropFirst("LCKeychainMirror.".count)))
+        var found = Set<String>()
+        for svc in [service, legacyService] {
+            let query: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: svc,
+                kSecReturnAttributes as String: true,
+                kSecMatchLimit as String: kSecMatchLimitAll,
+            ]
+            var items: CFTypeRef?
+            if SecItemCopyMatching(query as CFDictionary, &items)
+                == errSecSuccess,
+               let entries = items as? [[String: Any]] {
+                for entry in entries {
+                    if let account = entry[kSecAttrAccount as String]
+                        as? String, account.hasPrefix(prefix) {
+                        found.insert(account)
+                    }
+                }
+            }
         }
-        if let dir = legacySandboxMirrorDir,
+        for key in LCUtils.appGroupUserDefault
+            .dictionaryRepresentation().keys
+        where key.hasPrefix(mirrorKey(prefix)) {
+            found.insert(String(key.dropFirst(mirrorKey("").count)))
+        }
+        if let dir = sandboxMirrorDir,
            let files = try? FileManager.default.contentsOfDirectory(
                atPath: dir.path) {
             for file in files where file.hasSuffix(".bin") {
-                let account = String(file.dropLast(4))
-                    .removingPercentEncoding ?? String(file.dropLast(4))
+                let name = String(file.dropLast(4))
+                let account = name.removingPercentEncoding ?? name
                 if account.hasPrefix(prefix) { found.insert(account) }
             }
+        }
+        for account in UserDefaults.standard
+            .stringArray(forKey: "LCVaultAccountIndex") ?? []
+        where account.hasPrefix(prefix) {
+            found.insert(account)
         }
         return found.sorted()
     }
 
-    static func write(_ data: Data, account: String) {
-        indexAdd(account)
-        // V60: 沙盒存活镜像先落盘（覆盖安装必保留、不随
-        // Team 变），Vault/钥匙串任一失效都能从这里恢复。
-        writeSandboxMirror(data, account: account)
-        do {
-            try GnoixVault.shared.store(purpose: purpose(account), data: data)
-            if GnoixVault.shared.read(purpose: purpose(account)) == data {
-                SecureStore.removeValue(for: fallbackKey(account))
-                return
-            }
-            NSLog("[LCKeychain] Vault 回读不一致 account=%@，落 SecureStore 兜底", account)
-        } catch {
-            NSLog("[LCKeychain] Vault 写入失败 account=%@：%@，落 SecureStore 兜底",
-                  account, error.localizedDescription)
-        }
-        // Vault 不可用（KEK 读不到等）才落 SecureStore，
-        // 不静默丢登录/私钥；前缀保空 Data 也能存。
-        _ = SecureStore.setVerified(
-            "b64:" + data.base64EncodedString(), for: fallbackKey(account))
-    }
-
-    static func read(account: String) -> Data? {
-        if let data = GnoixVault.shared.read(purpose: purpose(account)) {
-            indexAdd(account)
-            // V60 自愈：Vault 存活但沙盒镜像缺失/不一致时回写。
-            if readSandboxMirror(account) != data {
-                writeSandboxMirror(data, account: account)
-            }
+    /// V61 一次性救援读 V59/V60 残留：Vault 记录优先，
+    /// SecureStore b64 兜底其次。只读不删。
+    private static func readV59Residue(account: String) -> Data? {
+        if let data = GnoixVault.shared.read(
+            purpose: "hostsign." + account) {
             return data
         }
-        if let raw = SecureStore.value(for: fallbackKey(account)),
+        if let raw = SecureStore.value(
+            for: "hostsign.fallback." + account),
            raw.hasPrefix("b64:"),
            let data = Data(base64Encoded: String(raw.dropFirst(4))) {
-            indexAdd(account)
-            write(data, account: account)
             return data
-        }
-        // V60: Vault/兜底都读不到（KEK 换 Team 失效等）时
-        // 从沙盒/App Group/旧钥匙串任一存活来源恢复并回写
-        // 全部存储；绝不删存活镜像。
-        if let legacy = readLegacy(account: account) {
-            NSLog("[LCKeychain] account=%@ 存活镜像恢复并回写", account)
-            write(legacy, account: account)
-            return legacy
         }
         return nil
     }
 
-    // MARK: V60 沙盒存活镜像
-    private static func writeSandboxMirror(_ data: Data, account: String) {
-        guard let dir = legacySandboxMirrorDir,
-              let url = legacySandboxURL(account) else { return }
-        let fm = FileManager.default
-        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
-        struct Env: Codable { var t: TimeInterval; var d: Data }
-        guard let raw = try? JSONEncoder().encode(
-            Env(t: Date().timeIntervalSince1970, d: data)) else { return }
-        try? raw.write(to: url, options: [.atomic])
-        try? fm.setAttributes(
-            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
-             .posixPermissions: 0o600], ofItemAtPath: url.path)
+    /// 显式删除时一并清 V59/V60 残留与名单，否则救援读
+    /// 会把已删条目（登出会话/清掉的私钥/死证书）复活。
+    /// 迁移/救援路径绝不调用本函数。
+    private static func deleteV59Residue(account: String) {
+        GnoixVault.shared.remove(purpose: "hostsign." + account)
+        SecureStore.removeValue(for: "hostsign.fallback." + account)
+        var index = UserDefaults.standard
+            .stringArray(forKey: "LCVaultAccountIndex") ?? []
+        if index.contains(account) {
+            index.removeAll { $0 == account }
+            UserDefaults.standard.set(index, forKey: "LCVaultAccountIndex")
+        }
     }
-    private static func readSandboxMirror(_ account: String) -> Data? {
-        guard let url = legacySandboxURL(account),
-              let raw = try? Data(contentsOf: url) else { return nil }
-        return decodeLegacy(raw)
+
+    /// 按 account 前缀枚举删除（V44 登出清生成的证书私钥）。
+    static func deleteAll(accountPrefix: String) {
+        // V61: 先按全来源枚举清残留（只剩 Vault 的条目
+        // 钥匙串/镜像枚举不到），再走原三路清理。
+        for account in accounts(prefix: accountPrefix) {
+            deleteV59Residue(account: account)
+        }
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var items: CFTypeRef?
+        // V56: 钥匙串枚举失败（换 Team 读不到）也不能早退，
+        // 镜像两路照样要清，否则已删条目会被镜像复活。
+        let entries = (SecItemCopyMatching(query as CFDictionary, &items)
+            == errSecSuccess) ? (items as? [[String: Any]] ?? []) : []
+        for entry in entries {
+            if let account = entry[kSecAttrAccount as String] as? String,
+               account.hasPrefix(accountPrefix) {
+                delete(account: account)
+            }
+        }
+        for key in LCUtils.appGroupUserDefault.dictionaryRepresentation().keys
+        where key.hasPrefix(mirrorKey(accountPrefix)) {
+            LCUtils.appGroupUserDefault.removeObject(forKey: key)
+        }
+        // V56: 沙盒镜像按文件名解回 account 前缀一并清（登出/清
+        // 私钥不残留，否则下次读会把已删条目复活）。
+        if let dir = sandboxMirrorDir,
+           let files = try? FileManager.default.contentsOfDirectory(
+               atPath: dir.path) {
+            for file in files where file.hasSuffix(".bin") {
+                let name = String(file.dropLast(4))
+                let account = name.removingPercentEncoding ?? name
+                if account.hasPrefix(accountPrefix) {
+                    try? FileManager.default.removeItem(
+                        at: dir.appendingPathComponent(file))
+                }
+            }
+        }
     }
 
     static func delete(account: String) {
-        GnoixVault.shared.remove(purpose: purpose(account))
-        SecureStore.removeValue(for: fallbackKey(account))
-        deleteLegacy(account: account)
-        indexRemove(account)
-    }
-
-    static func deleteAll(accountPrefix: String) {
-        for account in accounts(prefix: accountPrefix) {
-            delete(account: account)
-        }
-    }
-
-    // MARK: 旧存法一次性迁移读/删（V59 后不再写入旧路）
-
-    private static let legacyService = "com.kdt.livecontainer.hostsign"
-    private static var legacySandboxMirrorDir: URL? {
-        FileManager.default.urls(
-            for: .applicationSupportDirectory, in: .userDomainMask).first?
-            .appendingPathComponent("LCKeychainMirror", isDirectory: true)
-    }
-    private static func legacySandboxURL(_ account: String) -> URL? {
-        guard let dir = legacySandboxMirrorDir else { return nil }
-        var allowed = CharacterSet.alphanumerics
-        allowed.insert(charactersIn: ".-_")
-        let name = account.addingPercentEncoding(
-            withAllowedCharacters: allowed) ?? account
-        return dir.appendingPathComponent(name + ".bin")
-    }
-    private struct LegacyEnvelope: Codable { var t: TimeInterval; var d: Data }
-    private static func decodeLegacy(_ raw: Data) -> Data {
-        if let env = try? JSONDecoder().decode(LegacyEnvelope.self, from: raw),
-           env.t > 0 { return env.d }
-        return raw
-    }
-    private static func readLegacy(account: String) -> Data? {
-        // 沙盒镜像优先（覆盖安装必保留），再 App Group，
-        // 最后旧钥匙串条目（含更旧的 bundle id service）。
-        if let url = legacySandboxURL(account),
-           let raw = try? Data(contentsOf: url) {
-            return decodeLegacy(raw)
-        }
-        if let raw = LCUtils.appGroupUserDefault.data(
-            forKey: "LCKeychainMirror." + account) {
-            return decodeLegacy(raw)
-        }
-        for service in [legacyService,
-                        Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer"] {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-                kSecReturnData as String: true,
-                kSecMatchLimit as String: kSecMatchLimitOne,
-            ]
-            var item: CFTypeRef?
-            if SecItemCopyMatching(query as CFDictionary, &item)
-                == errSecSuccess, let data = item as? Data {
-                return data
-            }
-        }
-        return nil
-    }
-    private static func deleteLegacy(account: String) {
-        LCUtils.appGroupUserDefault.removeObject(
-            forKey: "LCKeychainMirror." + account)
-        if let url = legacySandboxURL(account) {
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecAttrAccount as String: account,
+        ]
+        SecItemDelete(query as CFDictionary)
+        deleteV59Residue(account: account)
+        LCUtils.appGroupUserDefault.removeObject(forKey: mirrorKey(account))
+        if let url = sandboxMirrorURL(account) {
             try? FileManager.default.removeItem(at: url)
         }
-        for service in [legacyService,
-                        Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer"] {
-            let query: [String: Any] = [
-                kSecClass as String: kSecClassGenericPassword,
-                kSecAttrService as String: service,
-                kSecAttrAccount as String: account,
-            ]
-            SecItemDelete(query as CFDictionary)
-        }
     }
 
-    /// ID 登录整块删除时期的残留清理（保留原口径）。
+    /// ID 登录已整块删除（用户定：先删，JIT 修好再弄）。升级后首次启动
+    /// 清掉旧登录残留：会话票据、每节点 adi.pb 及相关 UserDefaults，
+    /// 不留可被自动登录的票据。配对凭证（pairing.*）不在清理范围。
     static func purgeRemovedIDLoginResidueOnce() {
         let flagKey = "LCIDLoginRemoved.purgedV1"
         guard !UserDefaults.standard.bool(forKey: flagKey) else { return }
+
         delete(account: "host.session")
         deleteAll(accountPrefix: "adi_pb.")
+        // adi.pb 按节点存，account 形如 adi_pb.<节点URL>，枚举本 service 下全部条目按前缀删。
+        let query: [String: Any] = [
+            kSecClass as String: kSecClassGenericPassword,
+            kSecAttrService as String: service,
+            kSecReturnAttributes as String: true,
+            kSecMatchLimit as String: kSecMatchLimitAll,
+        ]
+        var items: CFTypeRef?
+        if SecItemCopyMatching(query as CFDictionary, &items) == errSecSuccess,
+           let entries = items as? [[String: Any]] {
+            for entry in entries {
+                if let account = entry[kSecAttrAccount as String] as? String,
+                   account.hasPrefix("adi_pb.") {
+                    delete(account: account)
+                }
+            }
+        }
+
         for key in ["LCV25HostSign.seenInstall", "LCV25HostSign.threshold",
                     "LCV25Anisette.identifier", "LCV25Anisette.customNodes",
                     "LCV25Anisette.pinnedURL", "LCV25Anisette.lastGoodURL",

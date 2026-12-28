@@ -11,8 +11,14 @@ import GnoixPluginKit
         LCKeychain.purgeRemovedIDLoginResidueOnce()
         // V60: 启动证书自愈（全来源配对校验、回写全部
         // 存储、Team 不符明说），客人/插件签名不再静默坏。
+        // V61: 已登录再联网核对本地证书是否已被吊销
+        // （序列号不在门户列表），死证书明说并清死配对。
         DispatchQueue.global(qos: .userInitiated).async {
             _ = LCCertProvisioner.healCertificateStorage()
+            Task {
+                _ = await LCCertProvisioner
+                    .verifyCertificateLivenessIfLoggedIn()
+            }
         }
         // V31: 三合一保活恢复 — sync silent-audio keep-alive with the
         // saved preference.

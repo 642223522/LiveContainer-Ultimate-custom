@@ -16,7 +16,10 @@ extension LCUtils {
         // 重签全部插件，签名无效的插件本来就会被重签。
         var force = force
         let heal = LCCertProvisioner.healCertificateStorage()
-        if heal.state == "mismatch" { throw heal.message }
+        // V61: 死证书（已被吊销）同样明说拦截，不静默失败。
+        if heal.state == "mismatch" || heal.state == "revoked" {
+            throw heal.message
+        }
         if heal.changed { force = true }
         guard LCSharedUtils.certificatePassword() != nil else {
             return

@@ -172,6 +172,7 @@ struct LCJITLessDiagnoseView : View {
     @State var certLastUpdateDateStr : String? = nil
     @State var certificateStatus : Int = -1
     @State var certificateValidateUntil : String? = nil
+    @State var healMessage : String? = nil
     
     @State var isJITLessTestInProgress = false
     
@@ -298,7 +299,7 @@ struct LCJITLessDiagnoseView : View {
                     
                 }
                                 
-                if let healMessage = UserDefaults.standard.string(forKey: "LCCertHealMessage") {
+                if let healMessage {
                     Section {
                         Text(healMessage)
                             .foregroundStyle(healMessage.hasPrefix("证书正常") || healMessage.hasPrefix("证书已自愈") ? .green : .red)
@@ -356,7 +357,27 @@ struct LCJITLessDiagnoseView : View {
     func onAppear() {
         // V60: 诊断前先自愈证书存储，结论与客人/插件
         // 实际签名口径一致；Team 不符在下方明说。
+        // V61: 已登录再联网核对序列号是否还在门户列表，
+        // 已被吊销的死证书明说并清死配对，不再报证书正常。
         _ = LCCertProvisioner.healCertificateStorage()
+        healMessage = UserDefaults.standard.string(forKey: "LCCertHealMessage")
+        Task {
+            _ = await LCCertProvisioner.verifyCertificateLivenessIfLoggedIn()
+            await MainActor.run {
+                healMessage = UserDefaults.standard
+                    .string(forKey: "LCCertHealMessage")
+                certificateDataFound = LCUtils.certificateData() != nil
+                certificatePasswordFound =
+                    LCSharedUtils.certificatePassword() != nil
+                if certificateDataFound {
+                    validateCertificate()
+                } else {
+                    certificateStatus = -1
+                    certificateValidateUntil = nil
+                    certTeamId = nil
+                }
+            }
+        }
         let task = SecTaskCreateFromSelf(nil)
         guard let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.team-identifier" as CFString, nil), let teamId = value.takeRetainedValue() as? String else {
             errorInfo = "Failed to read com.apple.developer.team-identifier"
@@ -428,6 +449,16 @@ struct LCJITLessDiagnoseView : View {
         certificateValidateUntil = nil
         certTeamId = nil
         LCUtils.validateCertificate { status, date, ou, error in
+            // V61: 校验报吊销（status 1）即清死配对并明说，
+            // 结论与自愈/门户核对一致，不再显示证书有效。
+            if status == 1 {
+                _ = LCCertProvisioner.markCurrentCertificateRevoked()
+                healMessage = UserDefaults.standard
+                    .string(forKey: "LCCertHealMessage")
+                certificateDataFound = LCUtils.certificateData() != nil
+                certificatePasswordFound =
+                    LCSharedUtils.certificatePassword() != nil
+            }
             certificateStatus = Int(status)
             if let date {
                 let formatter = DateFormatter()
