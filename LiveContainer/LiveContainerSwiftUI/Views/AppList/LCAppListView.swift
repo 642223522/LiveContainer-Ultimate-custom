@@ -533,22 +533,87 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
 
-    /// V53: ID 签名安装直达控制台（同步会话→控制台窗→
-    /// Gnoix 内核签名安装），无安装方式选择。
+    /// V57: ID 签名安装直达控制台，无安装方式选择、无
+    /// Bundle ID 检测。通道写死 Apple ID 登录签名：V56
+    /// 没传通道，resolve 默认「有 p12 优先 p12」，容器里
+    /// 点 ID 签名串去了 p12 证书签名。p12 tab 保持自己
+    /// 的引擎/控制台，两条通道不串。蜂窝先小窗提示确认
+    /// 才开始（一步一小窗手动飞行：开飞行→开隧道建连
+    /// 持有→关飞行只验存活不新探、不重开 Wi-Fi、状态
+    /// 变化自动续任务）；Wi-Fi 直接走不弹窗。咱们登录
+    /// 主体同步会话后才进控制台。
     func startIDSignInstall(_ picked: URL) {
         lastIDSignIPA = picked
-        LCGnoixSessionBridge.syncFromHostSign()
-        let appName = (try? IPAParserService.shared.inspectIPA(at: picked))?.appName
-            ?? picked.lastPathComponent
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.25) {
+        Task { @MainActor in
+            guard await LCCellularGuide.shared.prepareIfNeeded(
+                action: "ID 签名安装") else {
+                idSignMessage = "已取消 ID 签名安装（蜂窝模式引导未完成）。"
+                return
+            }
+            LCGnoixSessionBridge.syncFromHostSign()
+            autoSign.pendingInstallSigningRoute = nil
+            let appName = (try? IPAParserService.shared
+                .inspectIPA(at: picked))?.appName
+                ?? picked.lastPathComponent
             withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
                 gnoixModal = .signingConsole(appName: appName)
             }
-            Task {
-                let res = await autoSign.installExternalIPA(url: picked)
-                if !res.success {
-                    await MainActor.run { idSignMessage = res.message }
+            let res = await autoSign.installExternalIPA(
+                url: picked, signingRouteOverride: .appleID)
+            if !res.success {
+                idSignMessage = res.message
+            }
+        }
+    }
+
+    /// V57: 控制台「写入桌面」重试（此前容器页没接回调，
+    /// 按钮是死的）：已签产物走配对通道装机，蜂窝同样先
+    /// 过流量引导，Wi-Fi 直接走。
+    func retryIDSignDesktopInstall() {
+        Task { @MainActor in
+            guard let url = autoSign.lastSignedPackageURL,
+                  let bundleID = autoSign.lastSignedApp?.bundleID,
+                  !bundleID.isEmpty else {
+                idSignMessage = "还没有已签名的安装包，先完成一次 ID 签名安装。"
+                return
+            }
+            guard await LCCellularGuide.shared.prepareIfNeeded(
+                action: "写入桌面") else {
+                autoSign.logSigning("已取消写入桌面（蜂窝模式引导未完成）")
+                return
+            }
+            guard let pairing = autoSign.pairingFile,
+                  pairing.hasValidCredentials else {
+                autoSign.logSigning("❌ 还没有配对文件。先到 ID 签名页完成配对，再回来装桌面。")
+                idSignMessage = "还没有配对文件。先到 ID 签名页完成配对，再回来装桌面。"
+                return
+            }
+            autoSign.isProcessing = true
+            autoSign.progress = 0.7
+            autoSign.statusMessage = "正在通过配对通道安装到桌面…"
+            autoSign.logSigning("正在通过配对通道写入桌面…")
+            do {
+                try await SideRemoteInstallerService.shared.installIPA(
+                    packageURL: url, bundleID: bundleID,
+                    pairingFile: pairing
+                ) { status, progress in
+                    Task { @MainActor in
+                        autoSign.statusMessage = status
+                        autoSign.progress = 0.7 + progress * 0.3
+                    }
                 }
+                autoSign.isProcessing = false
+                autoSign.signingCompletedSuccessfully = true
+                autoSign.progress = 1.0
+                autoSign.statusMessage = "已安装到桌面"
+                autoSign.logSigning("✔ 已安装到桌面：\(bundleID)")
+            } catch {
+                autoSign.isProcessing = false
+                autoSign.signingCompletedSuccessfully = false
+                autoSign.progress = 0
+                autoSign.statusMessage = "安装到桌面失败"
+                autoSign.logSigning(
+                    "❌ 安装到桌面失败：\(error.localizedDescription)（需要回环 VPN/隧道在线）")
             }
         }
     }
@@ -720,7 +785,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         })
         .overlay {
             if gnoixModal != nil {
-                ModernModalHostView(activeModal: $gnoixModal)
+                ModernModalHostView(
+                    activeModal: $gnoixModal,
+                    onInstallToSpringboard: {
+                        retryIDSignDesktopInstall()
+                    },
+                    onExportSignedIPA: { url in
+                        LCExportPresenter.export(urls: [url]) { _ in }
+                    })
                     .zIndex(996)
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }

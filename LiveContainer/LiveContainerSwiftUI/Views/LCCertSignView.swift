@@ -1220,6 +1220,12 @@ final class LCCertSignModel: ObservableObject {
 
     private func installOutputViaPairing(_ output: LCCertSignOutput, label: String) async {
         guard !isBusy else { return }
+        // V57: 蜂窝先小窗提示确认走飞行流程，Wi-Fi 直接走。
+        guard await LCCellularGuide.shared.prepareIfNeeded(
+            action: "p12 证书签名安装到桌面") else {
+            resultMessage = "已取消安装到桌面（蜂窝模式引导未完成）。"
+            return
+        }
         let url = LCCertSignStore.outputURL(output)
         guard FileManager.default.fileExists(atPath: url.path) else {
             resultMessage = "文件不存在，可能已被删除"
@@ -1258,6 +1264,23 @@ final class LCCertSignModel: ObservableObject {
             resultMessage = "文件不存在，可能已被删除"
             return
         }
+        // V57: 蜂窝先小窗提示确认走飞行流程（开飞行→开隧道
+        // 建连持有→关飞行只验存活），确认完成才开控制台；
+        // Wi-Fi 直接走不弹窗。p12 保持自己的通道。
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            guard await LCCellularGuide.shared.prepareIfNeeded(
+                action: "p12 证书签名安装到桌面") else {
+                resultMessage = "已取消安装到桌面（蜂窝模式引导未完成）。"
+                return
+            }
+            beginConsoleInstall(output, url: url)
+        }
+    }
+
+    @MainActor
+    private func beginConsoleInstall(
+        _ output: LCCertSignOutput, url: URL) {
         pendingConsoleOutput = output
         let manager = AutoSignManager.shared
         manager.signingLogs = []
@@ -1280,8 +1303,27 @@ final class LCCertSignModel: ObservableObject {
     }
 
     /// 控制台底部「写入桌面」/ 首次自动触发共用。
+    /// V57: 每次触发先过流量引导（蜂窝小窗确认飞行流程，
+    /// Wi-Fi/已持有连接直接放行），再走 p12 自己的装机。
     @MainActor
     func triggerPendingConsoleInstall() {
+        Task { @MainActor [weak self] in
+            guard let self, pendingConsoleOutput != nil else { return }
+            guard await LCCellularGuide.shared.prepareIfNeeded(
+                action: "p12 证书签名安装到桌面") else {
+                let manager = AutoSignManager.shared
+                manager.isProcessing = false
+                manager.progress = 0
+                manager.statusMessage = "已取消安装到桌面"
+                manager.logSigning("已取消安装到桌面（蜂窝模式引导未完成）")
+                return
+            }
+            performPendingConsoleInstall()
+        }
+    }
+
+    @MainActor
+    private func performPendingConsoleInstall() {
         guard let output = pendingConsoleOutput else { return }
         let manager = AutoSignManager.shared
         guard let pairing = manager.pairingFile else {

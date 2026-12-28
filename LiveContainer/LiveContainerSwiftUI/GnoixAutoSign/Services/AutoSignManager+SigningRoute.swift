@@ -12,7 +12,11 @@ extension AutoSignManager {
     }
 
     /// 是否已配置 Apple ID 账号凭据/会话（仅判断账号通道是否可用，不要求当前必须登录态在线）。
+    /// V57: 咱们 ID 页登录主体已登录即算可用——容器 ID 签名
+    /// 入口显式走 .appleID，不能因票据回读/同步时序误报
+    /// 未配置，更不能被已导入的 p12 带去证书通道。
     public var isAppleIDSigningAvailable: Bool {
+        if LCHostSignManager.shared.isLoggedIn { return true }
         let configuredID = config.appleID.trimmingCharacters(in: .whitespacesAndNewlines)
         let storedID = (SecureStore.value(for: "gnoix_apple_id")
             ?? SecureStore.value(for: "wftv_apple_id")
