@@ -161,15 +161,11 @@ extension AutoSignManager {
         }
 
         let effectiveBundleIDOverride: String? = {
-            if let explicit = targetBundleIDOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty {
-                return explicit
+            guard let explicit = targetBundleIDOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !explicit.isEmpty else {
+                return nil
             }
-            if let pending = self.pendingTargetBundleIDOverride?.trimmingCharacters(in: .whitespacesAndNewlines), !pending.isEmpty {
-                return pending
-            }
-            return nil
+            return explicit
         }()
-        self.pendingTargetBundleIDOverride = nil
         let capturedDisplayName: String? = {
             let raw = self.pendingInstallDisplayName?.trimmingCharacters(in: .whitespacesAndNewlines)
             self.pendingInstallDisplayName = nil

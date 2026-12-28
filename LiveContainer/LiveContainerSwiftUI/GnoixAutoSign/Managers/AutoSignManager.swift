@@ -462,9 +462,6 @@ public final class AutoSignManager: ObservableObject {
     @Published public var pendingInstallLocalMetadata: IPAParserService.IPAMetadata? = nil
     @Published public var showingInstallTargetPicker: Bool = false
     
-    // 借壳安装 / 克隆安装时临时指定的目标已占用 Bundle ID Override（用后即清）
-    @Published public var pendingTargetBundleIDOverride: String? = nil
-
     // 本次安装弹窗选择的签名通道（Apple ID 7 天签名 / 独立 P12 证书，用后即清）
     @Published public var pendingInstallSigningRoute: SigningRoute? = nil
     /// #26：安装/签名前允许用户自定义应用显示名称（仅覆盖 CFBundleDisplayName/CFBundleName，不改 Bundle ID）
@@ -473,22 +470,6 @@ public final class AutoSignManager: ObservableObject {
     /// 分享扩展「用 Gnoix 打开」最近一次处理的请求 ID / 时间，避免冷启动时 AppDelegate 与 SceneDelegate 重复消费
     var lastHandledHostOpenRequestID: String? = nil
     var lastHandledHostOpenRequestTime: Date? = nil
-    
-    /// 当前 Apple ID 下可用于“借壳复用安装其他应用”的已占用 App ID 列表（排除宿主自身、多任务子进程扩展及通配符）
-    public var reusableRegisteredAppIDs: [RegisteredAppID] {
-        let teamID = currentEffectiveTeamID
-        return registeredAppIDs.filter { item in
-            let bID = item.bundleIdentifier.trimmingCharacters(in: .whitespacesAndNewlines)
-            guard !bID.isEmpty, bID != "*", !bID.hasSuffix(".*") else { return false }
-            if IPAParserService.isHostApplication(bundleID: bID, appName: item.name, specificTeamID: teamID) {
-                return false
-            }
-            if IPAParserService.isMultitaskProcessExtension(bID, specificTeamID: teamID) {
-                return false
-            }
-            return true
-        }
-    }
     
     // 待从 URL 安装的信息
     @Published public var pendingInstallURLApp: IPAMarketApp? = nil

@@ -6,10 +6,10 @@ import UIKit
 public struct SideloadedApp: Identifiable, Codable, Equatable {
     public var id: String { bundleID }
     
-    /// 应用 Bundle Identifier (如: com.spotify.client；借壳安装时为实际借用的目标 Bundle ID)
+    /// 应用 Bundle Identifier (如: com.spotify.client；签名改写时为实际安装的目标 Bundle ID)
     public var bundleID: String
     
-    /// 原始未借壳前的 Bundle Identifier（用于商店识别已借壳安装的应用并原位覆盖更新）
+    /// 签名改写前的原始 Bundle Identifier（最终 ID 与原包不一致时记录，供识别原应用并原位覆盖更新）
     public var originalBundleID: String?
     
     /// 应用名称 (如: Spotify)
