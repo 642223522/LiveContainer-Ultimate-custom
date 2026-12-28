@@ -278,7 +278,27 @@ public final class AppleAuthService {
             return token
         }
         SigningBackendRegistry.shared.current.syncSessionToSecureStore(appleID: "")
-        return SecureStore.value(for: sessionTokenKey) ?? SecureStore.value(for: legacySessionTokenKey)
+        if let token = SecureStore.value(for: sessionTokenKey)
+            ?? SecureStore.value(for: legacySessionTokenKey),
+           !token.isEmpty {
+            return token
+        }
+        // V56: 钥匙串换 Team 读不到时从 Vault 沙盒票据恢复
+        // （KEK 已镜像保活），并回写 SecureStore。覆盖安装
+        // 后签名链不再误报未登录。
+        if let ticket = loadGrandSlamTicketFromDisk(),
+           !ticket.authToken.isEmpty {
+            SecureStore.set(ticket.authToken, for: sessionTokenKey)
+            if !ticket.dsid.isEmpty {
+                SecureStore.set(ticket.dsid, for: dsidKey)
+            }
+            if !ticket.appleID.isEmpty {
+                SecureStore.set(ticket.appleID, for: appleIDKey)
+            }
+            NSLog("[AppleAuthService] 会话票据已从沙盒 Vault 恢复并回写钥匙串")
+            return ticket.authToken
+        }
+        return nil
     }
     
     /// 获取当前存储的开发者 DSID（Keychain 单轨）
@@ -290,13 +310,50 @@ public final class AppleAuthService {
             return legacy
         }
         SigningBackendRegistry.shared.current.syncSessionToSecureStore(appleID: "")
-        return SecureStore.value(for: dsidKey) ?? SecureStore.value(for: legacyDsidKey)
+        if let dsid = SecureStore.value(for: dsidKey)
+            ?? SecureStore.value(for: legacyDsidKey), !dsid.isEmpty {
+            return dsid
+        }
+        // V56: 同 getStoredSessionToken，Vault 沙盒票据兜底回写。
+        if let ticket = loadGrandSlamTicketFromDisk(), !ticket.dsid.isEmpty {
+            SecureStore.set(ticket.dsid, for: dsidKey)
+            return ticket.dsid
+        }
+        return nil
     }
     
     /// 确保当前拥有有效可用的 Session Token 与 DSID，若缺失自动跨通道恢复或静默重新认证自愈
     public func ensureValidSessionAndCredentials(anisetteServerURL: String = "") async throws -> (token: String, dsid: String, appleID: String) {
         var token = getStoredSessionToken()
         var dsid = getStoredDSID()
+        // V56 刷新 1100 根因：adoptHostSession 把 GsIdmsToken
+        // 写进 sessionTokenKey，那不是开发者 API 要的 xcode
+        // app token；门户每次 devRequest 都先 apptokens 换票
+        // 所以门户能拉，刷新链拿 idms 票直打 fetchTeams 必
+        // 1100。宿主已登录时：存的还是 idms 票就先走门户同
+        // 通道免密换票，换出的 xcode 票回写后才返回。
+        if let hostSession = await MainActor.run(
+            body: { LCHostSignManager.shared.session }) {
+            if dsid == nil || dsid!.isEmpty { dsid = hostSession.dsid }
+            if token == nil || token!.isEmpty
+                || token == hostSession.authToken {
+                switch await refreshAppTokenSilentlyDetailed(
+                    anisetteServerURL: anisetteServerURL) {
+                case .refreshed:
+                    token = getStoredSessionToken()
+                case .transientError(let msg):
+                    LCV22LogWrite(
+                        "刷新票据：门户通道换票失败：\(msg)",
+                        category: .signing, level: .warning)
+                    throw AuthError.apiError(
+                        "登录票据换取失败（门户通道）：\(msg)")
+                case .missingTicket, .machineIDMismatch,
+                     .rejectedByApple:
+                    throw AuthError.apiError(
+                        "长效登录票据已失效，请在 ID 页重新登录一次")
+                }
+            }
+        }
         var appleID = SecureStore.value(for: appleIDKey) ?? UserDefaults.standard.string(forKey: appleIDKey) ?? SigningBackendRegistry.shared.current.getSavedAppleID() ?? ""
         if appleID.isEmpty {
             appleID = await MainActor.run { AutoSignManager.shared.config.appleID.trimmingCharacters(in: .whitespacesAndNewlines) }
@@ -526,6 +583,8 @@ public final class AppleAuthService {
         case .machineIDMismatch, .rejectedByApple:
             throw AuthError.apiError("长效续签票据已失效或与当前 Anisette 设备指纹不匹配（-22411），请在「签名与证书」中重新登录一次 Apple ID 以绑定当前设备指纹（无需重置端内身份）。")
         case .transientError(let msg):
+            LCV22LogWrite("1100 免密续票失败：\(msg)",
+                          category: .signing, level: .error)
             throw AuthError.apiError("长效票据临时刷新失败，请稍后重试：\(msg)")
         case .missingTicket:
             break
@@ -827,6 +886,33 @@ public final class AppleAuthService {
     
     /// 获取与当前持久化 Token 绑定的开发者会话 Anisette 数据 (保证 MachineID 永久恒定，且每 50s 动态刷新最新 OTP)
     public func getSessionAnisetteData(fallbackServerURL: String? = nil) async throws -> ALTAnisetteData {
+        // V56: 宿主已登录时 anisette 身份必须与门户同一套
+        // （LCAnisetteV3 的 identifier + 按节点 adi.pb）。
+        // 此前刷新链走 AnisetteClient 自己的 adi 身份，同节点
+        // 不同身份：apptokens 在门户身份下换出的票，拿另一
+        // 身份的 MID 打开发者 API 照样 1100（V54 只对齐了
+        // 节点没对齐身份）。头原样转换，不走 makeAnisetteData
+        // 的 clientInfo/LU/序列号改写，clientInfo/UA 同步
+        // 注入 ALTAppleAPI 与门户请求一致。
+        if let hostSession = await MainActor.run(
+            body: { LCHostSignManager.shared.session }) {
+            let headers = try await LCAnisetteV3.shared.fetchHeaders(
+                sessionNodeURL: hostSession.anisetteNodeURL)
+            ALTAppleAPI.shared.customClientInfo = headers.clientInfo
+            ALTAppleAPI.shared.customUserAgent = headers.userAgent
+            let v = headers.values
+            return ALTAnisetteData(
+                machineID: v["X-Apple-I-MD-M"] ?? "",
+                oneTimePassword: v["X-Apple-I-MD"] ?? "",
+                localUserID: v["X-Apple-I-MD-LU"] ?? "",
+                routingInfo: UInt64(v["X-Apple-I-MD-RINFO"] ?? "0") ?? 0,
+                deviceUniqueIdentifier: v["X-Mme-Device-Id"] ?? "",
+                deviceSerialNumber: v["X-Apple-I-SRL-NO"] ?? "0",
+                deviceDescription: headers.clientInfo,
+                date: Date(),
+                locale: Locale(identifier: "en_US"),
+                timeZone: TimeZone(abbreviation: "CST") ?? .current)
+        }
         let currentConfig = AutoSignConfig.loadCurrent()
         let targetMode = currentConfig.anisetteMode
         let targetServerURL = fallbackServerURL ?? currentConfig.anisetteServerURL
@@ -1351,11 +1437,10 @@ public final class AppleAuthService {
     }
     
     private func loadAvailableTeams() async throws -> [ALTTeam] {
-        guard let token = getStoredSessionToken(), !token.isEmpty else {
-            throw AuthError.notLoggedIn
-        }
-        let dsid = SecureStore.value(for: dsidKey) ?? ""
-        let appleID = SecureStore.value(for: appleIDKey) ?? SigningBackendRegistry.shared.current.getSavedAppleID() ?? ""
+        // V56: 与刷新链同一会话确保（idms 票先换 xcode 票），
+        // 不再直读 sessionTokenKey 拿错类型票打门户。
+        let (token, dsid, appleID) = try await ensureValidSessionAndCredentials(
+            anisetteServerURL: AutoSignConfig.loadCurrent().anisetteServerURL)
         let accountID = SecureStore.value(for: accountIDKey) ?? ""
         let anisetteData = try await getSessionAnisetteData(fallbackServerURL: AutoSignConfig.loadCurrent().anisetteServerURL)
         let session = ALTAppleAPISession(dsid: dsid, authToken: token, anisetteData: anisetteData)
@@ -1537,6 +1622,9 @@ public final class AppleAuthService {
             account.identifier = accountID
         
         // 2. 从苹果服务器查询 Team 列表
+        await MainActor.run {
+            AutoSignManager.shared.statusMessage = "正在拉取团队…"
+        }
         let teams: [ALTTeam] = try await withCheckedThrowingContinuation { continuation in
             ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
                 if let error = error {
@@ -1548,7 +1636,7 @@ public final class AppleAuthService {
                 }
             }
         }
-        
+
         guard let team = resolveTeam(from: teams) else {
             throw AuthError.noActiveTeams
         }
@@ -1585,6 +1673,9 @@ public final class AppleAuthService {
         }
         
         // 3. 从苹果服务器查询当前 Team 下已注册的 App ID 列表
+        await MainActor.run {
+            AutoSignManager.shared.statusMessage = "正在拉取证书与 App ID…"
+        }
         let appIDs: [ALTAppID] = try await withCheckedThrowingContinuation { continuation in
             ALTAppleAPI.shared.fetchAppIDs(for: team, session: session) { appIDs, error in
                 if let error = error {
@@ -2343,6 +2434,9 @@ public final class AppleAuthService {
         }
         
         // 4. 从苹果官方拉取 Provisioning Profile
+        await MainActor.run {
+            AutoSignManager.shared.statusMessage = "正在申请描述文件…"
+        }
         var profile: ALTProvisioningProfile = try await withCheckedThrowingContinuation { continuation in
             ALTAppleAPI.shared.fetchProvisioningProfile(for: finalAppID, team: team, session: session) { profile, error in
                 if let error = error {
@@ -2510,6 +2604,9 @@ public final class AppleAuthService {
         } catch {
             if retryOnExpired && isSessionExpiredError(error) {
                 NSLog("[AppleAuthService] ⚠️ 描述文件会话提示过期 (1100)，优先尝试长效票据免密换票...")
+                LCV22LogWrite(
+                    "刷新遇 1100 会话过期（\(error.localizedDescription)），免密续票后重试一次",
+                    category: .signing, level: .warning)
                 try await recoverExpiredSession(anisetteServerURL: anisetteServerURL)
                 return try await fetchLatestProfileWithStoredToken(
                     bundleID: bundleID,
@@ -2529,8 +2626,13 @@ public final class AppleAuthService {
     }
     
     private func isSessionExpiredError(_ error: Error) -> Bool {
+        // V56: ALT 层 1100 有时只在 NSError.code 里、文案是
+        // 本地化中文，旧判定漏检导致不走免密续票直接报 1100。
+        if (error as NSError).code == 1100 { return true }
         let desc = error.localizedDescription.lowercased()
-        return desc.contains("1100") || desc.contains("expired") || desc.contains("session") || desc.contains("log in")
+        return desc.contains("1100") || desc.contains("expired")
+            || desc.contains("session") || desc.contains("log in")
+            || desc.contains("会话") || desc.contains("重新登录")
     }
     
     public struct RegisteredAppIDsQuotaResult {
@@ -2697,11 +2799,8 @@ public final class AppleAuthService {
 
     @discardableResult
     public func revokeSingleDevelopmentCertificate(serialNumber: String, anisetteServerURL: String) async throws -> Bool {
-        guard let token = getStoredSessionToken(), !token.isEmpty else {
-            throw AuthError.notLoggedIn
-        }
-        let dsid = SecureStore.value(for: dsidKey) ?? ""
-        let appleID = SecureStore.value(for: appleIDKey) ?? SigningBackendRegistry.shared.current.getSavedAppleID() ?? ""
+        let (token, dsid, appleID) = try await ensureValidSessionAndCredentials(
+            anisetteServerURL: anisetteServerURL)
         let accountID = SecureStore.value(for: accountIDKey) ?? ""
         let anisetteData = try await getSessionAnisetteData(fallbackServerURL: anisetteServerURL)
         let session = ALTAppleAPISession(dsid: dsid, authToken: token, anisetteData: anisetteData)
@@ -2753,12 +2852,8 @@ public final class AppleAuthService {
     
     @discardableResult
     public func revokeAllDevelopmentCertificates(anisetteServerURL: String) async throws -> Int {
-        guard let token = getStoredSessionToken(), !token.isEmpty else {
-            throw AuthError.notLoggedIn
-        }
-        
-        let dsid = SecureStore.value(for: dsidKey) ?? ""
-        let appleID = SecureStore.value(for: appleIDKey) ?? SigningBackendRegistry.shared.current.getSavedAppleID() ?? ""
+        let (token, dsid, appleID) = try await ensureValidSessionAndCredentials(
+            anisetteServerURL: anisetteServerURL)
         let accountID = SecureStore.value(for: accountIDKey) ?? ""
         
         let anisetteData = try await getSessionAnisetteData(fallbackServerURL: anisetteServerURL)

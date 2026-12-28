@@ -3,8 +3,9 @@
 // GSA 后端 LCGSAAuthBackend。红线：密码不落盘；票据只进 Keychain；
 // 登出清全部票据与已导入证书；签名身份走证书页导入的 p12。
 // V52：手动刷新与 ID 签名安装全走 Gnoix AutoSign 原链，
-// 咱们旧 ensure/OTA 桌面流水线已删；失败写 lastError。
+// 咱们旧 ensure 桌面流水线已删；失败写 lastError。
 
+import Combine
 import Foundation
 
 struct LCHostSession: Codable {
@@ -363,6 +364,13 @@ final class LCHostSignManager: ObservableObject {
     /// 保留后重登先复用本机证书/私钥匹配门户证书，不占名额。
     func signOut() {
         LCKeychain.delete(account: Self.sessionAccount)
+        // V56: 签名链票据（SecureStore + Vault 长效票据）一并
+        // 清，只清票据：试通身份 adi.pb、证书与生成私钥保留
+        // （既有口径）。此前只清宿主会话，签名链还留着已登出
+        // 账号的票据能继续刷新。
+        AppleAuthService.shared.logout()
+        AutoSignManager.shared.isLoggedInApple = false
+        UserDefaults.standard.set(false, forKey: "gnoix_is_logged_in_apple")
         certLimitReached = false
         // V49 用户定：登出不清试通身份（adi.pb 保留），重登先用
         // 保存的身份，身份真失效（-29004）才轮换。只清票据。
@@ -479,9 +487,27 @@ final class LCHostSignManager: ObservableObject {
         defer { busy = false; statusText = nil; pipelineStage = nil }
         do {
             // V52: 刷新照 Gnoix 原方法（renewAllManagedAppsInBackground），
-            // 咱们旧 ensure/OTA 流水线已删。会话/配对先同步进 Gnoix 存储。
+            // 咱们旧 ensure 流水线已删。会话/配对先同步进 Gnoix 存储。
+            pipelineStage = "正在同步登录会话…"
             LCGnoixSessionBridge.syncFromHostSign()
             pipelineStage = "正在刷新签名…"
+            // V56: 刷新链真实阶段（拉取团队/证书、申请描述
+            // 文件、注入换文件等 statusMessage）实时进小窗，
+            // 不再只有一句「正在刷新签名…」。
+            let stageSub = AutoSignManager.shared.$statusMessage
+                .receive(on: DispatchQueue.main)
+                .sink { [weak self] message in
+                    guard let self, self.busy else { return }
+                    let text = message
+                        .replacingOccurrences(
+                            of: "快捷指令正在后台为宿主应用《缝合怪》执行[全部已安装应用续签]...",
+                            with: "正在刷新缝合怪签名…")
+                        .replacingOccurrences(
+                            of: "快捷指令正在后台执行[全部已安装应用续签]...",
+                            with: "正在刷新签名…")
+                    if !text.isEmpty { self.pipelineStage = text }
+                }
+            defer { stageSub.cancel() }
             let result = await AutoSignManager.shared.renewAllManagedAppsInBackground(
                 phase: .full, isManual: true, manualForce: true)
             if result.success && result.renewedCount > 0 {

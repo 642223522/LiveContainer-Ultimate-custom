@@ -24,7 +24,7 @@ NS_ASSUME_NONNULL_BEGIN
 /// Mach-Os absent from `identifiers` (loose dylibs) are signed
 /// with their file name as identifier and no entitlements.
 /// Unlike signWithAppURL (guest re-sign: host bundle ID, no
-/// entitlements — unchanged), this is for OTA desktop installs.
+/// entitlements — unchanged), this is for desktop installs.
 + (NSProgress *)signBundleForDesktopAtURL:(NSURL *)appURL
                                       key:(nullable NSData *)key
                                      pass:(nullable NSString *)pass

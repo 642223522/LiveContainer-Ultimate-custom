@@ -51,8 +51,7 @@ JSON 契约与客人 facade 完全一致，默认 inbox/outbox 也是
 4. **installDesktop 不要换**：`installOutputToDesktop` 的回环
    AFC 安装在客人（minimuxer），宿主引擎对
    `action == "installDesktop"` 直接返回 `ok:false` 并说明改用
-   OTA 流量/离线、免回环直连，或保留客人 AFC。接线时这一条
-   保持客人调用，或由 UI 改走 OTA/直连。
+   控制台配对装机/免回环直连。
 5. **把 warnings 显示出来**：result JSON 新增可选字段
    `warnings: [String]` 和 `engine: "host"`。现有 UI 只读
    `ok/output/bundleID/error`，不显示 warnings 就等于把

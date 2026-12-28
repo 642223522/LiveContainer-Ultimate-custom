@@ -23,19 +23,15 @@ public struct ModernModalHostView: View {
     @Binding var activeModal: CustomModalType?
     var onInstallToSpringboard: (() -> Void)?
     var onExportSignedIPA: ((URL) -> Void)?
-    /// 缝合怪 V55: 控制台按 p12 本地 OTA 直装口径显示底部操作。
-    var consoleIsCustomCertInstall: Bool
 
     public init(
         activeModal: Binding<CustomModalType?>,
         onInstallToSpringboard: (() -> Void)? = nil,
-        onExportSignedIPA: ((URL) -> Void)? = nil,
-        consoleIsCustomCertInstall: Bool = false
+        onExportSignedIPA: ((URL) -> Void)? = nil
     ) {
         self._activeModal = activeModal
         self.onInstallToSpringboard = onInstallToSpringboard
         self.onExportSignedIPA = onExportSignedIPA
-        self.consoleIsCustomCertInstall = consoleIsCustomCertInstall
     }
 
     public var body: some View {
@@ -64,8 +60,7 @@ public struct ModernModalHostView: View {
                             onExportIPA: { url in
                                 dismiss()
                                 onExportSignedIPA?(url)
-                            },
-                            isCustomCertInstall: consoleIsCustomCertInstall
+                            }
                         )
                     } else {
                         VStack(spacing: 0) {
@@ -334,23 +329,17 @@ public struct SigningConsoleCard: View {
     public var onDismiss: () -> Void
     public var onInstallToSpringboard: (() -> Void)?
     public var onExportIPA: ((URL) -> Void)?
-    /// 缝合怪 V55: p12 证书页 OTA 安装也走本控制台；为 true 时
-    /// 底部按本地 OTA 直装口径显示（不依赖 AutoSignManager 的
-    /// 自定义证书槽状态）。
-    public var isCustomCertInstall: Bool
-    
+
     public init(
         appName: String,
         onDismiss: @escaping () -> Void,
         onInstallToSpringboard: (() -> Void)? = nil,
-        onExportIPA: ((URL) -> Void)? = nil,
-        isCustomCertInstall: Bool = false
+        onExportIPA: ((URL) -> Void)? = nil
     ) {
         self.appName = appName
         self.onDismiss = onDismiss
         self.onInstallToSpringboard = onInstallToSpringboard
         self.onExportIPA = onExportIPA
-        self.isCustomCertInstall = isCustomCertInstall
     }
     
     public var body: some View {
@@ -511,13 +500,6 @@ public struct SigningConsoleCard: View {
                     .padding(.vertical, 8)
                 } else if manager.signingCompletedSuccessfully {
                     // 签名成功操作组
-                    let isLastSignCustomCert: Bool = {
-                        if isCustomCertInstall { return true }
-                        if let app = manager.lastSignedApp {
-                            return manager.signingRoute(for: app) == .customCertificate
-                        }
-                        return manager.hasCustomCertificate
-                    }()
                     HStack(spacing: 10) {
                         if let url = manager.lastSignedPackageURL {
                             Button(action: {
@@ -544,7 +526,7 @@ public struct SigningConsoleCard: View {
                             HStack(spacing: 6) {
                                 Image(systemName: "arrow.down.app.fill")
                                     .font(.system(size: 13, weight: .bold))
-                                Text(isLastSignCustomCert ? "本地 OTA 直装" : "写入桌面")
+                                Text("写入桌面")
                                     .font(.system(size: 13.5, weight: .bold))
                             }
                             .frame(maxWidth: .infinity)
@@ -552,22 +534,6 @@ public struct SigningConsoleCard: View {
                             .background(Color.green)
                             .foregroundColor(.white)
                             .cornerRadius(10)
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                    }
-                    
-                    if isLastSignCustomCert {
-                        Button(action: {
-                            OTAInstallerService.shared.openSafariInstallPage()
-                        }) {
-                            HStack(spacing: 5) {
-                                Image(systemName: "safari.fill")
-                                    .font(.system(size: 12))
-                                Text("若未弹出安装确认，点击在 Safari 中打开安装页")
-                                    .font(.system(size: 12, weight: .medium))
-                            }
-                            .foregroundColor(Color.accentColor)
-                            .padding(.top, 2)
                         }
                         .buttonStyle(PlainButtonStyle())
                     }

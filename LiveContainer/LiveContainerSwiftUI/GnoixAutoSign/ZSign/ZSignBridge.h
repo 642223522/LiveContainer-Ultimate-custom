@@ -58,12 +58,6 @@ NS_ASSUME_NONNULL_BEGIN
                        newPassword:(nullable NSString *)newPassword
                              error:(NSError * _Nullable * _Nullable)error NS_SWIFT_NAME(repackP12Data(_:oldPassword:newPassword:));
 
-/// 从 PEM 格式的证书、CA 链与私钥直接构建 iOS SecPKCS12Import 100% 兼容的 3DES + SHA1-MAC PKCS#12 数据
-+ (nullable NSData *)createLegacyP12FromCertPEM:(NSString *)certPEM
-                                          caPEM:(nullable NSString *)caPEM
-                                         keyPEM:(NSString *)keyPEM
-                                       password:(NSString *)password;
-
 /// 从 DER 格式证书直接解析过期时间 NotAfter (使用 OpenSSL)
 + (nullable NSDate *)getCertExpirationDateFromDERData:(NSData *)derData NS_SWIFT_NAME(getCertExpirationDate(fromDERData:));
 

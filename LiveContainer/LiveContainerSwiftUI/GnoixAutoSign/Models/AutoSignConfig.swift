@@ -26,7 +26,7 @@ public enum AnisetteMode: String, Codable, CaseIterable {
 /// 签名通道选择：
 /// - automatic：按当前可用凭据自动选择（默认优先独立 P12 证书，没有则 Apple ID 7 天签名）
 /// - appleID：Apple ID 7 天签名（AltSign + ZSign 签名，配对 + 回环写入桌面，类似 SideInstaller）
-/// - customCertificate：已导入的独立 P12 证书（本地 OTA 直装，无需配对/回环）
+/// - customCertificate：已导入的独立 P12 证书（签名后走配对通道装机）
 public enum SigningRoute: String, Codable, CaseIterable, Identifiable {
     case automatic
     case appleID
@@ -57,7 +57,7 @@ public enum SigningRoute: String, Codable, CaseIterable, Identifiable {
         case .appleID:
             return "走 Apple 官方开发者通道签名，需要配对文件与 10.7.0.1 回环通道写入桌面"
         case .customCertificate:
-            return "使用已导入 P12 证书签名，走本地 OTA 直装，无需配对/回环"
+            return "使用已导入 P12 证书签名，走配对通道写入桌面"
         }
     }
 }

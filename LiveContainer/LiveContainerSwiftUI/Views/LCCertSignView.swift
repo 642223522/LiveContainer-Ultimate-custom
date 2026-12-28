@@ -9,8 +9,8 @@
 //  signAppFolder（项目选的证书）-> 打包进「应用」。装桌面回环
 //  AFC/免回环直连改走现底配对安装通道，装容器走现容器导入
 //  通知。证书和密码只存钥匙串，不落日志。
-//  缝合怪 V55: p12 装桌面 OTA 改接 OTAInstallerService +
-//  SigningConsoleCard 控制台小窗，旧本地 OTA 安装器已删。
+//  缝合怪 V56: p12 装桌面走 SigningConsoleCard 控制台小窗
+//  + 配对通道装机（飞行模式真机可装），离线直装整套已删。
 //
 
 import SwiftUI
@@ -59,6 +59,27 @@ enum LCCertSignKeychain {
         var password: String
     }
 
+    // V56: p12 证书此前只存钥匙串，换签名 Team 覆盖安装
+    // 后 access group 变、证书全丢。同步镜像进 LCKeychain
+    // 三路（索引 + 每张一份），任一存活恢复并回写钥匙串。
+    private static let indexAccount = "certsign.index"
+    private static func mirrorAccount(_ id: String) -> String {
+        "certsign.cert.\(id)"
+    }
+
+    private static func mirroredIDs() -> [String] {
+        guard let data = LCKeychain.read(account: indexAccount),
+              let ids = try? JSONDecoder().decode([String].self, from: data)
+        else { return [] }
+        return ids
+    }
+
+    private static func writeIndex(_ ids: [String]) {
+        if let data = try? JSONEncoder().encode(ids) {
+            LCKeychain.write(data, account: indexAccount)
+        }
+    }
+
     static func loadAll() -> [LCCertSignCertificate] {
         let query: [String: Any] = [
             kSecClass as String: kSecClassGenericPassword,
@@ -67,15 +88,44 @@ enum LCCertSignKeychain {
             kSecReturnData as String: true,
             kSecMatchLimit as String: kSecMatchLimitAll,
         ]
+        var byID: [String: Data] = [:]
         var result: CFTypeRef?
-        guard SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
-              let items = result as? [[String: Any]] else {
-            return []
+        if SecItemCopyMatching(query as CFDictionary, &result) == errSecSuccess,
+           let items = result as? [[String: Any]] {
+            for item in items {
+                if let account = item[kSecAttrAccount as String] as? String,
+                   let data = item[kSecValueData as String] as? Data {
+                    byID[account] = data
+                }
+            }
         }
-        return items.compactMap { item in
-            guard let account = item[kSecAttrAccount as String] as? String,
-                  let data = item[kSecValueData as String] as? Data,
-                  let stored = try? JSONDecoder().decode(Stored.self, from: data),
+        for id in mirroredIDs() where byID[id] == nil {
+            if let data = LCKeychain.read(account: mirrorAccount(id)) {
+                byID[id] = data
+            }
+        }
+        // 任一存活即回写其余：钥匙串有的补镜像，镜像有的补钥匙串。
+        var ids = mirroredIDs()
+        for (id, data) in byID {
+            if LCKeychain.read(account: mirrorAccount(id)) != data {
+                LCKeychain.write(data, account: mirrorAccount(id))
+            }
+            if !ids.contains(id) { ids.append(id) }
+            let q: [String: Any] = [
+                kSecClass as String: kSecClassGenericPassword,
+                kSecAttrService as String: service,
+                kSecAttrAccount as String: id,
+            ]
+            SecItemDelete(q as CFDictionary)
+            var add = q
+            add[kSecValueData as String] = data
+            add[kSecAttrAccessible as String] =
+                kSecAttrAccessibleAfterFirstUnlock
+            SecItemAdd(add as CFDictionary, nil)
+        }
+        if ids != mirroredIDs() { writeIndex(ids) }
+        return byID.compactMap { account, data in
+            guard let stored = try? JSONDecoder().decode(Stored.self, from: data),
                   let p12 = Data(base64Encoded: stored.p12Base64),
                   let provision = Data(base64Encoded: stored.provisionBase64) else {
                 return nil
@@ -120,7 +170,15 @@ enum LCCertSignKeychain {
         var add = query
         add[kSecValueData as String] = data
         add[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlock
-        return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        let keychainOK = SecItemAdd(add as CFDictionary, nil) == errSecSuccess
+        LCKeychain.write(data, account: mirrorAccount(cert.id))
+        var ids = mirroredIDs()
+        if !ids.contains(cert.id) {
+            ids.append(cert.id)
+            writeIndex(ids)
+        }
+        return keychainOK
+            || LCKeychain.read(account: mirrorAccount(cert.id)) == data
     }
 
     static func delete(id: String) {
@@ -130,6 +188,8 @@ enum LCCertSignKeychain {
             kSecAttrAccount as String: id,
         ]
         SecItemDelete(query as CFDictionary)
+        LCKeychain.delete(account: mirrorAccount(id))
+        writeIndex(mirroredIDs().filter { $0 != id })
     }
 }
 
@@ -727,12 +787,12 @@ final class LCCertSignModel: ObservableObject {
     @Published var outputs: [LCCertSignOutput] = []
     @Published var stage: String? = nil
     @Published var resultMessage: String? = nil
-    // 缝合怪 V55: OTA 装桌面控制台小窗状态（与 ID 签名共用
+    // 缝合怪 V56: 装桌面控制台小窗状态（与 ID 签名共用
     // SigningConsoleCard，状态走 AutoSignManager 控制台字段）。
     @Published var consoleModal: CustomModalType? = nil
-    private var pendingOTAOutput: LCCertSignOutput? = nil
+    private var pendingConsoleOutput: LCCertSignOutput? = nil
     /// 控制台「导出已签名 IPA」回调用（导出仍走「应用」原分享路径）。
-    var pendingOTAOutputForExport: LCCertSignOutput? { pendingOTAOutput }
+    var pendingConsoleOutputForExport: LCCertSignOutput? { pendingConsoleOutput }
     // Custom v34: DEB 自动附加 toggle + copy toast.
     @Published var debAutoAttach: Bool = UserDefaults.standard.object(forKey: "LCCertSignDebAutoAttach") as? Bool ?? true {
         didSet { UserDefaults.standard.set(debAutoAttach, forKey: "LCCertSignDebAutoAttach") }
@@ -1166,7 +1226,7 @@ final class LCCertSignModel: ObservableObject {
             return
         }
         guard let pairing = AutoSignManager.shared.pairingFile else {
-            resultMessage = "安装到桌面失败：还没有配对文件。先到 ID 签名页完成配对，或用 OTA 流量版安装。"
+            resultMessage = "安装到桌面失败：还没有配对文件。先到 ID 签名页完成配对。"
             return
         }
         stage = "安装到桌面（\(label)）…"
@@ -1184,27 +1244,27 @@ final class LCCertSignModel: ObservableObject {
                 deleteOutput(output)
             }
         } catch {
-            resultMessage = "安装到桌面失败：\(error.localizedDescription)（需要回环 VPN/隧道在线，或换 OTA 流量版）"
+            resultMessage = "安装到桌面失败：\(error.localizedDescription)（需要回环 VPN/隧道在线）"
         }
     }
 
-    /// 装桌面（OTA）：控制台小窗 + OTAInstallerService 本地直装。
-    /// 通道由 OTAInstallerService 按网络自动选（公信回环全本地 /
-    /// 本地 HTTPS / 清单服务器中转），不再分流量版/离线版。
+    /// 装桌面（控制台）：控制台小窗 + 配对通道装机，与 ID
+    /// 签名同一条装机调用（SideRemoteInstallerService），
+    /// 飞行模式下回环/隧道在线即可装。
     @MainActor
-    func installOutputOTA(_ output: LCCertSignOutput) {
+    func installOutputConsole(_ output: LCCertSignOutput) {
         let url = LCCertSignStore.outputURL(output)
         guard FileManager.default.fileExists(atPath: url.path) else {
             resultMessage = "文件不存在，可能已被删除"
             return
         }
-        pendingOTAOutput = output
+        pendingConsoleOutput = output
         let manager = AutoSignManager.shared
         manager.signingLogs = []
         manager.currentSigningAppName = output.appName.isEmpty ? output.fileName : output.appName
         manager.isProcessing = true
         manager.progress = 0.1
-        manager.statusMessage = "正在准备 OTA 安装…"
+        manager.statusMessage = "正在准备安装到桌面…"
         manager.signingCompletedSuccessfully = false
         manager.lastSignedPackageURL = url
         manager.lastSignedApp = nil
@@ -1213,35 +1273,58 @@ final class LCCertSignModel: ObservableObject {
             manager.logSigning("Bundle ID：\(output.bundleID)\(output.version.isEmpty ? "" : " · v\(output.version)")")
         }
         consoleModal = .signingConsole(appName: manager.currentSigningAppName)
-        // 控制台先上屏，再拉起系统安装弹窗（与旧 OTA 行为一致）
+        // 控制台先上屏，再开始配对装机，进度回控制台。
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
-            self?.triggerPendingOTAInstall()
+            self?.triggerPendingConsoleInstall()
         }
     }
 
-    /// 控制台底部「本地 OTA 直装」/ 首次自动触发共用。
+    /// 控制台底部「写入桌面」/ 首次自动触发共用。
     @MainActor
-    func triggerPendingOTAInstall() {
-        guard let output = pendingOTAOutput else { return }
+    func triggerPendingConsoleInstall() {
+        guard let output = pendingConsoleOutput else { return }
         let manager = AutoSignManager.shared
+        guard let pairing = manager.pairingFile else {
+            manager.isProcessing = false
+            manager.signingCompletedSuccessfully = false
+            manager.progress = 0
+            manager.statusMessage = "还没有配对文件"
+            manager.logSigning("❌ 还没有配对文件。先到 ID 签名页完成配对，再回来装桌面。")
+            return
+        }
         manager.isProcessing = true
-        manager.progress = 0.5
-        manager.statusMessage = "正在拉起系统 OTA 安装…"
-        manager.logSigning("正在通过本地 OTA 通道拉起系统安装确认…")
-        let res = OTAInstallerService.shared.triggerLocalOTAInstall(
-            ipaURL: LCCertSignStore.outputURL(output),
-            bundleID: output.bundleID,
-            appName: output.appName.isEmpty ? output.fileName : output.appName,
-            appVersion: output.version.isEmpty ? nil : output.version)
-        manager.isProcessing = false
-        manager.signingCompletedSuccessfully = res.success
-        manager.progress = res.success ? 1.0 : 0
-        manager.statusMessage = res.success ? "已拉起系统安装确认" : "OTA 安装拉起失败"
-        manager.logSigning(res.success ? "✔ \(res.message)" : "❌ \(res.message)")
-        if res.success, globalDeleteAfterInstall {
-            // 系统拉取的是本地服务上的这份文件，装完前不能删；
-            // 与旧 OTA 一致不自动删除，保留在「应用」手动删。
-            manager.logSigning("安装后自动删除对 OTA 不执行（系统还要从本地拉取），装完在「应用」手动删。")
+        manager.progress = 0.3
+        manager.statusMessage = "正在通过配对通道安装到桌面…"
+        manager.logSigning("正在通过配对通道写入桌面…")
+        let url = LCCertSignStore.outputURL(output)
+        Task { @MainActor [weak self] in
+            do {
+                try await SideRemoteInstallerService.shared.installIPA(
+                    packageURL: url,
+                    bundleID: output.bundleID,
+                    pairingFile: pairing
+                ) { status, progress in
+                    Task { @MainActor in
+                        manager.statusMessage = status
+                        manager.progress = 0.3 + progress * 0.7
+                    }
+                }
+                manager.isProcessing = false
+                manager.signingCompletedSuccessfully = true
+                manager.progress = 1.0
+                manager.statusMessage = "已安装到桌面"
+                manager.logSigning("✔ 已安装到桌面：\(output.bundleID)")
+                if self?.globalDeleteAfterInstall == true {
+                    self?.deleteOutput(output)
+                    manager.logSigning("已按设置删除「应用」里的签名产物。")
+                }
+            } catch {
+                manager.isProcessing = false
+                manager.signingCompletedSuccessfully = false
+                manager.progress = 0
+                manager.statusMessage = "安装到桌面失败"
+                manager.logSigning("❌ 安装到桌面失败：\(error.localizedDescription)（需要回环 VPN/隧道在线）")
+            }
         }
     }
 
@@ -1416,18 +1499,17 @@ struct LCCertSignView: View {
         }
         .navigationViewStyle(StackNavigationViewStyle())
         .overlay {
-            // 缝合怪 V55: OTA 装桌面控制台小窗（唯一宿主，挂
+            // 缝合怪 V56: 装桌面控制台小窗（唯一宿主，挂
             // NavigationView 外层盖住导航栏，与容器页控制台一致）
             if model.consoleModal != nil {
                 ModernModalHostView(
                     activeModal: $model.consoleModal,
-                    onInstallToSpringboard: { model.triggerPendingOTAInstall() },
+                    onInstallToSpringboard: { model.triggerPendingConsoleInstall() },
                     onExportSignedIPA: { _ in
-                        if let output = model.pendingOTAOutputForExport {
+                        if let output = model.pendingConsoleOutputForExport {
                             model.shareOutput(output)
                         }
-                    },
-                    consoleIsCustomCertInstall: true
+                    }
                 )
                 .zIndex(996)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
@@ -1616,8 +1698,8 @@ struct LCCertSignOutputRow: View {
             }
         }
         .confirmationDialog("安装到哪里？", isPresented: $showInstallDestination, titleVisibility: .visible) {
-            Button("安装到桌面（OTA）") {
-                model.installOutputOTA(output)
+            Button("安装到桌面（控制台）") {
+                model.installOutputConsole(output)
             }
             Button("安装到桌面（免回环直连）") {
                 Task { await model.installOutputDirect(output) }
@@ -1632,7 +1714,7 @@ struct LCCertSignOutputRow: View {
         } message: {
             Text(output.certName.isEmpty
                  ? "这份是仅修改配置（不签名），装到桌面会被系统拒绝，装到容器没问题。"
-                 : "OTA：控制台小窗拉起系统安装，通道按网络自动选（公信回环全本地/清单中转），有流量/Wi-Fi 就能装；飞行模式需 Surge 本地解析（见设置「OTA 离线安装」）。免回环直连/回环 AFC：走配对安装通道，需要配对文件和回环/隧道在线。")
+                 : "控制台：小窗显示装机进度，走配对安装通道，需要配对文件和回环/隧道在线，飞行模式下也能装。免回环直连/回环 AFC：同一配对通道直接装。")
         }
     }
 
@@ -2141,21 +2223,6 @@ struct LCCertSignSettingsView: View {
                 Toggle("修复深色图标", isOn: $model.globalFixDarkIcon)
                 Toggle("安装后自动删除", isOn: $model.globalDeleteAfterInstall)
                 Text("以上是新项目的默认值。压缩级别：快速不压缩打包最快，标准压缩后文件更小、打包稍慢。")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-            }
-            Section("OTA 离线安装") {
-                Button {
-                    OTAInstallerService.shared.downloadRootCAProfile()
-                } label: {
-                    Label("安装离线信任描述文件", systemImage: "checkmark.shield")
-                }
-                Button {
-                    UIPasteboard.general.string = "[Host]\n\(OTAInstallerService.shared.backloopDomain) = 127.0.0.1"
-                } label: {
-                    Label("复制 Surge 本地解析（飞行模式用）", systemImage: "doc.on.doc")
-                }
-                Text("有流量/Wi-Fi 时 OTA 自动走公信回环通道，不用装描述文件。本地 HTTPS 通道需先装信任描述文件，再到 设置→通用→关于本机→证书信任设置 开启完全信任。飞行模式下 Surge 要开着，配置 [Host] 里加 \(OTAInstallerService.shared.backloopDomain) = 127.0.0.1。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }

@@ -4,8 +4,8 @@
 //  登录过程逐步可见不跳回）。登录本体照 SideInstaller 新规则
 //  （见 LCHostSignManager/LCAnisetteV3/LCGSAAuth 注释与
 //  THIRD_PARTY_NOTICES 归属）。密码只进 SRP，不落盘不上传。
-//  V43：手动刷新 / ID 签名安装接桌面签名流水线重签 + OTA
-//  安装；已签列表读 LCDesktopSignRegistry。
+//  V43：手动刷新 / ID 签名安装接桌面签名流水线重签 +
+//  配对装机；已签列表读 LCDesktopSignRegistry。
 //
 
 import SwiftUI
@@ -1615,45 +1615,39 @@ struct LCJITLessSectionView: View {
     }
 }
 
-/// V52: 刷新进度小窗口弹窗（UIAlertController）。步骤文字
-/// 在窗内更新，完成（stage 变 nil）自动关窗；取消按钮停流水线。
+/// V52: 刷新进度小窗口。V56 改自绘居中小卡片（原
+/// UIAlertController 把转圈钉在底边 -52，压住取消按钮/
+/// 阶段文字，位置必错）：标题、转圈居中、阶段文字、取消
+/// 按钮自上而下约束排布，转圈不与任何元素重叠。阶段文字
+/// 由 pipelineStage 实时更新（真实刷新阶段），完成
+/// （stage 变 nil）自动关窗；取消按钮停流水线。
 final class LCRefreshProgressPopup {
     static let shared = LCRefreshProgressPopup()
-    private weak var alert: UIAlertController?
+    private weak var card: LCRefreshProgressCardViewController?
     private var onCancel: (() -> Void)?
 
     func update(stage: String?, onCancel: @escaping () -> Void) {
         self.onCancel = onCancel
         guard let stage else {
-            alert?.dismiss(animated: true)
-            alert = nil
+            card?.dismiss(animated: true)
+            card = nil
             return
         }
-        if let alert, alert.presentingViewController != nil {
-            alert.message = stage
+        if let card, card.presentingViewController != nil {
+            card.stageLabel.text = stage
             return
         }
         guard UIApplication.shared.applicationState == .active,
               let top = Self.topViewController(),
               top.presentedViewController == nil else { return }
-        let controller = UIAlertController(
-            title: "刷新签名", message: stage, preferredStyle: .alert)
-        let spinner = UIActivityIndicatorView(style: .medium)
-        spinner.translatesAutoresizingMaskIntoConstraints = false
-        spinner.startAnimating()
-        controller.view.addSubview(spinner)
-        NSLayoutConstraint.activate([
-            spinner.centerXAnchor.constraint(
-                equalTo: controller.view.centerXAnchor),
-            spinner.bottomAnchor.constraint(
-                equalTo: controller.view.bottomAnchor, constant: -52),
-        ])
-        controller.addAction(UIAlertAction(
-            title: "取消", style: .cancel) { [weak self] _ in
-            self?.alert = nil
+        let controller = LCRefreshProgressCardViewController(stage: stage)
+        controller.onCancel = { [weak self] in
+            self?.card = nil
             self?.onCancel?()
-        })
-        alert = controller
+        }
+        controller.modalPresentationStyle = .overFullScreen
+        controller.modalTransitionStyle = .crossDissolve
+        card = controller
         top.present(controller, animated: true)
     }
 
@@ -1665,6 +1659,77 @@ final class LCRefreshProgressPopup {
         var top = window?.rootViewController
         while let presented = top?.presentedViewController { top = presented }
         return top
+    }
+}
+
+private final class LCRefreshProgressCardViewController: UIViewController {
+    let stageLabel = UILabel()
+    var onCancel: (() -> Void)?
+    private let initialStage: String
+
+    init(stage: String) {
+        initialStage = stage
+        super.init(nibName: nil, bundle: nil)
+    }
+
+    required init?(coder: NSCoder) { fatalError("init(coder:)") }
+
+    override func viewDidLoad() {
+        super.viewDidLoad()
+        view.backgroundColor = UIColor.black.withAlphaComponent(0.35)
+
+        let cardView = UIView()
+        cardView.backgroundColor = .systemBackground
+        cardView.layer.cornerRadius = 16
+        cardView.translatesAutoresizingMaskIntoConstraints = false
+        view.addSubview(cardView)
+
+        let titleLabel = UILabel()
+        titleLabel.text = "刷新签名"
+        titleLabel.font = .preferredFont(forTextStyle: .headline)
+        titleLabel.textAlignment = .center
+
+        let spinner = UIActivityIndicatorView(style: .large)
+        spinner.startAnimating()
+
+        stageLabel.text = initialStage
+        stageLabel.font = .preferredFont(forTextStyle: .subheadline)
+        stageLabel.textColor = .secondaryLabel
+        stageLabel.textAlignment = .center
+        stageLabel.numberOfLines = 0
+
+        let cancelButton = UIButton(type: .system)
+        cancelButton.setTitle("取消", for: .normal)
+        cancelButton.addAction(UIAction { [weak self] _ in
+            self?.dismiss(animated: true)
+            self?.onCancel?()
+        }, for: .touchUpInside)
+
+        let stack = UIStackView(arrangedSubviews: [
+            titleLabel, spinner, stageLabel, cancelButton,
+        ])
+        stack.axis = .vertical
+        stack.alignment = .center
+        stack.spacing = 14
+        stack.translatesAutoresizingMaskIntoConstraints = false
+        cardView.addSubview(stack)
+
+        NSLayoutConstraint.activate([
+            cardView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            cardView.centerYAnchor.constraint(equalTo: view.centerYAnchor),
+            cardView.widthAnchor.constraint(
+                lessThanOrEqualTo: view.widthAnchor, constant: -64),
+            cardView.widthAnchor.constraint(greaterThanOrEqualToConstant: 240),
+            stack.topAnchor.constraint(
+                equalTo: cardView.topAnchor, constant: 20),
+            stack.bottomAnchor.constraint(
+                equalTo: cardView.bottomAnchor, constant: -12),
+            stack.leadingAnchor.constraint(
+                equalTo: cardView.leadingAnchor, constant: 20),
+            stack.trailingAnchor.constraint(
+                equalTo: cardView.trailingAnchor, constant: -20),
+            stageLabel.widthAnchor.constraint(equalTo: stack.widthAnchor),
+        ])
     }
 }
 

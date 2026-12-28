@@ -312,14 +312,14 @@ public final class SystemLogManager: NSObject, ObservableObject {
             let highValueTags = [
                 "AutoSignManager", "SigningEngine", "SideSignerService", "SideRust",
                 "SideFFI", "ContainerCertDiagnosis", "GnoixContainer", "LCMachOHelper",
-                "OTAInstaller", "AppUpdateService", "AppleAuthService", "LocalNetworkAuthorizer",
+                "AppUpdateService", "AppleAuthService", "LocalNetworkAuthorizer",
                 "JITLess", "Badge", "System", "Spider", "ZSign", "DocumentPicker",
                 "TXMDebugger", "SideRemoteInstaller", "Multitask", "MultitaskKeepAlive", "ALTAppleAPI", "LiveProcess", "LP-Crash"
             ]
 
             let isHighValue = highValueTags.contains(where: { tag.contains($0) || cleanMsg.contains("[\($0)]") }) ||
                               cleanMsg.contains("证书") || cleanMsg.contains("签名") ||
-                              cleanMsg.contains("沙盒") || cleanMsg.contains("OTA") ||
+                              cleanMsg.contains("沙盒") ||
                               cleanMsg.contains("UDID") || cleanMsg.contains("Profile") ||
                               cleanMsg.contains("Anisette") || cleanMsg.contains("内存扩展") ||
                               cleanMsg.contains("INCREASED_MEMORY_LIMIT") || level == .error || level == .warn

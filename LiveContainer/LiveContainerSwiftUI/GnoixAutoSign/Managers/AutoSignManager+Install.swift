@@ -181,7 +181,7 @@ extension AutoSignManager {
         signingLogs = [">>> [缝合怪 Signer] 正在初始化签名引擎..."]
         progress = 0.08
 
-        // 核心前置门禁：Apple ID 7 天签名通道必须已具备设备配对文件与可用通道；独立 P12 证书走本地 OTA 无需回环
+        // 核心前置门禁：Apple ID 7 天签名通道必须已具备设备配对文件与可用通道；独立 P12 先签名，装机同样走配对通道
         if resolvedRoute == .appleID {
             guard let pairing = pairingFile, pairing.hasValidCredentials else {
                 isProcessing = false
@@ -210,7 +210,7 @@ extension AutoSignManager {
         }
         try? await Task.sleep(nanoseconds: 60_000_000)
 
-        // 区分通道：仅免费 Apple ID (ID 签) 模式需要回环 VPN；1 年独立证书彻底免去 VPN
+        // 装机统一走配对通道（回环/隧道），签名通道只决定证书来源
         progress = 0.12
         statusMessage = "正在解析 \(url.lastPathComponent) 架构与配置..."
         logSigning(">>> 正在快速检查 IPA 架构与元数据...")
@@ -725,114 +725,49 @@ extension AutoSignManager {
             // D. 应用安装分流
             var installSuccessMessage = "🎉 《\(effectiveAppName)》签名成功！"
 
-            if resolvedRoute == .customCertificate {
-                // 🌟 独立 P12 证书通道：直接触发本地 OTA 直装
-                progress = 0.95
-                statusMessage = "正在拉起本地 OTA 直装..."
-                logSigning(">>> 🎉 《\(effectiveAppName)》已完成独立证书签名！")
-                logSigning(">>> 📦 安装包已生成: \(packageToInstall.lastPathComponent)")
-
-                // 自动预热 OTA 安装服务器
-                _ = OTAInstallerService.shared.ensureServersRunning()
-
-                signingCompletedSuccessfully = true
-                lastSignedPackageURL = packageToInstall
-                lastSignedApp = newApp
-                isProcessing = false
-                if isTargetHostApp || finalBundleID.caseInsensitiveCompare(hostBundleID) == .orderedSame {
+            // V56: p12 与 ID 签统一走配对通道装机（控制台流程，
+            // 飞行模式真机可装）；离线直装整套已删。
+            // 签名本身已经完成，优先保存产物引用以便控制台随时支持「导出已签名 IPA」或「重试写入桌面」
+            lastSignedPackageURL = packageToInstall
+            lastSignedApp = newApp
+            signingCompletedSuccessfully = true
+            logSigning(">>> IPA 签名打包已完成，正在调用配对通道写入主屏幕...")
+            if let pairing = pairingFile, pairing.hasValidCredentials {
+                progress = 0.70
+                statusMessage = "正在安装《\(effectiveAppName)》至主屏幕..."
+                if isTargetHostApp {
                     await HostUpdatePreparation.prepareForHostUpdate(stopVPN: true)
-                    logSigning(">>> 🔌 宿主覆盖更新前环境清理完成（音频/多任务/VPN 已释放）")
-                }
-                installSuccessMessage = "🎉 《\(effectiveAppName)》已完成独立证书签名，正在拉起本地 OTA 直装..."
-                logSigning(">>> 🚀 [本地 OTA 直装] 正在唤起系统安装弹窗，本应用将保持持续存活供系统下载，绝不主动自杀退出...")
-
-                let otaResult = OTAInstallerService.shared.triggerLocalOTAInstall(
-                    ipaURL: packageToInstall,
-                    bundleID: finalBundleID,
-                    appName: effectiveAppName,
-                    appVersion: metadata.version
-                )
-                if otaResult.success {
-                    logSigning(">>> 🚀 [本地 OTA 直装] 已成功向系统发起安装请求，请在桌面弹窗中确认【安装】！")
-                } else {
-                    logSigning(">>> ⚠️ [本地 OTA 直装] 自动拉起失败: \(otaResult.message)")
                 }
 
-                var finalMessage = otaResult.message
-                if !removedExtensionsByProfile.isEmpty {
-                    let removedSummary = removedExtensionsByProfile
-                        .map { "• \($0.name)：\($0.reason)" }
-                        .joined(separator: "\n")
-                    finalMessage += "\n\n⚠️ 注意：以下扩展未能保留并被移除：\n\(removedSummary)"
+                let targetIPAURL = packageToInstall
+                var installedSuccessfully = false
+                var lastInstallErrorDesc: String = "未知安装错误"
+
+                // 0. 安装前环境与配置自检 (排查配对文件、Bundle ID 与 VPN/代理网卡冲突)
+                let preflight = performInstallPreflightCheck(bundleID: finalBundleID, pairing: pairing)
+                if let warn = preflight.warningMessage {
+                    logSigning(">>> 💡 [安装前自检提示] \(warn)")
                 }
-                return (true, packageToInstall, finalMessage)
-            } else {
-                // 🌟 免费 Apple ID (ID 签) 专属通道：需检测配对凭证与回环 VPN
-                // 签名本身已经完成，优先保存产物引用以便控制台随时支持「导出已签名 IPA」或「重试写入桌面」
-                lastSignedPackageURL = packageToInstall
-                lastSignedApp = newApp
-                signingCompletedSuccessfully = true
-                logSigning(">>> [ID签] IPA 签名打包已完成，正在调用本地通道写入主屏幕...")
-                if let pairing = pairingFile, pairing.hasValidCredentials {
-                    progress = 0.70
-                    statusMessage = "正在安装《\(effectiveAppName)》至主屏幕..."
-                    if isTargetHostApp {
-                        await HostUpdatePreparation.prepareForHostUpdate(stopVPN: true)
-                    }
+                if !preflight.canProceed {
+                    let errMsg = preflight.errorMessage ?? "安装前自检未通过"
+                    logSigning(">>> ❌ [安装前自检受阻] \(errMsg)")
+                    lastInstallErrorDesc = errMsg
+                    installSuccessMessage = errMsg
+                    isProcessing = false
+                    progress = 0.0
+                    statusMessage = errMsg
+                    return (false, packageToInstall, errMsg)
+                }
 
-                    let targetIPAURL = packageToInstall
-                    var installedSuccessfully = false
-                    var lastInstallErrorDesc: String = "未知安装错误"
-
-                    // 0. 安装前环境与配置自检 (排查配对文件、Bundle ID 与 VPN/代理网卡冲突)
-                    let preflight = performInstallPreflightCheck(bundleID: finalBundleID, pairing: pairing)
-                    if let warn = preflight.warningMessage {
-                        logSigning(">>> 💡 [安装前自检提示] \(warn)")
-                    }
-                    if !preflight.canProceed {
-                        let errMsg = preflight.errorMessage ?? "安装前自检未通过"
-                        logSigning(">>> ❌ [安装前自检受阻] \(errMsg)")
-                        lastInstallErrorDesc = errMsg
-                        installSuccessMessage = errMsg
-                        isProcessing = false
-                        progress = 0.0
-                        statusMessage = errMsg
-                        return (false, packageToInstall, errMsg)
-                    }
-
-                    // 🌟 iOS 17.0 ~ 17.3：CoreDeviceProxy 尚不存在，优先恢复 SideStore 官方 Minimuxer 通道
-                    // （该通道在旧版本中已验证可用；minimuxer 内部会处理 lockdownd heartbeat 与 AFC/instproxy 细节）
-                    let osVer = ProcessInfo.processInfo.operatingSystemVersion
-                    let isPre174 = (osVer.majorVersion < 17) || (osVer.majorVersion == 17 && osVer.minorVersion < 4)
-                    if !installedSuccessfully && isPre174 && pairing.hasLockdownCredentials && !CellularNetworkChecker.shared.isNoWiFi {
-                        logSigning(">>> [桌面安装] 检测到 iOS \(osVer.majorVersion).\(osVer.minorVersion) Lockdown 配对，优先调用 Minimuxer 官方通道...")
-                        do {
-                            try await Task.detached(priority: .userInitiated) {
-                                try await MinimuxerService.shared.installApp(
-                                    packageURL: targetIPAURL,
-                                    bundleID: finalBundleID,
-                                    pairingFile: pairing
-                                ) { [weak self] status, p in
-                                    Task { @MainActor [weak self] in
-                                        self?.statusMessage = status
-                                        self?.progress = 0.70 + p * 0.30
-                                    }
-                                }
-                            }.value
-                            installedSuccessfully = true
-                            logSigning(">>> [桌面安装] 🎉 Minimuxer 通道安装成功！")
-                        } catch {
-                            let miniErr = error.localizedDescription
-                            lastInstallErrorDesc = miniErr
-                            NSLog("[AutoSignManager] Minimuxer 桌面安装失败: %@", miniErr)
-                        }
-                    }
-
-                    // 原生 IDevice 隧道直装通道 (支持 iOS 17+ RemotePairing RSD 与传统 Lockdown)
-                    if !installedSuccessfully && (pairing.hasRemotePairingCredentials || pairing.hasLockdownCredentials) {
-                        logSigning(">>> [桌面安装] 正在通过原生 IDevice (CDTunnel / Lockdown) 通道直装写入桌面...")
-                        do {
-                            try await SideRemoteInstallerService.shared.installIPA(
+                // 🌟 iOS 17.0 ~ 17.3：CoreDeviceProxy 尚不存在，优先恢复 SideStore 官方 Minimuxer 通道
+                // （该通道在旧版本中已验证可用；minimuxer 内部会处理 lockdownd heartbeat 与 AFC/instproxy 细节）
+                let osVer = ProcessInfo.processInfo.operatingSystemVersion
+                let isPre174 = (osVer.majorVersion < 17) || (osVer.majorVersion == 17 && osVer.minorVersion < 4)
+                if !installedSuccessfully && isPre174 && pairing.hasLockdownCredentials && !CellularNetworkChecker.shared.isNoWiFi {
+                    logSigning(">>> [桌面安装] 检测到 iOS \(osVer.majorVersion).\(osVer.minorVersion) Lockdown 配对，优先调用 Minimuxer 官方通道...")
+                    do {
+                        try await Task.detached(priority: .userInitiated) {
+                            try await MinimuxerService.shared.installApp(
                                 packageURL: targetIPAURL,
                                 bundleID: finalBundleID,
                                 pairingFile: pairing
@@ -842,46 +777,69 @@ extension AutoSignManager {
                                     self?.progress = 0.70 + p * 0.30
                                 }
                             }
-                            installedSuccessfully = true
-                            logSigning(">>> [桌面安装] 🎉 原生 IDevice 隧道安装成功！")
-                        } catch {
-                            let rsdErr = (error as? SideRemoteInstallerService.FFIError)?.description ?? error.localizedDescription
-                            lastInstallErrorDesc = rsdErr
-                            if rsdErr.lowercased().contains("invalidhostid"),
-                               self.pairingFile?.hasRemotePairingCredentials != true {
-                                self.markPairingCredentialRejected()
-                            }
-                            NSLog("[AutoSignManager] IDevice 桌面安装失败: %@", rsdErr)
-                        }
+                        }.value
+                        installedSuccessfully = true
+                        logSigning(">>> [桌面安装] 🎉 Minimuxer 通道安装成功！")
+                    } catch {
+                        let miniErr = error.localizedDescription
+                        lastInstallErrorDesc = miniErr
+                        NSLog("[AutoSignManager] Minimuxer 桌面安装失败: %@", miniErr)
                     }
+                }
 
-                    if installedSuccessfully {
-                        notePairingAccepted()
-                        signingCompletedSuccessfully = true
-                        installSuccessMessage = "《\(effectiveAppName)》已安装到桌面，请返回主屏幕查看。"
-                        cleanupSignedOutputAfterInstall(
-                            signedIPAURL: packageToInstall,
-                            appBundleID: finalBundleID,
-                            isHostApp: isTargetHostApp,
-                            backupIPAURL: isTargetHostApp ? nil : backupIPAURL
-                        )
-                    } else {
-                        // 保持控制台打开且底部操作栏可用（不直接触发 showingAlert 顶掉 SigningConsoleCard），让用户可在控制台直接重试写入桌面或导出已签名 IPA
-                        logSigning(">>> ❌ 写入桌面受阻：\n\(lastInstallErrorDesc)")
-                        installSuccessMessage = "签名已完成，但写入桌面失败：\n\(lastInstallErrorDesc)\n\n可在控制台点击「写入桌面」重试，或点击「导出已签名 IPA」。"
-                        isProcessing = false
-                        progress = 0.0
-                        statusMessage = installSuccessMessage
-                        return (false, packageToInstall, installSuccessMessage)
+                // 原生 IDevice 隧道直装通道 (支持 iOS 17+ RemotePairing RSD 与传统 Lockdown)
+                if !installedSuccessfully && (pairing.hasRemotePairingCredentials || pairing.hasLockdownCredentials) {
+                    logSigning(">>> [桌面安装] 正在通过原生 IDevice (CDTunnel / Lockdown) 通道直装写入桌面...")
+                    do {
+                        try await SideRemoteInstallerService.shared.installIPA(
+                            packageURL: targetIPAURL,
+                            bundleID: finalBundleID,
+                            pairingFile: pairing
+                        ) { [weak self] status, p in
+                            Task { @MainActor [weak self] in
+                                self?.statusMessage = status
+                                self?.progress = 0.70 + p * 0.30
+                            }
+                        }
+                        installedSuccessfully = true
+                        logSigning(">>> [桌面安装] 🎉 原生 IDevice 隧道安装成功！")
+                    } catch {
+                        let rsdErr = (error as? SideRemoteInstallerService.FFIError)?.description ?? error.localizedDescription
+                        lastInstallErrorDesc = rsdErr
+                        if rsdErr.lowercased().contains("invalidhostid"),
+                           self.pairingFile?.hasRemotePairingCredentials != true {
+                            self.markPairingCredentialRejected()
+                        }
+                        NSLog("[AutoSignManager] IDevice 桌面安装失败: %@", rsdErr)
                     }
+                }
+
+                if installedSuccessfully {
+                    notePairingAccepted()
+                    signingCompletedSuccessfully = true
+                    installSuccessMessage = "《\(effectiveAppName)》已安装到桌面，请返回主屏幕查看。"
+                    cleanupSignedOutputAfterInstall(
+                        signedIPAURL: packageToInstall,
+                        appBundleID: finalBundleID,
+                        isHostApp: isTargetHostApp,
+                        backupIPAURL: isTargetHostApp ? nil : backupIPAURL
+                    )
                 } else {
-                    logSigning(">>> 💡 提示：IPA 签名已完成！尚未导入设备配对文件 (.mobiledevicepairing)，可点击下方【写入桌面】导入配对文件后安装，或点击【导出已签名 IPA】。")
-                    installSuccessMessage = "签名已完成，但尚未导入设备配对文件，无法写入桌面。请先前往「容器 → 设置 → 设备配对凭证」导入。"
+                    // 保持控制台打开且底部操作栏可用（不直接触发 showingAlert 顶掉 SigningConsoleCard），让用户可在控制台直接重试写入桌面或导出已签名 IPA
+                    logSigning(">>> ❌ 写入桌面受阻：\n\(lastInstallErrorDesc)")
+                    installSuccessMessage = "签名已完成，但写入桌面失败：\n\(lastInstallErrorDesc)\n\n可在控制台点击「写入桌面」重试，或点击「导出已签名 IPA」。"
                     isProcessing = false
                     progress = 0.0
                     statusMessage = installSuccessMessage
                     return (false, packageToInstall, installSuccessMessage)
                 }
+            } else {
+                logSigning(">>> 💡 提示：IPA 签名已完成！尚未导入设备配对文件 (.mobiledevicepairing)，可点击下方【写入桌面】导入配对文件后安装，或点击【导出已签名 IPA】。")
+                installSuccessMessage = "签名已完成，但尚未导入设备配对文件，无法写入桌面。请先前往「容器 → 设置 → 设备配对凭证」导入。"
+                isProcessing = false
+                progress = 0.0
+                statusMessage = installSuccessMessage
+                return (false, packageToInstall, installSuccessMessage)
             }
 
             isProcessing = false
@@ -1192,49 +1150,11 @@ extension AutoSignManager {
         }
     }
 
-    /// 通过本地 OTA 方式将 App 写入桌面 (彻底免 Wi-Fi、免 VPN、免配对文件，蜂窝 4G/5G 均可秒装)
-    @MainActor
-    public func installExistingAppViaOTA(_ app: SideloadedApp) -> (success: Bool, message: String) {
-        let fileManager = FileManager.default
-        var ipaURL: URL?
-
-        if let local = app.localIPAPath, fileManager.fileExists(atPath: local) {
-            ipaURL = URL(fileURLWithPath: local)
-        } else {
-            let possible = SigningEngine.shared.getOutputIPADirectory().appendingPathComponent("\(app.appName.replacingOccurrences(of: " ", with: "_"))_signed.ipa")
-            if fileManager.fileExists(atPath: possible.path) {
-                ipaURL = possible
-            }
-        }
-
-        guard let finalIPA = ipaURL else {
-            let msg = "未找到《\(app.appName)》已签名的 IPA 安装包，请先重新签名。"
-            self.statusMessage = msg
-            return (false, msg)
-        }
-
-        let res = OTAInstallerService.shared.triggerLocalOTAInstall(
-            ipaURL: finalIPA,
-            bundleID: app.bundleID,
-            appName: app.appName
-        )
-        return res
-    }
-
     /// 将已管理的本地签名应用重新直接写入桌面
     public func installExistingAppToSpringboard(_ app: SideloadedApp) async -> (success: Bool, message: String) {
         guard !isProcessing else { return (false, "任务正在进行中...") }
 
-        let route = signingRoute(for: app)
-        // 1. 独立 P12 证书通道应用：原生安装路径为本地极速 OTA 免隧道直装
-        if route == .customCertificate {
-            logSigning(">>> [P12 证书] 检测到该应用由独立证书签名，启动本地极速 OTA 安装...")
-            return await MainActor.run {
-                return self.installExistingAppViaOTA(app)
-            }
-        }
-
-        // 2. Apple ID 7 天签名通道应用：若配置了本地配对凭证，走局域网/RemotePairing 原生隧道连接系统 installation_proxy
+        // p12 与 ID 签统一：配置了本地配对凭证，走局域网/RemotePairing 原生隧道连接系统 installation_proxy
         if let pairing = pairingFile, pairing.hasValidCredentials {
             let channel = LoopbackVPNManager.shared.assessInstallChannel(for: pairing)
             if !channel.ready {
@@ -1251,17 +1171,17 @@ extension AutoSignManager {
             return res
         }
 
-        // 3. Apple ID 免费个人开发签名 (7天 ID 签)：由于 iOS 系统机制限制，个人开发描述文件严禁走 OTA 安装，必须走设备配对通道！
+        // 无配对凭证：装桌面必须走设备配对通道。
         await MainActor.run {
             self.logSigning(">>> ⚠️ [通道直装] 当前设备尚未导入「设备配对文件」(.mobiledevicepairing)")
             self.logSigning(">>> 💡 为什么需要配对文件？")
-            self.logSigning(">>> 苹果个人 Apple ID (7天签名) 的描述文件受 iOS 系统安全限制，无法通过 OTA 安装！")
+            self.logSigning(">>> 装桌面必须通过设备配对通道写入。")
             self.logSigning(">>> 必须通过 iOS 17 原生 RemotePairing 隧道直连系统底层 installation_proxy 写入桌面。")
             self.logSigning(">>> 📥 正在为您唤起配对文件导入器，请选择电脑/爱思助手导出的配对文件 (只需导入一次即可永久免电脑直装)...")
             self.showingPairingPicker = true
         }
 
-        let tipMsg = "未导入设备配对文件（.mobiledevicepairing）。\n\nApple ID 7 天签名应用无法通过 OTA 安装，必须使用设备配对通道写入桌面。请前往「容器 → 设置 → 设备配对凭证」导入。"
+        let tipMsg = "未导入设备配对文件（.mobiledevicepairing）。\n\n装桌面必须使用设备配对通道写入。请前往「容器 → 设置 → 设备配对凭证」导入。"
         await MainActor.run {
             self.alertMessage = tipMsg
             self.showingAlert = true

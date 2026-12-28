@@ -8,7 +8,7 @@
 | 文件 | 内容 |
 |---|---|
 | `HostSigningClient.swift` | 门面：与现有调用同签名的 `signIn` / `installIPA` / `fetchSignedAppsJSON` / `setAnisetteURL`，外加 `refreshAll` 等宿主操作 |
-| `HostSignEngine.swift` | 编排：登录→团队→设备→证书→AppID/能力/AppGroup→描述文件→签 .app→打包→OTA 安装；刷新=新描述文件+重签保留 IPA |
+| `HostSignEngine.swift` | 编排：登录→团队→设备→证书→AppID/能力/AppGroup→描述文件→签 .app→打包→配对装机；刷新=新描述文件+重签保留 IPA |
 | `HostPortal.swift` | 唯一碰 SideSign 的文件（协议缝 + 适配器）；能力合并 PATCH 自行实现 |
 | `HostAnisette.swift` | 远程 V3 节点选择/探活/自动切换（jkcoxson、anisette.lillq.me、new.ani.sidestore.io、ani3.stikstore.app） |
 | `HostSignKeychain.swift` | Keychain：GS 票据、每节点 adi.pb、证书 p12。密码永不存储 |
@@ -52,8 +52,8 @@
    - `LCSideStoreAppsClient.setAnisetteURL(_:)` → `HostSigningClient.setAnisetteURL(_:)`
    - 刷新：`RefreshAllAppsIntent` 路径 → `HostSigningClient.refreshAll(...)`
    - `certSign`（p12）不在本目录范围，保持原路径。
-4. OTA 安装控制台宿主：p12 装桌面走 OTAInstallerService +
-   SigningConsoleCard 控制台小窗（V55），宿主挂在证书签名页；
+4. 安装控制台宿主：p12 装桌面走 SigningConsoleCard 控制台
+   小窗 + 配对通道装机（V56），宿主挂在证书签名页；
    ID 签名控制台挂在容器页。
 5. 删内嵌 SideStore（SideStoreApp.framework、SideStoreSupport、
    BuiltInSideStoreAppInfo 等）是独立一步，不在本目录范围；
@@ -87,9 +87,8 @@
   团队已有证书但宿主无私钥时抛 `certificateConflict`，
   **绝不自动吊销**（会让已签应用全失效）；用户确认后走
   `revokeAllCertificatesAndRecreate`。
-- **安装/刷新传输 = 现有 OTA**（semiLocal）：无内嵌 SideStore
-  就没有回环 installd 通道；OTA 是 V18/V19 真机验通的路线
-  （含流量）。代价：每应用要点一次系统安装弹窗，刷新不是静默的。
+- **安装/刷新传输 = 配对通道**：回环/隧道在线即可装，
+  飞行模式真机验通（V56）；离线直装整套已删。
 - **保留 IPA**：签过的 IPA 存 `Documents/HostSign/Apps/`，
   记录存 `Documents/HostSign/signed-apps.json`；刷新靠它重签。
   缝合怪自身要能自刷新，必须先经宿主 ID 签名装过一次

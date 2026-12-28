@@ -72,9 +72,22 @@ public final class GnoixVault {
             NSLog("[GnoixVault] ⚠️ Keychain 锁定（errSecInteractionNotAllowed），拒绝判定 KEK 不存在或重新生成")
             throw VaultError.keyUnavailable
         }
-        let existing = SecureStore.value(for: kekKey)
+        // V56: KEK 只存钥匙串时换签名 Team 即读不到，沙盒密文
+        // 全作废（覆盖安装丢登录一环）。KEK 同步镜像进
+        // LCKeychain 三路（钥匙串/App Group/沙盒文件），任一
+        // 存活即恢复并回写 SecureStore。
+        var existing = SecureStore.value(for: kekKey)
+        if existing == nil,
+           let mirrored = LCKeychain.read(account: "vault.kek"),
+           let b64 = String(data: mirrored, encoding: .utf8),
+           Data(base64Encoded: b64)?.count == 32 {
+            existing = b64
+            _ = SecureStore.setVerified(b64, for: kekKey)
+            NSLog("[GnoixVault] KEK 已从镜像恢复并回写钥匙串")
+        }
         if let b64 = existing {
             if let data = Data(base64Encoded: b64), data.count == 32 {
+                LCKeychain.write(Data(b64.utf8), account: "vault.kek")
                 let key = SymmetricKey(data: data)
                 cachedKey = key
                 return key
@@ -100,6 +113,7 @@ public final class GnoixVault {
             NSLog("[GnoixVault] ⚠️ KEK 写入 Keychain 回读验证失败")
             throw VaultError.keyUnavailable
         }
+        LCKeychain.write(Data(b64.utf8), account: "vault.kek")
         let key = SymmetricKey(data: data)
         cachedKey = key
         NSLog("[GnoixVault] 🔐 已生成并验证新的 Vault KEK")
@@ -271,10 +285,18 @@ public final class GnoixVault {
 
     /// 兼容迁移标记：保存到 Keychain（SecureStore），防止沙盒清空后重复迁移或降级。
     public func migrationDone(_ name: String) -> Bool {
-        SecureStore.value(for: "gnoix_migration_\(name)") == "1"
+        // V56: 标记只在钥匙串时换 Team 会误判未迁移、重走迁移
+        // 把已迁票据当残留清理。沙盒 UserDefaults 同步一份，
+        // 任一为真即已迁移并回写另一路。
+        let kc = SecureStore.value(for: "gnoix_migration_\(name)") == "1"
+        let ud = UserDefaults.standard.bool(
+            forKey: "gnoix_migration_\(name)")
+        if kc != ud, kc || ud { markMigrationDone(name) }
+        return kc || ud
     }
 
     public func markMigrationDone(_ name: String) {
         SecureStore.set("1", for: "gnoix_migration_\(name)")
+        UserDefaults.standard.set(true, forKey: "gnoix_migration_\(name)")
     }
 }

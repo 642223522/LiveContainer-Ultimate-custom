@@ -63,12 +63,28 @@ final class LCAnisetteV3 {
     /// 与旧客户端同一 UserDefaults 键，避免换实现后身份漂移。
     var identifier: UUID {
         let key = "LCV25Anisette.identifier"
+        // V56: identifier 只存沙盒 defaults 时，沙盒丢失/
+        // 换 bundle 会换身份、adi.pb 对不上。同步镜像进
+        // LCKeychain 三路，任一存活恢复同一身份并回写。
         if let raw = UserDefaults.standard.string(forKey: key),
            let uuid = UUID(uuidString: raw) {
+            if LCKeychain.read(account: "anisette.identifier")
+                != Data(raw.utf8) {
+                LCKeychain.write(Data(raw.utf8),
+                                 account: "anisette.identifier")
+            }
+            return uuid
+        }
+        if let mirrored = LCKeychain.read(account: "anisette.identifier"),
+           let raw = String(data: mirrored, encoding: .utf8),
+           let uuid = UUID(uuidString: raw) {
+            UserDefaults.standard.set(raw, forKey: key)
             return uuid
         }
         let uuid = UUID()
         UserDefaults.standard.set(uuid.uuidString, forKey: key)
+        LCKeychain.write(Data(uuid.uuidString.utf8),
+                         account: "anisette.identifier")
         return uuid
     }
 
@@ -152,7 +168,9 @@ final class LCAnisetteV3 {
     /// 出新身份。试通的身份保留复用（不轮换）。
     func rotateIdentity(for node: LCAnisetteNode) {
         LCKeychain.delete(account: adiKey(for: node))
-        UserDefaults.standard.set(UUID().uuidString, forKey: "LCV25Anisette.identifier")
+        let fresh = UUID().uuidString
+        UserDefaults.standard.set(fresh, forKey: "LCV25Anisette.identifier")
+        LCKeychain.write(Data(fresh.utf8), account: "anisette.identifier")
     }
 
     /// hsc 434 resync（上游 resync_sim）：把 GrandSlam 给的 sim 交回节点
@@ -199,6 +217,7 @@ final class LCAnisetteV3 {
             LCKeychain.delete(account: adiKey(for: node))
         }
         UserDefaults.standard.removeObject(forKey: "LCV25Anisette.identifier")
+        LCKeychain.delete(account: "anisette.identifier")
     }
 
     // MARK: - client_info

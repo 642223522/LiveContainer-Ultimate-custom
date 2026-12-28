@@ -10,8 +10,7 @@ V30 内置 JIT 块移植自下列开源项目，原始版权与许可声明保�
   - `SideRemoteInstallerService.swift`（隧道/DDI/ensureConnected、子服务自愈、
     enableJIT、TXM 常驻调试器、Bonjour 端口发现、双心跳、脚本运行时；
     V48 补搬 AFC 上传 + installation_proxy 装机段、退后台看门狗、
-    Lockdown provider 段，及 `OTAInstallerService.swift` 的
-    InstallKeepAlive 后台音频保活）
+    Lockdown provider 段，及 InstallKeepAlive 后台音频保活段）
   - `SideFFI.swift` / `SideFFITypes.h`（隧道/DDI/debug_proxy/heartbeat/配对 host；
     V48 补回 AFC/installation_proxy 符号）
   - `GnoixDeveloperDiskImageManager.swift`（删 GnoixPluginKit/AutoSignManager 依赖）

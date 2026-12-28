@@ -163,7 +163,18 @@ public final class SigningEngine {
               !p12Data.isEmpty, !provisionData.isEmpty else {
             return nil
         }
-        let pass = SecureStore.value(for: "custom_p12_password") ?? ""
+        // V56: p12 密码只存钥匙串时换 Team 覆盖后读不到，
+        // 证书在 Vault 里也解不开。镜像三路回读并回写。
+        var pass = SecureStore.value(for: "custom_p12_password") ?? ""
+        if pass.isEmpty,
+           let mirrored = LCKeychain.read(account: "custom.p12.password"),
+           let text = String(data: mirrored, encoding: .utf8) {
+            pass = text
+            SecureStore.set(pass, for: "custom_p12_password")
+        } else if !pass.isEmpty {
+            LCKeychain.write(Data(pass.utf8),
+                             account: "custom.p12.password")
+        }
         return (p12Data, provisionData, pass)
     }
 
@@ -482,6 +493,8 @@ public final class SigningEngine {
             throw error
         }
         SecureStore.set(verifiedPass, for: "custom_p12_password")
+        LCKeychain.write(Data(verifiedPass.utf8),
+                         account: "custom.p12.password")
         cacheLock.lock()
         didCompleteLegacyCustomCertMigration = true
         invalidateCustomCertCachesLocked()
@@ -517,6 +530,7 @@ public final class SigningEngine {
         GnoixVault.shared.remove(purpose: Self.customProvisionVaultPurpose)
         GnoixVault.shared.remove(purpose: Self.customProxyProvisionVaultPurpose)
         SecureStore.removeValue(for: "custom_p12_password")
+        LCKeychain.delete(account: "custom.p12.password")
         cacheLock.lock()
         didCompleteLegacyCustomCertMigration = true
         invalidateCustomCertCachesLocked()

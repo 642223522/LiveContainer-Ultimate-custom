@@ -3,8 +3,8 @@
 // 行段抽取：隧道+DDI+ensureConnected(135-1340)、子服务自愈(2019-2065)、enableJIT+TXM 常驻调试器(3009-4232)、端口发现+双心跳+脚本运行时(4234-4909)。
 // 缝合怪 V48 补搬安装段：退后台看门狗 GnoixInstallBackgroundHelper(5-134)、AFC 暂存+installIPA(1342-1911)、
 // connectAfc 持久通道重试(2068-2192，删蜂窝断网卡点引导段)、ensureLockdownHeartbeat+createLockdownProvider(2193-2322)，
-// 及 OTAInstallerService.swift 的 InstallKeepAlive(9-100，同 commit)。misagent/描述文件段仍未搬（装机不需要，描述文件已嵌 IPA）；
-// Gnoix OpenSSL LockdownInstallationClient 降级引擎未搬，AFC 失败由流水线回退 OTA semiLocal。
+// 及 InstallKeepAlive 后台音频保活段。misagent/描述文件段仍未搬（装机不需要，描述文件已嵌 IPA）；
+// Gnoix OpenSSL LockdownInstallationClient 降级引擎未搬，AFC 失败直接抛错由流水线报真实错误。
 // V48 修改：AutoSignManager.log→LCV22LogWrite(.signing)、暂存文件名/label/pending-restart 键改缝合怪口径。
 // 修改处以「缝合怪 V30 修改」标注；原始注释保留。许可见仓库 LICENSE 与 THIRD_PARTY_NOTICES.md。
 
@@ -1719,7 +1719,7 @@ public final class SideRemoteInstallerService {
         // 3. 建立或复用持久 RSD 隧道与 AFC 传输通道。
         //    缝合怪 V48 修改：Gnoix 的 OpenSSL Lockdown 62078 降级引擎未搬，
         //    通道顺序为原生 Lockdown 62078（有经典凭证时优先）→ RSD 隧道 AFC；
-        //    两者都失败抛错，流水线回退 OTA semiLocal。
+        //    两者都失败抛错，流水线报真实错误。
         var afcHandle: OpaquePointer? = nil
         var lockdownProvider: OpaquePointer? = nil
         var useLockdownProvider = false
@@ -1783,7 +1783,7 @@ public final class SideRemoteInstallerService {
 
         if afcHandle == nil {
             // 缝合怪 V48 修改：删 Gnoix OpenSSL LockdownInstallationClient 降级段
-            // （整机另一引擎，未搬）；RSD 通道失败直接抛错，流水线回退 OTA semiLocal。
+            // （整机另一引擎，未搬）；RSD 通道失败直接抛错，流水线报真实错误。
             guard pairingFile.hasRemotePairingCredentials || pairingFile.hasLockdownCredentials else {
                 throw fail("配对文件缺少有效凭证，无法建立 RSD 隧道")
             }

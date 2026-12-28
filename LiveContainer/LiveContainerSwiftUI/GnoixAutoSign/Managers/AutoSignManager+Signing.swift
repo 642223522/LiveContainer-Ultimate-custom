@@ -559,7 +559,7 @@ extension AutoSignManager {
                     return (false, err)
                 }
             } else {
-                let err = "刷新由独立 P12 证书签名的第三方应用需要设备配对凭证，请前往「容器 → 设置 → 设备配对凭证」导入，或重新签名走本地 OTA 安装。"
+                let err = "刷新由独立 P12 证书签名的第三方应用需要设备配对凭证，请前往「容器 → 设置 → 设备配对凭证」导入。"
                 self.statusMessage = err
                 self.progress = 0.0
                 return (false, err)
@@ -1370,8 +1370,9 @@ extension AutoSignManager {
     
     /// 安装完成后清理 AutoSignOutput 中的临时已签名 IPA（严格保留 embedded.mobileprovision）
     public func cleanupSignedOutputAfterInstall(signedIPAURL: URL?, appBundleID: String, isHostApp: Bool, backupIPAURL: URL?) {
-        // 独立 P12 证书通道走本地 OTA 异步下载，iOS 系统仍在后台拉取安装包，绝不立即删除；
-        // Apple ID 7 天签名通道即使同时导入了 P12，也必须按 ID 通道正常清理临时产物
+        // 独立 P12 证书通道保留已签名 IPA 供控制台导出/再次
+        // 配对装机，不立即删除；Apple ID 7 天签名通道即使
+        // 同时导入了 P12，也必须按 ID 通道正常清理临时产物
         let appRoute = recordedSigningRoute(forBundleID: appBundleID)
         if appRoute == .customCertificate {
             return
@@ -1503,7 +1504,7 @@ extension AutoSignManager {
                         continue
                     }
                     
-                    // 独立证书用户保留在管非宿主应用的已签名 IPA 以支持再次 OTA 安装；其余一律清理
+                    // 独立证书用户保留在管非宿主应用的已签名 IPA 以支持再次配对装机；其余一律清理
                     if keepOutputForCustomCert && (protectedPersistentNames.contains(fileName) || protectedPaths.contains(stdPath)) {
                         continue
                     }
@@ -1605,9 +1606,9 @@ extension AutoSignManager {
                 UserDefaults.standard.synchronize()
                 if signingRoute(for: app) == .customCertificate {
                     let hostSuccessMsg = """
-                    《缝合怪》重签完成。
+                    《缝合怪》重签完成并已通过配对通道覆盖安装。
 
-                    已打开 Safari 安装页，请点击安装并在系统弹窗确认；安装期间请保持应用在后台运行。
+                    点击确定后应用将自动退出，请从设备桌面重新打开 缝合怪 以使新签名生效。
                     """
                     return (true, hostSuccessMsg)
                 } else {
@@ -1715,11 +1716,11 @@ extension AutoSignManager {
         return (false, rawMessage)
     }
 
-    // MARK: - Ad-Hoc / 分发证书：内嵌宿主插件并重签 OTA 覆盖安装
+    // MARK: - Ad-Hoc / 分发证书：内嵌宿主插件并重签配对覆盖安装
 
-    /// 将 `Documents/Plugins/` 下暂存的宿主插件内嵌进当前 `Gnoix.app/Frameworks/`，
-    /// 同步清理标记移除的内嵌插件后，使用同源 P12 证书重新签名并拉起本地 OTA 覆盖安装。
-    public func embedPluginsIntoHostAndInstallViaOTA(
+    /// 将 `Documents/Plugins/` 下暂存的宿主插件内嵌进当前宿主 `Frameworks/`，
+    /// 同步清理标记移除的内嵌插件后，使用同源 P12 证书重新签名并走配对通道覆盖安装。
+    public func embedPluginsIntoHostAndInstall(
         includeStoredVPNExtension: Bool = false,
         progressHandler: (@MainActor (String, Double) -> Void)? = nil
     ) async -> (success: Bool, message: String) {
@@ -2091,40 +2092,51 @@ extension AutoSignManager {
             }
 
             await HostUpdatePreparation.prepareForHostUpdate(stopVPN: true)
-            await progressHandler?("正在拉起系统 OTA 覆盖安装...", 0.90)
+            await progressHandler?("正在通过配对通道覆盖安装...", 0.90)
             progress = 0.92
-            statusMessage = "重签完成，正在弹出系统安装确认..."
+            statusMessage = "重签完成，正在通过配对通道覆盖安装..."
+            lastSignedPackageURL = signedIPA
 
-            let otaRes = OTAInstallerService.shared.triggerLocalOTAInstall(
-                ipaURL: signedIPA,
-                bundleID: hostBundleID,
-                appName: hostDisplayName,
-                appVersion: hostVersion
-            )
-
-            if otaRes.success {
-                progress = 1.0
-                // 确认卸载的插件同步清理 Documents/Plugins 源库，防止下次自动内嵌时“复活”
-                if !removeIDs.isEmpty {
-                    ModulePluginLoader.shared.removeStagedPlugins(ids: removeIDs)
-                }
-                let loopbackRemoved = removedExtensionNames.contains { $0.localizedCaseInsensitiveContains("GnoixLoopbackTunnel") }
-                let messages: String
-                if loopbackRemoved {
-                    messages = "插件已内嵌并完成重签，但内置回环扩展描述文件不匹配已被剥离（详情见「设置 → 系统日志」）。\n请先确认导入的 P12 与原包包含完整回环扩展描述文件。"
-                } else if vpnExtensionSourceURL != nil && stagedPlugins.isEmpty && removeIDs.isEmpty {
-                    messages = "VPN 扩展组件已内嵌并完成重签，正在弹出系统安装确认。\n请点击「安装」覆盖当前 缝合怪，完成后重新打开即可在 VPN 页面使用。"
-                } else {
-                    messages = "插件已内嵌并完成重签，正在弹出系统安装确认。\n请点击「安装」覆盖当前 缝合怪，完成后重新打开即可加载插件。"
-                }
-                let msg = messages
-                statusMessage = msg
-                return (true, msg)
-            } else {
+            guard let pairing = pairingFile, pairing.hasValidCredentials else {
+                let msg = "插件已内嵌并完成重签，但还没有配对文件，没法覆盖安装。先到 ID 签名页完成配对，或在控制台导出已签名 IPA。"
                 progress = 0.0
-                statusMessage = otaRes.message
-                return (false, otaRes.message)
+                statusMessage = msg
+                return (false, msg)
             }
+            do {
+                try await SideRemoteInstallerService.shared.installIPA(
+                    packageURL: signedIPA,
+                    bundleID: hostBundleID,
+                    pairingFile: pairing
+                ) { [weak self] status, p in
+                    Task { @MainActor [weak self] in
+                        self?.statusMessage = status
+                        self?.progress = 0.92 + p * 0.08
+                    }
+                }
+            } catch {
+                let msg = "插件已内嵌并完成重签，但配对覆盖安装失败：\(error.localizedDescription)（需要回环 VPN/隧道在线）"
+                progress = 0.0
+                statusMessage = msg
+                return (false, msg)
+            }
+
+            progress = 1.0
+            // 确认卸载的插件同步清理 Documents/Plugins 源库，防止下次自动内嵌时“复活”
+            if !removeIDs.isEmpty {
+                ModulePluginLoader.shared.removeStagedPlugins(ids: removeIDs)
+            }
+            let loopbackRemoved = removedExtensionNames.contains { $0.localizedCaseInsensitiveContains("GnoixLoopbackTunnel") }
+            let msg: String
+            if loopbackRemoved {
+                msg = "插件已内嵌并完成重签，但内置回环扩展描述文件不匹配已被剥离（详情见「设置 → 系统日志」）。\n请先确认导入的 P12 与原包包含完整回环扩展描述文件。"
+            } else if vpnExtensionSourceURL != nil && stagedPlugins.isEmpty && removeIDs.isEmpty {
+                msg = "VPN 扩展组件已内嵌、重签并覆盖安装完成。\n重新打开 缝合怪 即可在 VPN 页面使用。"
+            } else {
+                msg = "插件已内嵌、重签并覆盖安装完成。\n重新打开 缝合怪 即可加载插件。"
+            }
+            statusMessage = msg
+            return (true, msg)
         } catch {
             progress = 0.0
             let msg = "内嵌插件并重签宿主失败：\(error.localizedDescription)"
@@ -2135,10 +2147,10 @@ extension AutoSignManager {
     }
 
     /// 将持久化的 VPN 扩展组件（GnoixProxyTunnel.appex）写入当前 App 的 PlugIns 并整包重签覆盖安装。
-    public func embedVPNExtensionAndInstallViaOTA(
+    public func embedVPNExtensionAndInstall(
         progressHandler: (@MainActor (String, Double) -> Void)? = nil
     ) async -> (success: Bool, message: String) {
-        await embedPluginsIntoHostAndInstallViaOTA(includeStoredVPNExtension: true, progressHandler: progressHandler)
+        await embedPluginsIntoHostAndInstall(includeStoredVPNExtension: true, progressHandler: progressHandler)
     }
 
     nonisolated private static func loadBundleEmbeddedProvisionData() -> Data? {
