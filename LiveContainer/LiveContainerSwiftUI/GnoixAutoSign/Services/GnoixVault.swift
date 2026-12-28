@@ -72,22 +72,16 @@ public final class GnoixVault {
             NSLog("[GnoixVault] ⚠️ Keychain 锁定（errSecInteractionNotAllowed），拒绝判定 KEK 不存在或重新生成")
             throw VaultError.keyUnavailable
         }
-        // V56: KEK 只存钥匙串时换签名 Team 即读不到，沙盒密文
-        // 全作废（覆盖安装丢登录一环）。KEK 同步镜像进
-        // LCKeychain 三路（钥匙串/App Group/沙盒文件），任一
-        // 存活即恢复并回写 SecureStore。
+        // V59: KEK 照原版只存 SecureStore（咱们 V56 加的
+        // 三路镜像已随旧存法删除）。仅一次性迁移：SecureStore
+        // 无 KEK 时直读旧沙盒/App Group 镜像里的 vault.kek，
+        // 搬进 SecureStore 后删旧镜像，不再双写。
         var existing = SecureStore.value(for: kekKey)
-        if existing == nil,
-           let mirrored = LCKeychain.read(account: "vault.kek"),
-           let b64 = String(data: mirrored, encoding: .utf8),
-           Data(base64Encoded: b64)?.count == 32 {
-            existing = b64
-            _ = SecureStore.setVerified(b64, for: kekKey)
-            NSLog("[GnoixVault] KEK 已从镜像恢复并回写钥匙串")
+        if existing == nil, let migrated = Self.migrateLegacyKEK() {
+            existing = migrated
         }
         if let b64 = existing {
             if let data = Data(base64Encoded: b64), data.count == 32 {
-                LCKeychain.write(Data(b64.utf8), account: "vault.kek")
                 let key = SymmetricKey(data: data)
                 cachedKey = key
                 return key
@@ -113,11 +107,42 @@ public final class GnoixVault {
             NSLog("[GnoixVault] ⚠️ KEK 写入 Keychain 回读验证失败")
             throw VaultError.keyUnavailable
         }
-        LCKeychain.write(Data(b64.utf8), account: "vault.kek")
         let key = SymmetricKey(data: data)
         cachedKey = key
         NSLog("[GnoixVault] 🔐 已生成并验证新的 Vault KEK")
         return key
+    }
+
+    /// 一次性迁移旧镜像 KEK（沙盒文件 → App Group），
+    /// 成功写 SecureStore 并回读后删旧镜像。
+    private static func migrateLegacyKEK() -> String? {
+        struct Env: Codable { var t: TimeInterval; var d: Data }
+        func decode(_ raw: Data) -> Data {
+            if let env = try? JSONDecoder().decode(Env.self, from: raw),
+               env.t > 0 { return env.d }
+            return raw
+        }
+        var raw: Data?
+        if let base = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let url = base.appendingPathComponent(
+                "LCKeychainMirror/vault.kek.bin")
+            raw = (try? Data(contentsOf: url)).map(decode)
+            if raw != nil { try? FileManager.default.removeItem(at: url) }
+        }
+        if raw == nil {
+            raw = LCUtils.appGroupUserDefault.data(
+                forKey: "LCKeychainMirror.vault.kek").map(decode)
+        }
+        LCUtils.appGroupUserDefault.removeObject(
+            forKey: "LCKeychainMirror.vault.kek")
+        guard let raw, let b64 = String(data: raw, encoding: .utf8),
+              Data(base64Encoded: b64)?.count == 32,
+              SecureStore.setVerified(b64, for: "gnoix_vault_kek_v1"),
+              SecureStore.value(for: "gnoix_vault_kek_v1") == b64
+        else { return nil }
+        NSLog("[GnoixVault] KEK 已从旧镜像一次性迁移进 SecureStore，旧镜像已删")
+        return b64
     }
 
     // MARK: - 读写

@@ -921,17 +921,25 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             get: { idSignMessage != nil },
             set: { if !$0 { idSignMessage = nil } }
         )) {
-            // V58: 缺私钥弹窗只复用已有证书，绝不吊销。
+            // V59: 弹窗只弹一次。预检已自动复用过一次：
+            // 真无匹配私钥不再给复用按钮（明说导入备份，
+            // 只留「好」）；票据/网络类临时失败才给重试
+            // 一次，失败后清标志只报真实错误，不再循环。
+            // 绝不吊销之前的证书。
             if autoSign.showingCertReuseDecision {
-                Button("复用已有证书并重试") {
-                    idSignMessage = nil
-                    Task { @MainActor in
-                        if await LCHostSignManager.shared
-                            .reuseExistingCertificate() {
-                            autoSign.retryAfterCertReuseResolution()
-                        } else {
-                            idSignMessage = LCHostSignManager.shared.lastError
-                                ?? "复用已有证书失败"
+                if autoSign.pendingCertReuseInfo?.canRetryReuse == true {
+                    Button("复用已有证书并重试") {
+                        idSignMessage = nil
+                        Task { @MainActor in
+                            if await LCHostSignManager.shared
+                                .reuseExistingCertificate() {
+                                autoSign.retryAfterCertReuseResolution()
+                            } else {
+                                autoSign.finishCertReuseDecisionAfterFailure()
+                                lastIDSignIPA = nil
+                                idSignMessage = LCHostSignManager.shared.lastError
+                                    ?? "复用已有证书失败"
+                            }
                         }
                     }
                 }

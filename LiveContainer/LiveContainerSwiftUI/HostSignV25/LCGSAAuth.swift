@@ -1304,9 +1304,40 @@ struct LCDeveloperPortal {
         return try await appToken(anisette: anisette)
     }
 
+    /// V59: apptokens 票据缓存（同 dsid+节点 8 分钟）。
+    /// 旧版每个 devRequest 都换一次票：刷新主应用+两扩展、
+    /// 复用 listTeams+listCertificates，每步跑二三次且
+    /// apptokens 非零概率叠加。缓存后一轮只换一次；
+    /// 门户报 1100 时失效缓存重换一次（见 devRequest）。
+    private static var tokenCache: (key: String, token: String, at: Date)?
+    private static let tokenCacheLock = NSLock()
+    private var tokenCacheKey: String {
+        session.dsid + "|" + (session.anisetteNodeURL ?? "")
+    }
+    private func cachedAppToken() -> String? {
+        Self.tokenCacheLock.lock()
+        defer { Self.tokenCacheLock.unlock() }
+        guard let cache = Self.tokenCache, cache.key == tokenCacheKey,
+              Date().timeIntervalSince(cache.at) < 480 else { return nil }
+        return cache.token
+    }
+    private func storeAppToken(_ token: String) {
+        Self.tokenCacheLock.lock()
+        Self.tokenCache = (tokenCacheKey, token, Date())
+        Self.tokenCacheLock.unlock()
+    }
+    private func invalidateAppToken() {
+        Self.tokenCacheLock.lock()
+        if Self.tokenCache?.key == tokenCacheKey { Self.tokenCache = nil }
+        Self.tokenCacheLock.unlock()
+    }
+
     private func appToken(anisette: LCAnisetteHeaders) async throws -> String {
+        if let cached = cachedAppToken() { return cached }
         do {
-            return try await appTokenOnce(anisette: anisette)
+            let token = try await appTokenOnce(anisette: anisette)
+            storeAppToken(token)
+            return token
         } catch let error as LCHostSignError {
             // V53: -22411 先同节点刷新 Anisette 头重试一次，
             // 不直接判登录掉了；重试仍拒才如实报。
@@ -1316,7 +1347,9 @@ struct LCDeveloperPortal {
             LCV22LogWrite("门户票据 -22411，同节点刷新头重试一次",
                           category: .signing, level: .warning)
             let fresh = try await LCAnisetteV3.shared.fetchHeaders(for: anisette.node)
-            return try await appTokenOnce(anisette: fresh)
+            let token = try await appTokenOnce(anisette: fresh)
+            storeAppToken(token)
+            return token
         }
     }
 
@@ -1378,6 +1411,28 @@ struct LCDeveloperPortal {
     // MARK: 通用 dev 请求
 
     private func devRequest(endpoint: String, iosSegment: Bool = true,
+                            teamID: String? = nil,
+                            extra: [String: Any] = [:],
+                            anisette: LCAnisetteHeaders) async throws -> [String: Any] {
+        do {
+            return try await devRequestOnce(
+                endpoint: endpoint, iosSegment: iosSegment,
+                teamID: teamID, extra: extra, anisette: anisette)
+        } catch let error as LCHostSignError {
+            // 缓存票据过期（1100）：失效后只重换重跑一次。
+            guard case .server(let msg) = error, msg.contains("1100") else {
+                throw error
+            }
+            invalidateAppToken()
+            LCV22LogWrite("门户 \(endpoint) 1100，失效票据缓存重跑一次",
+                          category: .signing, level: .warning)
+            return try await devRequestOnce(
+                endpoint: endpoint, iosSegment: iosSegment,
+                teamID: teamID, extra: extra, anisette: anisette)
+        }
+    }
+
+    private func devRequestOnce(endpoint: String, iosSegment: Bool = true,
                             teamID: String? = nil,
                             extra: [String: Any] = [:],
                             anisette: LCAnisetteHeaders) async throws -> [String: Any] {

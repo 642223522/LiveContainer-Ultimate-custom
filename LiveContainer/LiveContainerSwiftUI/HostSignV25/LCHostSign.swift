@@ -342,11 +342,18 @@ final class LCHostSignManager: ObservableObject {
         }
     }
 
-    /// V58: 只复用已有证书（本机 p12 在门户列表 / 持久
-    /// 私钥与门户证书公钥匹配），绝不吊销、绝不新申请。
+    /// V59: 复用失败是否值得再点一次（票据/网络类临时
+    /// 错误 true；真无匹配私钥 false，弹窗不再给复用按钮，
+    /// 明说导入备份，绝不死循环）。
+    var lastReuseCanRetry = false
+
+    /// 只复用已有证书（全来源私钥/p12 匹配），绝不吊销。
     @discardableResult
     func reuseExistingCertificate() async -> Bool {
-        guard let session, !busy else { return false }
+        guard let session, !busy else {
+            lastReuseCanRetry = true
+            return false
+        }
         busy = true
         defer { busy = false; statusText = nil }
         do {
@@ -356,12 +363,14 @@ final class LCHostSignManager: ObservableObject {
             let teams = try await portal.listTeams(anisette: anisette)
             guard let team = teams.first(where: { $0.id == session.teamID }) ?? teams.first else {
                 lastError = "门户里没有团队。"
+                lastReuseCanRetry = true
                 return false
             }
-            let identity = try await LCCertProvisioner.reuseOnlyIdentity(
+            let result = try await LCCertProvisioner.reuseOnlyIdentity(
                 portal: portal, team: team, anisette: anisette)
-            guard identity != nil else {
-                lastError = "本机没有与云端证书匹配的私钥，没法复用。不会吊销之前的证书；请导入该证书的 p12 备份，或重新登录生成（有空位时）。"
+            guard result.identity != nil else {
+                lastError = result.reason
+                lastReuseCanRetry = false
                 return false
             }
             certLimitReached = false
@@ -369,7 +378,12 @@ final class LCHostSignManager: ObservableObject {
             statusText = "已复用已有证书。"
             return true
         } catch {
-            lastError = "复用已有证书失败：\(error.localizedDescription)"
+            // apptokens 非零/网络类：真实错误落日志，可重试一次，
+            // 但弹窗只弹一次（见容器页 alert 处理）。
+            lastError = "复用已有证书失败：\(error.localizedDescription)。不会吊销之前的证书。"
+            lastReuseCanRetry = true
+            LCV22LogWrite("复用已有证书失败：\(error.localizedDescription)",
+                          category: .signing, level: .warning)
             return false
         }
     }
@@ -546,7 +560,9 @@ final class LCHostSignManager: ObservableObject {
                         .replacingOccurrences(
                             of: "快捷指令正在后台执行[全部已安装应用续签]...",
                             with: "正在刷新签名…")
-                    if !text.isEmpty { self.pipelineStage = text }
+                    if !text.isEmpty, text != self.pipelineStage {
+                        self.pipelineStage = text
+                    }
                 }
             defer { stageSub.cancel() }
             let result = await AutoSignManager.shared.renewAllManagedAppsInBackground(

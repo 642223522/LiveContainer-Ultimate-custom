@@ -40,6 +40,11 @@ public final class AppleAuthService {
     public static let shared = AppleAuthService()
     
     private let anisetteClient = AnisetteClient.shared
+    // V59 刷新去重：团队/App ID/设备注册 2 分钟缓存，
+    // 主应用+两扩展拉 profile 不再每步重跑三遍。
+    private var cachedTeams: (dsid: String, at: Date, teams: [ALTTeam])?
+    private var cachedAppIDs: (teamID: String, at: Date, appIDs: [ALTAppID])?
+    private var registeredDevices: Set<String> = []
     private let sessionTokenKey = "gnoix_apple_session_token"
     private let dsidKey = "gnoix_apple_dsid"
     private let appleIDKey = "gnoix_apple_id"
@@ -1626,16 +1631,23 @@ public final class AppleAuthService {
         await MainActor.run {
             AutoSignManager.shared.statusMessage = "正在拉取团队…"
         }
-        let teams: [ALTTeam] = try await withCheckedThrowingContinuation { continuation in
-            ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
-                if let error = error {
-                    continuation.resume(throwing: AuthError.apiError("获取开发者 Team 失败: \(error.localizedDescription)"))
-                } else if let teams = teams, !teams.isEmpty {
-                    continuation.resume(returning: teams)
-                } else {
-                    continuation.resume(throwing: AuthError.noActiveTeams)
+        let teams: [ALTTeam]
+        if let cached = cachedTeams, cached.dsid == validDSID,
+           Date().timeIntervalSince(cached.at) < 120 {
+            teams = cached.teams
+        } else {
+            teams = try await withCheckedThrowingContinuation { continuation in
+                ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
+                    if let error = error {
+                        continuation.resume(throwing: AuthError.apiError("获取开发者 Team 失败: \(error.localizedDescription)"))
+                    } else if let teams = teams, !teams.isEmpty {
+                        continuation.resume(returning: teams)
+                    } else {
+                        continuation.resume(throwing: AuthError.noActiveTeams)
+                    }
                 }
             }
+            cachedTeams = (validDSID, Date(), teams)
         }
 
         guard let team = resolveTeam(from: teams) else {
@@ -1665,9 +1677,11 @@ public final class AppleAuthService {
             return nil
         }()
         
-        if let currentUDID = resolvedUDID, !currentUDID.isEmpty {
+        if let currentUDID = resolvedUDID, !currentUDID.isEmpty,
+           !registeredDevices.contains(realTeamID + "|" + currentUDID) {
             do {
                 try await ensureDeviceRegistered(udid: currentUDID, team: team, session: session)
+                registeredDevices.insert(realTeamID + "|" + currentUDID)
             } catch {
                 NSLog("[AppleAuthService] ⚠️ 自动注册真机设备至开发者中心返回提示: %@", error.localizedDescription)
             }
@@ -1677,14 +1691,21 @@ public final class AppleAuthService {
         await MainActor.run {
             AutoSignManager.shared.statusMessage = "正在拉取证书与 App ID…"
         }
-        let appIDs: [ALTAppID] = try await withCheckedThrowingContinuation { continuation in
-            ALTAppleAPI.shared.fetchAppIDs(for: team, session: session) { appIDs, error in
-                if let error = error {
-                    continuation.resume(throwing: AuthError.apiError("获取 App ID 列表失败: \(error.localizedDescription)"))
-                } else {
-                    continuation.resume(returning: appIDs ?? [])
+        let appIDs: [ALTAppID]
+        if let cached = cachedAppIDs, cached.teamID == realTeamID,
+           Date().timeIntervalSince(cached.at) < 120 {
+            appIDs = cached.appIDs
+        } else {
+            appIDs = try await withCheckedThrowingContinuation { continuation in
+                ALTAppleAPI.shared.fetchAppIDs(for: team, session: session) { appIDs, error in
+                    if let error = error {
+                        continuation.resume(throwing: AuthError.apiError("获取 App ID 列表失败: \(error.localizedDescription)"))
+                    } else {
+                        continuation.resume(returning: appIDs ?? [])
+                    }
                 }
             }
+            cachedAppIDs = (realTeamID, Date(), appIDs)
         }
         
         // 🌟 统一且唯一的固定命名规则（2026-11 收敛）：
@@ -2719,16 +2740,23 @@ public final class AppleAuthService {
         account.appleID = appleID
         account.identifier = accountID
 
-        let teams: [ALTTeam] = try await withCheckedThrowingContinuation { continuation in
-            ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
-                if let error = error {
-                    continuation.resume(throwing: AuthError.apiError("获取开发者 Team 失败: \(error.localizedDescription)"))
-                } else if let teams = teams, !teams.isEmpty {
-                    continuation.resume(returning: teams)
-                } else {
-                    continuation.resume(throwing: AuthError.noActiveTeams)
+        let teams: [ALTTeam]
+        if let cached = cachedTeams, cached.dsid == validDSID,
+           Date().timeIntervalSince(cached.at) < 120 {
+            teams = cached.teams
+        } else {
+            teams = try await withCheckedThrowingContinuation { continuation in
+                ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
+                    if let error = error {
+                        continuation.resume(throwing: AuthError.apiError("获取开发者 Team 失败: \(error.localizedDescription)"))
+                    } else if let teams = teams, !teams.isEmpty {
+                        continuation.resume(returning: teams)
+                    } else {
+                        continuation.resume(throwing: AuthError.noActiveTeams)
+                    }
                 }
             }
+            cachedTeams = (validDSID, Date(), teams)
         }
         guard let team = resolveTeam(from: teams) else {
             throw AuthError.noActiveTeams
@@ -2809,16 +2837,23 @@ public final class AppleAuthService {
         account.appleID = appleID
         account.identifier = accountID
 
-        let teams: [ALTTeam] = try await withCheckedThrowingContinuation { continuation in
-            ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
-                if let error = error {
-                    continuation.resume(throwing: AuthError.apiError("获取开发者 Team 失败: \(error.localizedDescription)"))
-                } else if let teams = teams, !teams.isEmpty {
-                    continuation.resume(returning: teams)
-                } else {
-                    continuation.resume(throwing: AuthError.noActiveTeams)
+        let teams: [ALTTeam]
+        if let cached = cachedTeams, cached.dsid == dsid,
+           Date().timeIntervalSince(cached.at) < 120 {
+            teams = cached.teams
+        } else {
+            teams = try await withCheckedThrowingContinuation { continuation in
+                ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
+                    if let error = error {
+                        continuation.resume(throwing: AuthError.apiError("获取开发者 Team 失败: \(error.localizedDescription)"))
+                    } else if let teams = teams, !teams.isEmpty {
+                        continuation.resume(returning: teams)
+                    } else {
+                        continuation.resume(throwing: AuthError.noActiveTeams)
+                    }
                 }
             }
+            cachedTeams = (dsid, Date(), teams)
         }
         guard let team = resolveTeam(from: teams) else { throw AuthError.noActiveTeams }
 
@@ -2864,16 +2899,23 @@ public final class AppleAuthService {
         account.appleID = appleID
         account.identifier = accountID
         
-        let teams: [ALTTeam] = try await withCheckedThrowingContinuation { continuation in
-            ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
-                if let error = error {
-                    continuation.resume(throwing: AuthError.apiError("获取开发者 Team 失败: \(error.localizedDescription)"))
-                } else if let teams = teams, !teams.isEmpty {
-                    continuation.resume(returning: teams)
-                } else {
-                    continuation.resume(throwing: AuthError.noActiveTeams)
+        let teams: [ALTTeam]
+        if let cached = cachedTeams, cached.dsid == dsid,
+           Date().timeIntervalSince(cached.at) < 120 {
+            teams = cached.teams
+        } else {
+            teams = try await withCheckedThrowingContinuation { continuation in
+                ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
+                    if let error = error {
+                        continuation.resume(throwing: AuthError.apiError("获取开发者 Team 失败: \(error.localizedDescription)"))
+                    } else if let teams = teams, !teams.isEmpty {
+                        continuation.resume(returning: teams)
+                    } else {
+                        continuation.resume(throwing: AuthError.noActiveTeams)
+                    }
                 }
             }
+            cachedTeams = (dsid, Date(), teams)
         }
         
         guard let team = resolveTeam(from: teams) else {
@@ -2923,16 +2965,23 @@ public final class AppleAuthService {
         account.appleID = appleID
         account.identifier = accountID
         
-        let teams: [ALTTeam] = try await withCheckedThrowingContinuation { continuation in
-            ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
-                if let error = error {
-                    continuation.resume(throwing: AuthError.apiError("获取开发者 Team 失败: \(error.localizedDescription)"))
-                } else if let teams = teams, !teams.isEmpty {
-                    continuation.resume(returning: teams)
-                } else {
-                    continuation.resume(throwing: AuthError.noActiveTeams)
+        let teams: [ALTTeam]
+        if let cached = cachedTeams, cached.dsid == validDSID,
+           Date().timeIntervalSince(cached.at) < 120 {
+            teams = cached.teams
+        } else {
+            teams = try await withCheckedThrowingContinuation { continuation in
+                ALTAppleAPI.shared.fetchTeams(for: account, session: session) { teams, error in
+                    if let error = error {
+                        continuation.resume(throwing: AuthError.apiError("获取开发者 Team 失败: \(error.localizedDescription)"))
+                    } else if let teams = teams, !teams.isEmpty {
+                        continuation.resume(returning: teams)
+                    } else {
+                        continuation.resume(throwing: AuthError.noActiveTeams)
+                    }
                 }
             }
+            cachedTeams = (validDSID, Date(), teams)
         }
         
         guard let team = resolveTeam(from: teams) else {
@@ -2975,7 +3024,7 @@ public final class AppleAuthService {
     /// 最近一次云端预检拦截的旁路记录（证书专题第 2 步）：precheck 抛 cloudCertificatesExistNoLocalKey 时同步记下。
     /// 预检错误在签名链路的多层 catch 中会被转成失败文案、类型信息丢失，前台交互入口无法从文案可靠识别；
     /// 故入口在操作结束后按 recordedAt 时间窗查此记录，判定「本次失败源于预检拦截」并转入决策弹窗。
-    public private(set) var lastCloudCertReuseBlock: (count: Int, nearestExpiration: String?, recordedAt: Date)?
+    public private(set) var lastCloudCertReuseBlock: (count: Int, nearestExpiration: String?, recordedAt: Date, reason: String, canRetryReuse: Bool)?
     
     /// P1-A 旁路记录：最近一次 profile 签发中「原应用有、最终 profile 无」的能力丢失清单。
     /// fetchLatestProfileWithStoredToken 本身没有用户可见的警告通道，签名入口在操作结束后
@@ -3056,10 +3105,17 @@ public final class AppleAuthService {
         var candidates: [(source: String, p12Data: Data, password: String, sha1: String)] = []
         if let mainStored = UserDefaults.standard.data(forKey: "LCCertificateData"),
            mainStored.count >= 500 && mainStored.first == 0x30 {
-            let kcPass = GnoixContainerManager.loadJITLessCertificatePassword()
-            let mainPass = kcPass.isEmpty ? (UserDefaults.standard.string(forKey: "LCCertificatePassword") ?? defaultPassword) : kcPass
-            if let sha1 = GnoixContainerManager.getP12CertificateInfo(p12Data: mainStored, password: mainPass).certSHA1, !sha1.isEmpty {
-                candidates.append((source: "主存储", p12Data: mainStored, password: mainPass, sha1: sha1.lowercased()))
+            // V59: 密码多口径试（失步不再误判无私钥）
+            let passVariants = [GnoixContainerManager.loadJITLessCertificatePassword(),
+                                UserDefaults.standard.string(forKey: "LCCertificatePassword") ?? "",
+                                LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword") ?? "",
+                                LCKeychain.read(account: "host.certificate.password").flatMap { String(data: $0, encoding: .utf8) } ?? "",
+                                "", defaultPassword]
+            for mainPass in passVariants {
+                if let sha1 = GnoixContainerManager.getP12CertificateInfo(p12Data: mainStored, password: mainPass).certSHA1, !sha1.isEmpty {
+                    candidates.append((source: "主存储", p12Data: mainStored, password: mainPass, sha1: sha1.lowercased()))
+                    break
+                }
             }
         }
         // V58: 宿主证书三路镜像（钥匙串/App Group/沙盒文件，
@@ -3068,12 +3124,16 @@ public final class AppleAuthService {
         if let hostP12 = LCKeychain.read(account: "host.certificate.p12")
             ?? LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"),
            hostP12.count >= 500 && hostP12.first == 0x30 {
-            let hostPass = LCKeychain.read(account: "host.certificate.password")
-                .flatMap { String(data: $0, encoding: .utf8) }
-                ?? LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword")
-                ?? ""
-            if let sha1 = GnoixContainerManager.getP12CertificateInfo(p12Data: hostP12, password: hostPass).certSHA1, !sha1.isEmpty {
-                candidates.append((source: "宿主镜像", p12Data: hostP12, password: hostPass, sha1: sha1.lowercased()))
+            let hostPassVariants = [LCKeychain.read(account: "host.certificate.password").flatMap { String(data: $0, encoding: .utf8) } ?? "",
+                                    LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword") ?? "",
+                                    GnoixContainerManager.loadJITLessCertificatePassword(),
+                                    UserDefaults.standard.string(forKey: "LCCertificatePassword") ?? "",
+                                    ""]
+            for hostPass in hostPassVariants {
+                if let sha1 = GnoixContainerManager.getP12CertificateInfo(p12Data: hostP12, password: hostPass).certSHA1, !sha1.isEmpty {
+                    candidates.append((source: "宿主证书", p12Data: hostP12, password: hostPass, sha1: sha1.lowercased()))
+                    break
+                }
             }
         }
         // 第三批 hotd0g：Documents/cert.p12 + pass.txt 明文双文件轨已停写并删除存量，不再作为候选读取。
@@ -3142,13 +3202,21 @@ public final class AppleAuthService {
             return (p12Data: matched.p12Data, password: matched.password, p12URL: p12URL)
         }
         
-        // V58: 未命中先用持久私钥复用已有证书（私钥匹配
-        // 门户证书公钥重打包），绝不靠吊销解决。
+        // V59: 未命中先自动复用已有证书一次（全来源私钥
+        // 匹配），失败原因记下透传弹窗——弹窗不再让用户
+        // 点同一个注定失败的复用（旧版死循环根因之一）。
+        var reuseFailureReason = ""
+        var reuseCanRetry = false
         if !activeCerts.isEmpty,
-           await MainActor.run(body: { LCHostSignManager.shared.session }) != nil,
-           await LCHostSignManager.shared.reuseExistingCertificate(),
-           let reusedP12 = LCKeychain.read(account: "host.certificate.p12"),
-           reusedP12.count >= 500 {
+           await MainActor.run(body: { LCHostSignManager.shared.session }) != nil {
+            let reused = await LCHostSignManager.shared.reuseExistingCertificate()
+            if !reused {
+                reuseFailureReason = await MainActor.run(
+                    body: { LCHostSignManager.shared.lastError ?? "" })
+                reuseCanRetry = await MainActor.run(
+                    body: { LCHostSignManager.shared.lastReuseCanRetry })
+            } else if let reusedP12 = LCKeychain.read(account: "host.certificate.p12"),
+                      reusedP12.count >= 500 {
             let reusedPass = LCKeychain.read(account: "host.certificate.password")
                 .flatMap { String(data: $0, encoding: .utf8) } ?? ""
             let tempDir = FileManager.default.temporaryDirectory
@@ -3160,6 +3228,10 @@ public final class AppleAuthService {
             LCUtils.appGroupUserDefault.set(reusedPass, forKey: "LCCertificatePassword")
             NSLog("[AppleAuthService] ♻️ 持久私钥复用已有云端证书，未吊销未新申请")
             return (p12Data: reusedP12, password: reusedPass, p12URL: p12URL)
+            } else {
+                reuseFailureReason = "已有证书复用成功但本机 p12 读不回来，请重试一次。"
+                reuseCanRetry = true
+            }
         }
         // 4. 未命中但云端已有活跃证书：本地无钥匙，停下来让用户决策，绝不静默新申请
         if !activeCerts.isEmpty {
@@ -3172,7 +3244,7 @@ public final class AppleAuthService {
             }
             NSLog("[AppleAuthService] ⛔ 云端预检拦截：选定 Team 下已有 %d 张活跃证书，本地 %d 份 P12 副本均无法匹配，已停止自动申请", activeCerts.count, candidates.count)
             // 旁路记录（证书专题第 2 步）：供前台交互入口按时间窗识别本次拦截并弹出决策页
-            lastCloudCertReuseBlock = (count: activeCerts.count, nearestExpiration: nearestText, recordedAt: Date())
+            lastCloudCertReuseBlock = (count: activeCerts.count, nearestExpiration: nearestText, recordedAt: Date(), reason: reuseFailureReason, canRetryReuse: reuseCanRetry)
             throw AuthError.cloudCertificatesExistNoLocalKey(count: activeCerts.count, nearestExpiration: nearestText)
         }
         

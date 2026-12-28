@@ -878,7 +878,10 @@ extension AutoSignManager {
                     displayNameOverride: capturedDisplayName
                 )
             ) {
-                let pausedMsg = "⏸ 已暂停安装：云端已有开发证书但本机缺少对应私钥，请在弹窗中选择导入备份或吊销旧证书后自动重试。"
+                let reason = pendingCertReuseInfo?.reason ?? ""
+                let pausedMsg = reason.isEmpty
+                    ? "⏸ 已暂停安装：云端已有开发证书但本机缺少对应私钥。不会吊销之前的证书；请导入该证书的 p12 备份后重新安装。"
+                    : "⏸ 已暂停安装：\(reason)"
                 statusMessage = pausedMsg
                 logSigning(">>> ⏸ 证书获取被云端预检拦截，已转入证书复用决策弹窗")
                 return (false, nil, pausedMsg)

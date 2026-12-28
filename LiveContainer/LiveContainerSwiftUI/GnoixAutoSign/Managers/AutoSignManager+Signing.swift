@@ -189,8 +189,16 @@ extension AutoSignManager {
         
         // 1. 优先依次为本软件管理的所有活跃 Apple ID 7 天签名第三方应用执行续签（跳过休眠与独立 P12 应用）
         let (appsToRenew, shouldRenewHost) = await MainActor.run {
+            // V59 去重：同 bundleID 只刷一次，宿主/扩展行
+            // 不混进第三方队列（旧版每步跑二三次一因）。
+            var seenBundleIDs = Set<String>()
+            let hostBundleID = Bundle.main.bundleIdentifier ?? ""
             let apps = self.sideloadedApps.filter {
-                !$0.isHostApp && !$0.isInactive && self.signingRoute(for: $0) == .appleID
+                !$0.isHostApp && !$0.isInactive
+                    && $0.bundleID != hostBundleID
+                    && !seenBundleIDs.contains($0.bundleID.lowercased())
+                    && self.signingRoute(for: $0) == .appleID
+                    && seenBundleIDs.insert($0.bundleID.lowercased()).inserted
             }
             let hostApp = self.sideloadedApps.first(where: { $0.isHostApp })
             let renewHost = !SigningEngine.shared.isHostDistributionSigned

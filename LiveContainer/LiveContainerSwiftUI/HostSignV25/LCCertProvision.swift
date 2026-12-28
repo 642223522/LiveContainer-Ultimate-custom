@@ -65,6 +65,18 @@ enum LCCertProvisioner {
         // 抽出的私钥（回存为持久私钥）→ 都没有才生成新私钥。
         // V50 前登出清私钥、覆盖前旧私钥无镜像，是每次重申请
         // 的根因；这里把 p12 里的私钥也救回来参与匹配。
+        // V59: 先拿本机全部私钥（各团队 key.* + 各 p12 抽取）
+        // 逐把匹配门户证书，任一命中直接复用；全不命中才
+        // 走原 loadOrGenerate（可能生成新私钥新申请）。
+        for candidate in collectPrivateKeys(teamID: team.id) {
+            if let matched = matchingCertificate(privateKey: candidate, in: certs),
+               (matched.expiry ?? .distantFuture) > Date(),
+               let content = matched.certContent {
+                let identity = try store(certDER: content, privateKey: candidate, teamID: team.id)
+                LCV22LogWrite("证书确保：本机私钥（全来源）匹配门户证书，复用不新申请", category: .signing)
+                return identity
+            }
+        }
         let privateKey = try loadOrGeneratePrivateKey(teamID: team.id, localP12: local)
         let matchedCert = matchingCertificate(privateKey: privateKey, in: certs)
         LCV22LogWrite("证书确保：本机私钥与门户证书公钥匹配 \(matchedCert == nil ? "无" : "有")",
@@ -95,60 +107,149 @@ enum LCCertProvisioner {
         return identity
     }
 
-    /// V58: 只复用已有证书：本机 p12 序列号在门户列表，
-    /// 或持久私钥（钥匙串/沙盒镜像）与门户证书公钥匹配
-    /// 时重打包 p12。无匹配返回 nil，绝不吊销/新申请。
+    /// V59: 只复用已有证书，返回 (身份, 失败原因)。
+    /// 本机全部 p12 来源按序列号命中、或全部私钥（各团队
+    /// key.* 账户 + 各 p12 抽取，密码多口径试）与门户证书
+    /// 公钥匹配时重打包。无匹配明说原因，绝不吊销/新申请。
+    /// 私钥存哪：host.certificate.key.<TeamID> 与
+    /// host.certificate.p12 经 LCKeychain 存 GnoixVault
+    /// 密文记录（KEK 在 SecureStore），旧三路镜像一次性
+    /// 迁移后删除。匹配不上常见因：私钥从未落盘/旧镜像
+    /// 已随换 Team 丢失、p12 密码口径失步、团队账户对不上
+    /// （V59 已扩到全账户全来源，仍无即真无私钥）。
     static func reuseOnlyIdentity(portal: LCDeveloperPortal,
                                   team: LCDevTeam,
-                                  anisette: LCAnisetteHeaders) async throws -> LCDevSigningIdentity? {
+                                  anisette: LCAnisetteHeaders) async throws
+        -> (identity: LCDevSigningIdentity?, reason: String) {
         let certs = try await portal.listCertificates(teamID: team.id, anisette: anisette)
-        if let local = localIdentity(expectedTeamID: team.id),
-           let serial = certSerial(p12Data: local.p12Data, password: local.password),
-           let listed = certs.first(where: {
-               normalizedSerial($0.serial) == normalizedSerial(serial)
-           }), (listed.expiry ?? .distantFuture) > Date() {
-            syncToJITLessStorage(local)
-            LCV22LogWrite("证书复用：本机 p12 在门户列表，直接复用", category: .signing)
-            return local
+        let active = certs.filter { ($0.expiry ?? .distantFuture) > Date() }
+        let machineNames = active.compactMap { $0.machineName }.joined(separator: "/")
+        LCV22LogWrite("证书复用：门户活跃证书 \(active.count) 张（\(machineNames)）",
+                      category: .signing)
+        // 1) 任一本机 p12 序列号在门户列表
+        for source in p12Sources() {
+            for password in source.passwords {
+                guard let serial = certSerial(p12Data: source.data, password: password),
+                      let listed = active.first(where: {
+                          normalizedSerial($0.serial) == normalizedSerial(serial)
+                      }) else { continue }
+                let identity = LCDevSigningIdentity(
+                    p12Data: source.data, password: password, teamID: team.id)
+                syncToJITLessStorage(identity)
+                if let key = extractPrivateKey(p12Data: source.data, password: password),
+                   let external = SecKeyCopyExternalRepresentation(key, nil) as Data? {
+                    LCKeychain.write(external, account: keyAccount(teamID: team.id))
+                }
+                LCV22LogWrite("证书复用：本机 p12（\(source.name)）序列号在门户列表，直接复用",
+                              category: .signing)
+                _ = listed
+                return (identity, "")
+            }
         }
-        guard let key = loadExistingPrivateKey(teamID: team.id,
-                                               localP12: localIdentity(expectedTeamID: team.id)),
-              let matched = matchingCertificate(privateKey: key, in: certs),
-              (matched.expiry ?? .distantFuture) > Date(),
-              let content = matched.certContent else {
-            LCV22LogWrite("证书复用：本机私钥与门户证书无匹配，不吊销不新申请",
-                          category: .signing, level: .warning)
-            return nil
+        // 2) 全部私钥逐把公钥匹配
+        let keys = collectPrivateKeys(teamID: team.id)
+        LCV22LogWrite("证书复用：本机可用私钥 \(keys.count) 把，p12 来源 \(p12Sources().count) 份",
+                      category: .signing)
+        for key in keys {
+            guard let matched = matchingCertificate(privateKey: key, in: active),
+                  let content = matched.certContent else { continue }
+            let identity = try store(certDER: content, privateKey: key, teamID: team.id)
+            LCV22LogWrite("证书复用：私钥公钥匹配门户证书，已重打包复用", category: .signing)
+            return (identity, "")
         }
-        let identity = try store(certDER: content, privateKey: key, teamID: team.id)
-        LCV22LogWrite("证书复用：持久私钥匹配门户证书，已重打包复用", category: .signing)
-        return identity
+        let reason: String
+        if keys.isEmpty && p12Sources().isEmpty {
+            reason = "本机没有存下任何证书私钥/p12（旧存法镜像可能已随换签名丢失），没法复用云端 \(active.count) 张证书。不会吊销之前的证书；请导入该证书的 p12 备份到「证书」页，或在证书页手动处理。"
+        } else {
+            reason = "本机有私钥/p12，但与云端 \(active.count) 张证书（\(machineNames)）公钥都对不上，没法复用。不会吊销之前的证书（SideStore 的更不会动）；请导入云端证书对应的 p12 备份，或在证书页手动处理。"
+        }
+        LCV22LogWrite("证书复用失败：\(reason)", category: .signing, level: .warning)
+        return (nil, reason)
     }
 
-    /// 只读已有私钥（持久镜像 → 本机 p12 抽取回存），不生成。
-    private static func loadExistingPrivateKey(teamID: String,
-                                               localP12: LCDevSigningIdentity?) -> SecKey? {
-        if let data = LCKeychain.read(account: keyAccount(teamID: teamID)) {
+    /// 本机全部 p12 来源 + 密码多口径（存的密码/空/JITLess
+    /// 随机密码/App Group/UD），密码失步不再误判无私钥。
+    private static func p12Sources() -> [(name: String, data: Data, passwords: [String])] {
+        var passwords: [String] = []
+        func addPass(_ value: String?) {
+            if let value, !passwords.contains(value) { passwords.append(value) }
+        }
+        addPass(LCKeychain.read(account: "host.certificate.password")
+            .flatMap { String(data: $0, encoding: .utf8) })
+        addPass(LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword"))
+        addPass(UserDefaults.standard.string(forKey: "LCCertificatePassword"))
+        addPass(GnoixContainerManager.loadJITLessCertificatePassword())
+        addPass("")
+        var sources: [(String, Data, [String])] = []
+        var seen = Set<Data>()
+        func addSource(_ name: String, _ data: Data?) {
+            guard let data, data.count >= 500, data.first == 0x30,
+                  !seen.contains(data) else { return }
+            seen.insert(data)
+            sources.append((name, data, passwords))
+        }
+        addSource("宿主证书", LCKeychain.read(account: "host.certificate.p12"))
+        addSource("App Group", LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"))
+        addSource("主存储", UserDefaults.standard.data(forKey: "LCCertificateData"))
+        if let prev = GnoixContainerManager.loadPreviousCertificate(),
+           prev.p12Data.count >= 500, prev.p12Data.first == 0x30,
+           !seen.contains(prev.p12Data) {
+            seen.insert(prev.p12Data)
+            sources.append(("备份槽", prev.p12Data, [prev.password] + passwords))
+        }
+        return sources
+    }
+
+    private static func extractPrivateKey(p12Data: Data, password: String) -> SecKey? {
+        guard let identity = try? PKCS12Parser.identity(with: p12Data, password: password)
+        else { return nil }
+        var key: SecKey?
+        guard SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess else { return nil }
+        return key
+    }
+
+    /// 全部已有私钥：各团队 key.* 账户（不只当前团队）+
+    /// 各 p12 抽取（抽到即回存当前团队账户）。不生成新钥。
+    private static func collectPrivateKeys(teamID: String) -> [SecKey] {
+        var keys: [SecKey] = []
+        var seenPublic = Set<Data>()
+        func addKey(_ key: SecKey) {
+            guard let pub = SecKeyCopyPublicKey(key),
+                  let raw = SecKeyCopyExternalRepresentation(pub, nil) as Data?,
+                  !seenPublic.contains(raw) else { return }
+            seenPublic.insert(raw)
+            keys.append(key)
+        }
+        var accounts = LCKeychain.accounts(prefix: "host.certificate.key.")
+        let mine = keyAccount(teamID: teamID)
+        if !accounts.contains(mine) { accounts.insert(mine, at: 0) }
+        for account in accounts {
+            guard let data = LCKeychain.read(account: account) else { continue }
             let attributes: [String: Any] = [
                 kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
                 kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
             ]
             var error: Unmanaged<CFError>?
             if let key = SecKeyCreateWithData(data as CFData, attributes as CFDictionary, &error) {
-                return key
+                addKey(key)
+            } else {
+                LCV22LogWrite("证书复用：账户 \(account) 私钥读不出来（格式不对）",
+                              category: .signing, level: .warning)
             }
         }
-        if let localP12,
-           let identity = try? PKCS12Parser.identity(with: localP12.p12Data,
-                                                     password: localP12.password) {
-            var key: SecKey?
-            if SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess, let key,
-               let external = SecKeyCopyExternalRepresentation(key, nil) as Data? {
-                LCKeychain.write(external, account: keyAccount(teamID: teamID))
-                return key
+        for source in p12Sources() {
+            for password in source.passwords {
+                if let key = extractPrivateKey(p12Data: source.data, password: password) {
+                    addKey(key)
+                    if let external = SecKeyCopyExternalRepresentation(key, nil) as Data?,
+                       LCKeychain.read(account: mine) == nil {
+                        LCKeychain.write(external, account: mine)
+                    }
+                    break
+                }
             }
         }
-        return nil
+        return keys
     }
 
     /// V45: 登录证书自动同步到免 JIT 存储（LCCertificateData

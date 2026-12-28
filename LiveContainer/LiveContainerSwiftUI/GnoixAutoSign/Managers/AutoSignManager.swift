@@ -113,7 +113,7 @@ public final class AutoSignManager: ObservableObject {
     /// 证书复用决策弹窗待呈现标志：前台入口的操作被云端预检拦截时置位，AutoSignView 据此弹出决策页
     @Published public var showingCertReuseDecision: Bool = false
     /// 决策页展示用的拦截信息（云端活跃证书张数 / 最近到期日），来自预检旁路记录
-    @Published public var pendingCertReuseInfo: (count: Int, nearestExpiration: String?)? = nil
+    @Published public var pendingCertReuseInfo: (count: Int, nearestExpiration: String?, reason: String, canRetryReuse: Bool)? = nil
     /// 决策完成后要重试的原操作（内部状态，不发布）
     var pendingCertReuseContext: CertReuseRetryContext? = nil
     /// 重试轮次标志：决策后重试若再次被预检拦截，按普通失败文案收尾、不再弹窗（防死循环），由 consumeCertReuseBlock 消费
@@ -212,7 +212,7 @@ public final class AutoSignManager: ObservableObject {
         } else {
             resolvedContext = context
         }
-        pendingCertReuseInfo = (count: block.count, nearestExpiration: block.nearestExpiration)
+        pendingCertReuseInfo = (count: block.count, nearestExpiration: block.nearestExpiration, reason: block.reason, canRetryReuse: block.canRetryReuse)
         pendingCertReuseContext = resolvedContext
         showingCertReuseDecision = true
         return true
@@ -260,6 +260,17 @@ public final class AutoSignManager: ObservableObject {
                 )
             }
         }
+    }
+
+    /// V59: 复用失败收尾——清弹窗标志与待重试上下文，
+    /// 失败提示只弹一次、绝不带同一个复用按钮再弹
+    /// （V58 死循环：失败不清 showingCertReuseDecision）。
+    public func finishCertReuseDecisionAfterFailure() {
+        cleanupStagedRetryIPA(for: pendingCertReuseContext)
+        pendingCertReuseContext = nil
+        pendingCertReuseInfo = nil
+        showingCertReuseDecision = false
+        certReuseRetrySuppressed = false
     }
 
     /// 决策页「取消」：收起决策页并给出状态文案，不重试

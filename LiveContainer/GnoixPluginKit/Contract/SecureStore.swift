@@ -18,6 +18,16 @@ public enum SecureStore {
     /// 私有 access group 后缀，与 Gnoix.entitlements 中的 $(AppIdentifierPrefix)cn.oily.gnoix.private 对齐。
     public static let privateAccessGroupSuffix = "cn.oily.gnoix.private"
 
+    /// 缝合怪红线：Apple ID 密码永不落盘。原 Gnoix 存密码
+    /// 的键在此源头拦截——写直接清掉存量、读恒 nil，
+    /// 调用方的静默密码重登自然失效、改走重新登录。
+    private static let passwordKeys: Set<String> = [
+        "gnoix_apple_password", "wftv_apple_password",
+    ]
+    private static func isPasswordKey(_ key: String) -> Bool {
+        passwordKeys.contains(key)
+    }
+
     private typealias SecTaskCreateFromSelfFn = @convention(c) (CFAllocator?) -> Unmanaged<CFTypeRef>?
     private typealias SecTaskCopyValueForEntitlementFn = @convention(c) (
         CFTypeRef?,
@@ -219,11 +229,13 @@ public enum SecureStore {
 
     /// 旧版 ABI 兼容签名（返回 Void，外部已编译插件依赖该 Swift mangled symbol，禁止改变签名/返回类型）。
     public static func set(_ value: String?, for key: String) {
+        if isPasswordKey(key) { removeValue(for: key); return }
         _ = setVerified(value, for: key, accessGroup: privateAccessGroup)
     }
 
     /// 显式指定 access group 写入（旧版 ABI 兼容 Void 版本）。
     public static func set(_ value: String?, for key: String, accessGroup: String?) {
+        if isPasswordKey(key) { removeValue(for: key); return }
         _ = setVerified(value, for: key, accessGroup: accessGroup)
     }
 
@@ -235,6 +247,7 @@ public enum SecureStore {
 
     @discardableResult
     public static func setVerified(_ value: String?, for key: String, accessGroup: String?) -> Bool {
+        if isPasswordKey(key) { removeValue(for: key); return true }
         #if targetEnvironment(macCatalyst)
         // Mac Catalyst 版 ad-hoc 签名不一定有可用的 Keychain access group。
         // 文件分支改为 AES-GCM 加密，并使用串行队列保证读改写原子性。
@@ -299,6 +312,13 @@ public enum SecureStore {
     }
 
     public static func value(for key: String, accessGroup: String?) -> String? {
+        if isPasswordKey(key) {
+            // 清存量密码（旧版存过的），读恒 nil。
+            for group in candidateGroups(preferred: privateAccessGroup) {
+                deleteItem(for: key, accessGroup: group)
+            }
+            return nil
+        }
         #if targetEnvironment(macCatalyst)
         return queue.sync {
             fileValues()[key]
