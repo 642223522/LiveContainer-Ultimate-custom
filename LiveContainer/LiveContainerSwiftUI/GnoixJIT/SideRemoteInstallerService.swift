@@ -1128,10 +1128,9 @@ public final class SideRemoteInstallerService {
                     }
                     throw error
                 }
-                if let ffi = error as? FFIError, ffi.isPairVerifyExpiredOrMismatched {
-                    NSLog("[SideRemoteInstaller] 🛑 系统明确挂断 pair-verify (early eof)，配对凭证在系统端已失效，终止盲目重试")
-                    throw ffi
-                }
+                // V65: early eof 只说明这一候选/这一轮被挂断
+                // （代理网关、错端口都会这样），不再全停，
+                // 继续下一轮重扫其它候选。
                 if let ffi = error as? FFIError, ffi.isInvalidService {
                     NSLog("[SideRemoteInstaller] ⚡️ 系统返回 InvalidService（当前 iOS 版本未开放该隧道服务），立即终止盲目重试并降级至兼容通道")
                     throw ffi
@@ -1381,10 +1380,10 @@ public final class SideRemoteInstallerService {
                             self.flagPairingCredentialRejected()
                             throw error
                         }
-                        if let ffi = error as? FFIError, (ffi.isPairVerifyExpiredOrMismatched || ffi.isConnectionResetOrVPNInterference) {
-                            // 端口可达但系统直接掐断握手，说明配对凭证在系统端失效或被 VPN 代理重置，立即中断其它无效端口探测
-                            throw ffi
-                        }
+                        // V65: 首个可达候选 early eof/被重置就全停
+                        // 是真机装不了的根源（流量下代理网关先被
+                        // 探到）。记下错误继续其它 IP/端口与盲扫，
+                        // 全灭才报最后错误。
                     }
                 }
             }

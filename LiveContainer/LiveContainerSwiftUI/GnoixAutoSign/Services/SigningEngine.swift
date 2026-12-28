@@ -158,6 +158,22 @@ public final class SigningEngine {
     /// 返回 CustomCert P12 + 描述文件 + 密码的内存形式（Vault 解密）。
     public func getActiveCustomSigningCredentialsData() -> (p12Data: Data, provisionData: Data, password: String)? {
         migrateLegacyCustomCertIfNeeded()
+        // V65: 证书 tab 与一键通道两套存储此前不互通：tab 里
+        // 有证书、Vault 里没有（绑 Team 存法换签名后 KEK 读
+        // 不到/导入同步静默失败）时一键误报没导入。Vault 缺
+        // 失先从证书 tab 同步回来，同步也失败就直接用 tab
+        // 那份签，不再误报。
+        if GnoixVault.shared.read(purpose: Self.customP12VaultPurpose) == nil
+            || GnoixVault.shared.read(purpose: Self.customProvisionVaultPurpose) == nil {
+            if let cert = LCCertSignKeychain.loadAll().first {
+                _ = try? saveCustomCertificate(
+                    p12Data: cert.p12Data, password: cert.password,
+                    provisionData: cert.provisionData)
+                if GnoixVault.shared.read(purpose: Self.customP12VaultPurpose) == nil {
+                    return (cert.p12Data, cert.provisionData, cert.password)
+                }
+            }
+        }
         guard let p12Data = GnoixVault.shared.read(purpose: Self.customP12VaultPurpose),
               let provisionData = GnoixVault.shared.read(purpose: Self.customProvisionVaultPurpose),
               !p12Data.isEmpty, !provisionData.isEmpty else {
@@ -252,8 +268,12 @@ public final class SigningEngine {
             return cached
         }
         cacheLock.unlock()
-        let value = GnoixVault.shared.exists(purpose: Self.customP12VaultPurpose)
+        var value = GnoixVault.shared.exists(purpose: Self.customP12VaultPurpose)
             && GnoixVault.shared.exists(purpose: Self.customProvisionVaultPurpose)
+        if !value {
+            // V65: Vault 没有但证书 tab 有 = 有证书，同步回来。
+            value = getActiveCustomSigningCredentialsData() != nil
+        }
         cacheLock.lock()
         cachedHasCustomCertificate = value
         cacheLock.unlock()
@@ -407,7 +427,9 @@ public final class SigningEngine {
             return cached
         }
         cacheLock.unlock()
-        guard let data = GnoixVault.shared.read(purpose: Self.customProvisionVaultPurpose) else {
+        // V65: Vault 同步失败时用证书 tab 那份描述文件。
+        guard let data = GnoixVault.shared.read(purpose: Self.customProvisionVaultPurpose)
+            ?? LCCertSignKeychain.loadAll().first?.provisionData else {
             return nil
         }
         var info = parseMobileProvision(data: data)

@@ -177,6 +177,9 @@ enum LCCertSignKeychain {
             ids.append(cert.id)
             writeIndex(ids)
         }
+        // V65: 证书 tab 增删后清一键通道缓存，别缓存着旧的
+        // 「没导入」。
+        SigningEngine.shared.invalidateCertCache()
         return keychainOK
             || LCKeychain.read(account: mirrorAccount(cert.id)) == data
     }
@@ -190,6 +193,10 @@ enum LCCertSignKeychain {
         SecItemDelete(query as CFDictionary)
         LCKeychain.delete(account: mirrorAccount(id))
         writeIndex(mirroredIDs().filter { $0 != id })
+        SigningEngine.shared.invalidateCertCache()
+        if loadAll().isEmpty {
+            SigningEngine.shared.removeCustomCertificate()
+        }
     }
 }
 
@@ -1226,7 +1233,12 @@ final class LCCertSignModel: ObservableObject {
             resultMessage = "文件不存在，可能已被删除"
             return
         }
-        guard let pairing = AutoSignManager.shared.pairingFile else {
+        // V65: 配对现读双槽，不用管理器里可能过期的旧配对
+        // （删了重装/重新配对后旧凭证 early eof）。
+        let pairing = await MainActor.run {
+            LCGnoixJITBridge.currentPairingFile()
+        } ?? AutoSignManager.shared.pairingFile
+        guard let pairing else {
             resultMessage = "安装到桌面失败：还没有配对文件。先到 ID 签名页完成配对。"
             return
         }
@@ -1299,7 +1311,10 @@ final class LCCertSignModel: ObservableObject {
     private func performPendingConsoleInstall() {
         guard let output = pendingConsoleOutput else { return }
         let manager = AutoSignManager.shared
-        guard let pairing = manager.pairingFile else {
+        // V65: 配对现读双槽，旧配对 early eof 不再装不了。
+        let pairing = LCGnoixJITBridge.currentPairingFile()
+            ?? manager.pairingFile
+        guard let pairing else {
             manager.isProcessing = false
             manager.signingCompletedSuccessfully = false
             manager.progress = 0
