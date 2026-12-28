@@ -290,7 +290,9 @@ struct LCStoreAppDetailView: View {
     @StateObject private var downloader = LCStoreDownloader()
     @State private var selectedVersion: LCStoreVersion?
     @State private var expandedVersionID: String?
-    @State private var showingDownloadOptions = false
+    // V72: source has only a download button; after download, prompt save/install/p12.
+    @State private var pendingDownloaded: (fileURL: URL, asset: LCStoreAsset, version: LCStoreVersion)?
+    @State private var showingDownloadedOptions = false
     @State private var working = false
     @State private var errorMessage: String?
     @State private var savedFileURL: URL?
@@ -322,25 +324,35 @@ struct LCStoreAppDetailView: View {
             }
         }
         .confirmationDialog(
-            LCStoreL10n("lc.store.detail.downloadTitle", "下载选项"),
-            isPresented: $showingDownloadOptions,
+            LCStoreL10n("lc.store.detail.downloadedTitle", "下载完成"),
+            isPresented: $showingDownloadedOptions,
             titleVisibility: .visible
         ) {
-            Button(version?.isExtension == true
-                   ? "安装扩展"
-                   : LCStoreDownloadAction.installToContainer.displayName) {
-                Task { await perform(.installToContainer) }
-            }
-            .disabled(version?.isIPA != true && version?.isExtension != true)
-            Button(LCStoreDownloadAction.saveLocally.displayName) {
-                Task { await perform(.saveLocally) }
-            }
-            if version?.isIPA == true {
-                Button(LCStoreDownloadAction.signWithP12.displayName) {
-                    Task { await perform(.signWithP12) }
+            if let pending = pendingDownloaded {
+                if pending.asset.isIPA || pending.asset.isMaybeExtension {
+                    Button(pending.asset.isIPA
+                           ? LCStoreDownloadAction.installToContainer.displayName
+                           : "安装扩展") {
+                        Task { await handleDownloaded(.installToContainer) }
+                    }
+                }
+                Button(LCStoreDownloadAction.saveLocally.displayName) {
+                    Task { await handleDownloaded(.saveLocally) }
+                }
+                if pending.asset.isIPA {
+                    Button(LCStoreDownloadAction.signWithP12.displayName) {
+                        Task { await handleDownloaded(.signWithP12) }
+                    }
                 }
             }
-            Button(LCStoreL10n("lc.store.cancel", "取消"), role: .cancel) {}
+            Button(LCStoreL10n("lc.store.cancel", "取消"), role: .cancel) {
+                if let pending = pendingDownloaded {
+                    try? FileManager.default.removeItem(at: pending.fileURL)
+                }
+                pendingDownloaded = nil
+            }
+        } message: {
+            Text(pendingDownloaded?.asset.name ?? "")
         }
         .alert(LCStoreL10n("lc.store.error.title", "出错了"),
                isPresented: Binding(
@@ -513,15 +525,8 @@ struct LCStoreAppDetailView: View {
                 }
             }
             Spacer()
-            if asset.isIPA || asset.isMaybeExtension {
-                Button("安装") {
-                    Task { await perform(.installToContainer, asset: asset, version: v) }
-                }
-                .buttonStyle(.bordered)
-                .disabled(working || downloader.isDownloading)
-            }
-            Button("保存") {
-                Task { await perform(.saveLocally, asset: asset, version: v) }
+            Button("下载") {
+                Task { await downloadOnly(asset: asset, version: v) }
             }
             .buttonStyle(.bordered)
             .disabled(working || downloader.isDownloading)
@@ -587,11 +592,11 @@ struct LCStoreAppDetailView: View {
                 }
             } else {
                 Button {
-                    showingDownloadOptions = true
+                    Task { await downloadOnly() }
                 } label: {
                     Text(working
                          ? LCStoreL10n("lc.store.detail.working", "处理中…")
-                         : LCStoreL10n("lc.store.detail.get", "获取"))
+                         : LCStoreL10n("lc.store.detail.download", "下载"))
                         .bold()
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 6)
@@ -607,7 +612,9 @@ struct LCStoreAppDetailView: View {
 
     // MARK: 下载动作分发
 
-    private func perform(_ action: LCStoreDownloadAction) async {
+    /// V72: only download first (progress in download bar);
+    /// when done, prompt save / install to container / move to p12.
+    private func downloadOnly() async {
         guard let version else { return }
         let asset = assets(of: version).first(where: { $0.isIPA })
             ?? assets(of: version).first(where: { $0.isExtension })
@@ -616,32 +623,40 @@ struct LCStoreAppDetailView: View {
             errorMessage = "这个版本没有可下载的附件。"
             return
         }
-        await perform(action, asset: asset, version: version)
+        await downloadOnly(asset: asset, version: version)
     }
 
-    private func perform(_ action: LCStoreDownloadAction,
-                         asset: LCStoreAsset,
-                         version: LCStoreVersion) async {
-        guard action.isAvailableInThisBatch else {
-            errorMessage = LCStoreError.p12NotInThisBatch.errorDescription
-            return
-        }
-        if action == .installToContainer, !asset.isIPA, !asset.isMaybeExtension {
-            errorMessage = "只有 .ipa/.tipa 附件能安装到容器、扩展附件能装进扩展系统，其它文件请保存。"
-            return
-        }
+    private func downloadOnly(asset: LCStoreAsset,
+                              version: LCStoreVersion) async {
         working = true
         defer { working = false }
         do {
             let fileURL = try await downloader.download(
                 from: asset.downloadURL, fileName: asset.name)
-            // 有校验值就必须验，验不过不安装、也不存
             try LCStoreViewModel.verifyChecksum(
                 fileURL: fileURL, expectedSHA256: asset.sha256)
+            pendingDownloaded = (fileURL, asset, version)
+            showingDownloadedOptions = true
+        } catch {
+            if (error as NSError).code != NSURLErrorCancelled {
+                errorMessage = error.localizedDescription
+            }
+        }
+        downloader.reset()
+    }
 
+    /// Action chosen after download finished; uses downloaded file.
+    private func handleDownloaded(_ action: LCStoreDownloadAction) async {
+        guard let pending = pendingDownloaded else { return }
+        pendingDownloaded = nil
+        let fileURL = pending.fileURL
+        let asset = pending.asset
+        let version = pending.version
+        working = true
+        defer { working = false }
+        do {
             switch action {
             case .installToContainer where asset.isMaybeExtension && !asset.isIPA:
-                // V35: 扩展附件装进扩展系统，不是客人 App
                 installExtensionFile(fileURL, replace: false)
             case .installToContainer:
                 guard let installer else { throw LCStoreError.installerNotWired }
@@ -650,8 +665,6 @@ struct LCStoreAppDetailView: View {
                 savedFileURL = try saveToLocalDownloads(fileURL, fileName: asset.name)
                 showingShareSheet = true
             case .signWithP12:
-                // V53: 移到 p12 证书 tab 待签项目并切过去。
-                // 直接落待签目录+项目表，不靠通知时序。
                 let dir = FileManager.default.urls(
                     for: .documentDirectory, in: .userDomainMask)[0]
                     .appendingPathComponent("LCCertSignProjects",
@@ -676,11 +689,8 @@ struct LCStoreAppDetailView: View {
                 }
             }
         } catch {
-            if (error as NSError).code != NSURLErrorCancelled {
-                errorMessage = error.localizedDescription
-            }
+            errorMessage = error.localizedDescription
         }
-        downloader.reset()
     }
 
     /// V35: 下载好的扩展文件走扩展导入流程；重复 id 弹覆盖确认。
