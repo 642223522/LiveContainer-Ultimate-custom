@@ -1240,6 +1240,23 @@ final class LCCertSignModel: ObservableObject {
             return
         }
         pendingConsoleOutput = output
+        // V68: 只让已有控制台正常出来（V67 这里从未
+        // 打开它，只弹多余的第二个窗）；p12 安装链
+        // 本身零改动，下面 startInstall 照旧。
+        resultMessage = nil
+        let manager = AutoSignManager.shared
+        let name = output.appName.isEmpty
+            ? output.fileName : output.appName
+        manager.currentSigningAppName = name
+        manager.signingLogs = []
+        manager.isProcessing = false
+        manager.signingCompletedSuccessfully = true
+        manager.progress = 1.0
+        manager.lastSignedPackageURL = url
+        manager.logSigning(">>> 已签名包 OTA 直装写入桌面：\(output.bundleID)，系统弹窗点安装")
+        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
+            consoleModal = .signingConsole(appName: name)
+        }
         LCOtaInstaller.shared.startInstall(
             ipaURL: url,
             bundleID: output.bundleID,
@@ -1312,7 +1329,6 @@ final class LCCertSignModel: ObservableObject {
 
 struct LCCertSignView: View {
     @StateObject private var model = LCCertSignModel()
-    @ObservedObject private var otaInstaller = LCOtaInstaller.shared
     @EnvironmentObject private var sharedModel: SharedModel
     @State private var choosingIPA = false
 
@@ -1441,14 +1457,6 @@ struct LCCertSignView: View {
                 )
                 .zIndex(996)
                 .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
-        }
-        .overlay {
-            // V67: p12 OTA 小窗控制台，不弹大白页。
-            if otaInstaller.isPresenting {
-                LCOtaConsoleOverlay()
-                    .zIndex(998)
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }
         }
     }

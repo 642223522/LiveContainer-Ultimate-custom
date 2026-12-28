@@ -191,13 +191,25 @@ extension AutoSignManager {
                 logSigning(">>> ❌ \(msg)")
                 return (false, nil, msg)
             }
-            let channel = LoopbackVPNManager.shared.assessInstallChannel(for: pairing)
-            if !channel.ready {
-                isProcessing = false
-                progress = 0.0
-                statusMessage = channel.message
-                logSigning(">>> ❌ \(channel.message)")
-                return (false, nil, channel.message)
+            // V68 流量 ID 签名隧道识别：已有持有连接活着
+            // （飞行建立关飞行保住/LocalDevVPN 已连）即
+            // 通道就绪，不再新建探测 10.7.0.1——蜂窝下
+            // iOS 不接受回环新连接，新探必失败，会把活
+            // 隧道误判未开启（没识别隧道根因）。无持有
+            // 连接才走原通道评估。只改 ID 签名安装门禁，
+            // JIT 代码/入口/⚡️检测零改动。
+            if SideRemoteInstallerService.shared
+                .hasHeldConnection {
+                logSigning(">>> 已识别持有隧道连接，通道就绪（不新建探测）")
+            } else {
+                let channel = LoopbackVPNManager.shared.assessInstallChannel(for: pairing)
+                if !channel.ready {
+                    isProcessing = false
+                    progress = 0.0
+                    statusMessage = channel.message
+                    logSigning(">>> ❌ \(channel.message)")
+                    return (false, nil, channel.message)
+                }
             }
         }
 
@@ -2118,7 +2130,10 @@ extension AutoSignManager {
                 // 检测到非 10.7 专用回环的第三方代理 VPN (如小火箭、Clash、Surge、Loon 等)
                 warning = "检测到第三方 VPN 正在运行（\(utunInfo.interfaceName ?? "utun") / \(ip)），可能会抢占 10.7.0.1 回环通道；若安装失败，请切换为 LocalDevVPN / WireGuard。"
             }
-        } else if CellularNetworkChecker.shared.isNoWiFi && !LoopbackVPNManager.shared.is10_7_LoopbackActive {
+        } else if CellularNetworkChecker.shared.isNoWiFi
+                    && !SideRemoteInstallerService.shared.hasHeldConnection
+                    && !LoopbackVPNManager.shared.is10_7_LoopbackActive {
+            // V68: 持有连接活着即隧道已识别，不误报未开启。
             warning = "当前处于蜂窝网络且未开启 10.7.0.1 回环 VPN，若隧道连接失败，请开启 LocalDevVPN / WireGuard 或连接 Wi-Fi 后重试。"
         }
 

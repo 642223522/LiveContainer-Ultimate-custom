@@ -55,7 +55,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var lastSignRoute: SigningRoute = .appleID
     // V52: ID 签名安装全走 Gnoix AutoSign 原链（居中弹窗+签名控制台）。
     @ObservedObject private var autoSign = AutoSignManager.shared
-    @ObservedObject private var otaInstaller = LCOtaInstaller.shared
     @State var gnoixModal: CustomModalType? = nil
     @State var errorShow = false
     @State var errorInfo = ""
@@ -573,10 +572,27 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // V58: p12 一键直接装，不走流量回环流程（真机
             // 验通控制台飞行也能装）；只有 ID 签名走蜂窝引导。
             if route == .appleID {
-                guard await LCCellularGuide.shared.prepareIfNeeded(
-                    action: action) else {
-                    idSignMessage = "已取消\(action)（蜂窝模式引导未完成）。"
-                    return
+                // V68 流量 ID 签名隧道识别（只改 ID 入口，
+                // JIT 入口/⚡️检测零改动）：隧道真连上算识别
+                // ——已有持有连接活着（LocalDevVPN 已连/
+                // 飞行建立后保住）直接继续原任务，不再逼走
+                // 飞行三步（SideStore 口径，只认已建立连接
+                // 存活，绝不新建探测判隧道）。
+                if SideRemoteInstallerService.shared
+                    .hasHeldConnection {
+                    LCV22LogWrite(
+                        "流量 ID 签名：已识别持有隧道连接，直接继续\(action)",
+                        category: .jit)
+                } else {
+                    // 等选包器收起再弹蜂窝确认小窗，免得小窗
+                    // 被正在 dismiss 的选包器吞掉没识别。
+                    try? await Task.sleep(
+                        nanoseconds: 600_000_000)
+                    guard await LCCellularGuide.shared
+                        .prepareIfNeeded(action: action) else {
+                        idSignMessage = "已取消\(action)（蜂窝模式引导未完成）。"
+                        return
+                    }
                 }
             }
             LCGnoixSessionBridge.syncFromHostSign()
@@ -1119,14 +1135,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .sheet(isPresented: $showExtensions) { LCExtensionsView() }
         .sheet(isPresented: $categoryManagePresent) { LCCategoryManageView() }
         .sheet(isPresented: $showJIT) { NavigationView { LCV22JITPageView() } }
-        .overlay {
-            // V67: p12 OTA 小窗控制台，不弹大白页。
-            if otaInstaller.isPresenting {
-                LCOtaConsoleOverlay()
-                    .zIndex(998)
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
-        }
 
     }
     
