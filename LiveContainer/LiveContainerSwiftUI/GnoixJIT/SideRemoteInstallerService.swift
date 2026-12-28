@@ -1391,8 +1391,21 @@ public final class SideRemoteInstallerService {
             
             // 1.5 核心自愈：仅当 Bonjour 完全未发现任何可用端口时，才尝试本地动态端口盲扫自愈；
             // 若 Bonjour 已经发现有效端口，严禁向无关随机端口发起连接，杜绝 Rust 阻塞卡死！
-            if !stopRemoteForLockdownFallback && !isNoWiFi && RemotePairingPortDiscoverer.shared.allDiscoveredPorts.isEmpty {
-                for ip in candidateIPs where ip != "127.0.0.1" {
+            // V63: 飞行/流量无 Wi-Fi 时没有 Bonjour 发现，
+            // 保存端口失效即隧道连接失败（真机 V62）：
+            // 候选端口全灭后同样对回环/utun 候选做动态
+            // 端口盲扫自愈，不再只限 Wi-Fi。
+            if !stopRemoteForLockdownFallback
+                && (isNoWiFi
+                    || RemotePairingPortDiscoverer.shared
+                        .allDiscoveredPorts.isEmpty) {
+                // V63: 无 Wi-Fi 只扫前三个候选（10.7.0.1/
+                // utun 网关优先），不向代理远端网关盲扫。
+                let scanIPs = isNoWiFi
+                    ? Array(candidateIPs
+                        .filter { $0 != "127.0.0.1" }.prefix(3))
+                    : candidateIPs.filter { $0 != "127.0.0.1" }
+                for ip in scanIPs {
                     if stopRemoteForLockdownFallback { break }
                     let scannedPorts = scanLocalDynamicRemotePairingPorts(on: ip, excluding: triedPorts, maxResults: 5)
                     for port in scannedPorts {

@@ -264,6 +264,14 @@ enum LCKeychain {
                 NSLog("[LCKeychain] account=%@ 旧版镜像恢复", account)
             }
         }
+        // V63: 配对槽（pairing.*）读纯读，回到 V58 形态：
+        // 隧道建连时读配对绝不触发绑 Team 主存迁移/回写
+        // （Vault/SecureStore 写），只按钥匙串+三路镜像
+        // 择新返回；绑 Team 存法保留给证书/会话，配对
+        // 写入仍同写全部存储。
+        if account.hasPrefix("pairing.") {
+            return chosen
+        }
         // V62: 绑 Team 主存与旧镜像择新。主存更新用主存
         // 并回写镜像；镜像更新（迁移/主存随换 Team 读不到）
         // 用镜像并回写主存验证切换，旧镜像绝不删除。

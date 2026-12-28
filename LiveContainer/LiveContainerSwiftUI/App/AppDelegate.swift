@@ -2,6 +2,7 @@ import UIKit
 import SwiftUI
 import Intents
 import GnoixPluginKit
+import Network
 
 @objc class AppDelegate: UIResponder, UIApplicationDelegate {
         
@@ -15,10 +16,23 @@ import GnoixPluginKit
         // （序列号不在门户列表），死证书明说并清死配对。
         DispatchQueue.global(qos: .userInitiated).async {
             _ = LCCertProvisioner.healCertificateStorage()
-            Task {
-                _ = await LCCertProvisioner
-                    .verifyCertificateLivenessIfLoggedIn()
+            // V63: 联网死活校验只在真有网时跑且延后，
+            // 飞行/无网启动绝不发网络请求、不与隧道装机
+            // 抢通道（V62 流量飞行隧道连接失败后收紧）。
+            let monitor = NWPathMonitor()
+            monitor.pathUpdateHandler = { path in
+                monitor.cancel()
+                guard path.status == .satisfied else { return }
+                DispatchQueue.global(qos: .utility)
+                    .asyncAfter(deadline: .now() + 8) {
+                        Task {
+                            _ = await LCCertProvisioner
+                                .verifyCertificateLivenessIfLoggedIn()
+                        }
+                    }
             }
+            monitor.start(queue: DispatchQueue(
+                label: "LCV63.liveness.path"))
         }
         // V31: 三合一保活恢复 — sync silent-audio keep-alive with the
         // saved preference.

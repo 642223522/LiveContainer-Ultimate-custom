@@ -765,8 +765,23 @@ final class LCCellularGuide: ObservableObject {
         //    49152 RSD），探通的 socket 先留着。
         var probed: (host: String, port: Int, fd: Int32)?
         var failures: [String] = []
+        // V63: 探测端口带上 Bonjour 发现/历史成功端口，
+        // RSD 动态端口不在 49152 时飞行步也能探通。
+        var probePorts = [62078]
+        for p in RemotePairingPortDiscoverer.shared
+            .allDiscoveredPorts where p > 0
+            && !probePorts.contains(Int(p)) {
+            probePorts.append(Int(p))
+        }
+        let savedProbePort = UserDefaults.standard
+            .integer(forKey: "DiscoveredRemotePairingPort")
+        if savedProbePort > 0,
+           !probePorts.contains(savedProbePort) {
+            probePorts.append(savedProbePort)
+        }
+        if !probePorts.contains(49152) { probePorts.append(49152) }
         for host in Self.candidateHosts() {
-            for port in [62078, 49152] {
+            for port in probePorts {
                 let result = await Task.detached(priority: .userInitiated) {
                     Self.connectSocket(host: host, port: port,
                                        timeoutSeconds: 1.0)
