@@ -421,6 +421,14 @@ class LCAppModel: ObservableObject, Hashable {
     }
     
     func signApp(force: Bool = false) async throws {
+        // V60: 签客人前先自愈证书存储；Team 不符明说引导
+        // 重新同步，不再报含糊的 latestCertificateInvalidErr。
+        var force = force
+        if !appInfo.dontSign, LCSharedUtils.certificatePassword() != nil {
+            let heal = LCCertProvisioner.healCertificateStorage()
+            if heal.state != "ok" { throw heal.message }
+            if heal.changed { force = true }
+        }
         var signError : String? = nil
         var signSuccess = false
         defer {

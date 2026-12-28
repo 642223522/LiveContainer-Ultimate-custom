@@ -11,6 +11,13 @@ extension LCUtils {
     public static let appGroupUserDefault = UserDefaults.init(suiteName: LCSharedUtils.appGroupID()) ?? UserDefaults.standard
     
     public static func signTweaks(tweakFolderUrl: URL, force : Bool = false, progressHandler : ((Progress) -> Void)? = nil) async throws {
+        // V60: 插件签名失效自动重签——先自愈证书（配对/
+        // Team 校验、回写全部存储）；证书被自愈换回时强制
+        // 重签全部插件，签名无效的插件本来就会被重签。
+        var force = force
+        let heal = LCCertProvisioner.healCertificateStorage()
+        if heal.state == "mismatch" { throw heal.message }
+        if heal.changed { force = true }
         guard LCSharedUtils.certificatePassword() != nil else {
             return
         }

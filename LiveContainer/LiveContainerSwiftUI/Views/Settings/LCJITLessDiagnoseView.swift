@@ -298,6 +298,12 @@ struct LCJITLessDiagnoseView : View {
                     
                 }
                                 
+                if let healMessage = UserDefaults.standard.string(forKey: "LCCertHealMessage") {
+                    Section {
+                        Text(healMessage)
+                            .foregroundStyle(healMessage.hasPrefix("证书正常") || healMessage.hasPrefix("证书已自愈") ? .green : .red)
+                    }
+                }
                 Section {
                     Button {
                         testJITLessMode()
@@ -348,7 +354,9 @@ struct LCJITLessDiagnoseView : View {
     }
     
     func onAppear() {
-        
+        // V60: 诊断前先自愈证书存储，结论与客人/插件
+        // 实际签名口径一致；Team 不符在下方明说。
+        _ = LCCertProvisioner.healCertificateStorage()
         let task = SecTaskCreateFromSelf(nil)
         guard let value = SecTaskCopyValueForEntitlement(task, "com.apple.developer.team-identifier" as CFString, nil), let teamId = value.takeRetainedValue() as? String else {
             errorInfo = "Failed to read com.apple.developer.team-identifier"

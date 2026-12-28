@@ -255,12 +255,122 @@ enum LCCertProvisioner {
     /// V45: 登录证书自动同步到免 JIT 存储（LCCertificateData
     /// 一套），免 JIT 模式直接识别同一张，不用再手动导入。
     static func syncToJITLessStorage(_ identity: LCDevSigningIdentity) {
-        LCKeychain.write(identity.p12Data, account: "host.certificate.p12")
-        LCKeychain.write(Data(identity.password.utf8), account: "host.certificate.password")
-        LCUtils.appGroupUserDefault.set(identity.p12Data, forKey: "LCCertificateData")
-        LCUtils.appGroupUserDefault.set(identity.password, forKey: "LCCertificatePassword")
+        writeAllCertificateStores(p12Data: identity.p12Data,
+                                  password: identity.password)
+    }
+
+    /// V60: 证书 p12+密码成对写全部存储（App Group 免
+    /// JIT 一套、主存储、LCKeychain/Vault+沙盒镜像）。
+    /// V59 前各入口只写其中一两套，覆盖/换 Team 后失步：
+    /// 诊断页证书有效、客人/插件却拿另一套签名而失效。
+    static func writeAllCertificateStores(p12Data: Data, password: String) {
+        // 旧对与新对不同先留备份槽，任一存活可恢复。
+        if let old = LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"),
+           old != p12Data {
+            LCUtils.appGroupUserDefault.set(old, forKey: "LCCertificateDataPrev")
+            LCUtils.appGroupUserDefault.set(
+                LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword") ?? "",
+                forKey: "LCCertificatePasswordPrev")
+        }
+        LCKeychain.write(p12Data, account: "host.certificate.p12")
+        LCKeychain.write(Data(password.utf8), account: "host.certificate.password")
+        LCUtils.appGroupUserDefault.set(p12Data, forKey: "LCCertificateData")
+        LCUtils.appGroupUserDefault.set(password, forKey: "LCCertificatePassword")
         LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
+        UserDefaults.standard.set(p12Data, forKey: "LCCertificateData")
+        UserDefaults.standard.set(password, forKey: "LCCertificatePassword")
         UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
+    }
+
+    /// V60 证书自愈结果：ok=已配对且与宿主 Team 一致；
+    /// mismatch=有有效证书但 Team 与宿主不一致（明说引导
+    /// 重新同步，绝不静默拿它签客人/插件）；missing=无
+    /// 任一可用配对。changed=本次回写改了现行存储。
+    struct CertHealResult {
+        var state: String  // ok / mismatch / missing
+        var message: String
+        var changed: Bool
+    }
+
+    /// 全来源收集 p12×密码逐对校验（能解出 Team 才算
+    /// 配对），优先宿主 Team 的一对恢复并回写全部存储；
+    /// 只有异 Team 有效对时保持各存储一致但明说不符，
+    /// 引导重新登录同步/导入与宿主同 Team 的 p12。
+    /// 绝不吊销任何证书。
+    @discardableResult
+    static func healCertificateStorage() -> CertHealResult {
+        let hostTeam = LCSharedUtils.teamIdentifier()
+        var passwords: [String] = []
+        func addPass(_ v: String?) {
+            if let v, !passwords.contains(v) { passwords.append(v) }
+        }
+        addPass(LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword"))
+        addPass(UserDefaults.standard.string(forKey: "LCCertificatePassword"))
+        addPass(LCKeychain.read(account: "host.certificate.password")
+            .flatMap { String(data: $0, encoding: .utf8) })
+        addPass(LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePasswordPrev"))
+        addPass("")
+        var datas: [(String, Data)] = []
+        var seen = Set<Data>()
+        func addData(_ name: String, _ d: Data?) {
+            guard let d, d.count >= 500, d.first == 0x30,
+                  !seen.contains(d) else { return }
+            seen.insert(d); datas.append((name, d))
+        }
+        addData("App Group", LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"))
+        addData("主存储", UserDefaults.standard.data(forKey: "LCCertificateData"))
+        addData("宿主证书", LCKeychain.read(account: "host.certificate.p12"))
+        addData("备份槽", LCUtils.appGroupUserDefault.data(forKey: "LCCertificateDataPrev"))
+        if let prev = GnoixContainerManager.loadPreviousCertificate() {
+            addPass(prev.password)
+            addData("备份槽2", prev.p12Data)
+        }
+        var valid: [(source: String, data: Data, password: String, team: String)] = []
+        for (name, data) in datas {
+            for password in passwords {
+                if let team = LCUtils.getCertTeamId(withKeyData: data, password: password) {
+                    valid.append((name, data, password, team))
+                    break
+                }
+            }
+        }
+        let currentData = LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData")
+        let currentPass = LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword")
+        func finish(_ r: CertHealResult) -> CertHealResult {
+            UserDefaults.standard.set(r.message, forKey: "LCCertHealMessage")
+            LCV22LogWrite("证书自愈：\(r.message)", category: .signing,
+                          level: r.state == "ok" ? .info : .warning)
+            return r
+        }
+        if let hostTeam,
+           let match = valid.first(where: { $0.team == hostTeam }) {
+            let changed = currentData != match.data || currentPass != match.password
+                || UserDefaults.standard.data(forKey: "LCCertificateData") != match.data
+                || LCKeychain.read(account: "host.certificate.p12") != match.data
+            if changed {
+                writeAllCertificateStores(p12Data: match.data, password: match.password)
+            }
+            return finish(CertHealResult(
+                state: "ok",
+                message: changed
+                    ? "证书已自愈：从\(match.source)恢复与宿主同 Team 的证书并回写全部存储，客人/插件将自动重签。"
+                    : "证书正常：与宿主同 Team，各存储一致。",
+                changed: changed))
+        }
+        if let any = valid.first {
+            let changed = currentData != any.data || currentPass != any.password
+            if changed {
+                writeAllCertificateStores(p12Data: any.data, password: any.password)
+            }
+            return finish(CertHealResult(
+                state: "mismatch",
+                message: "证书 Team（\(any.team)）与宿主签名 Team（\(hostTeam ?? "未知")）不一致：拿它签客人/插件必然失效。不会吊销任何证书；请重新登录同步证书，或在「证书」页导入与宿主同 Team 的 p12，或用该证书重新覆盖安装宿主。",
+                changed: changed))
+        }
+        return finish(CertHealResult(
+            state: "missing",
+            message: "本机没有可用的证书配对（p12 与密码对不上或已丢失）：请重新登录同步证书，或在「证书」页导入 p12。不会吊销任何证书。",
+            changed: false))
     }
 
     /// 登出清生成的私钥（按前缀枚举钥匙串条目）。
@@ -384,12 +494,7 @@ enum LCCertProvisioner {
         guard LCUtils.getCertTeamId(withKeyData: p12, password: "") == teamID else {
             throw LCHostSignError.server("新证书打包后校验不过（团队对不上），没写入签名存储")
         }
-        LCKeychain.write(p12, account: "host.certificate.p12")
-        LCKeychain.write(Data(), account: "host.certificate.password")
-        LCUtils.appGroupUserDefault.set(p12, forKey: "LCCertificateData")
-        LCUtils.appGroupUserDefault.set("", forKey: "LCCertificatePassword")
-        LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
-        UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
+        writeAllCertificateStores(p12Data: p12, password: "")
         let mirrored = LCKeychain.read(account: "host.certificate.p12") == p12
         LCV22LogWrite("证书确保：p12 已存签名存储，镜像回读 \(mirrored ? "一致" : "不一致")",
                       category: .signing, level: mirrored ? .info : .warning)

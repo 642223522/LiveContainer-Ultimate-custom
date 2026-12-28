@@ -345,15 +345,10 @@ struct LCSettingsView: View {
             return
         }
 
-        LCUtils.appGroupUserDefault.set(certificateData, forKey: "LCCertificateData")
-        LCUtils.appGroupUserDefault.set(certificatePassword, forKey: "LCCertificatePassword")
-        LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
-        // V43: 同步钥匙串两键，与证书页导入同一口径，免得两处存储不一致。
-        LCKeychain.write(certificateData, account: "host.certificate.p12")
-        LCKeychain.write(Data(certificatePassword.utf8), account: "host.certificate.password")
+        // V60: 成对写全部存储（含主存储），不再失步。
+        LCCertProvisioner.writeAllCertificateStores(
+            p12Data: certificateData, password: certificatePassword)
         certificateDataFound = true
-
-        UserDefaults.standard.set(LCSharedUtils.appGroupID(), forKey: "LCAppGroupID")
     }
     
     func importCertificateFromSideStore() async {
@@ -427,12 +422,8 @@ struct LCSettingsView: View {
         await UIApplication.shared.open(url)
     }
     func onSideStoreCertificateCallback(certificateData: Data, password: String) {
-        LCUtils.appGroupUserDefault.set(certificateData, forKey: "LCCertificateData")
-        LCUtils.appGroupUserDefault.set(password, forKey: "LCCertificatePassword")
-        LCUtils.appGroupUserDefault.set(NSDate.now, forKey: "LCCertificateUpdateDate")
-        // V43: 同步钥匙串两键，与证书页导入同一口径，免得两处存储不一致。
-        LCKeychain.write(certificateData, account: "host.certificate.p12")
-        LCKeychain.write(Data(password.utf8), account: "host.certificate.password")
+        LCCertProvisioner.writeAllCertificateStores(
+            p12Data: certificateData, password: password)
         certificateDataFound = true
     }
     

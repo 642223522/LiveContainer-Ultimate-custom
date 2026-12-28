@@ -72,16 +72,18 @@ public final class GnoixVault {
             NSLog("[GnoixVault] ⚠️ Keychain 锁定（errSecInteractionNotAllowed），拒绝判定 KEK 不存在或重新生成")
             throw VaultError.keyUnavailable
         }
-        // V59: KEK 照原版只存 SecureStore（咱们 V56 加的
-        // 三路镜像已随旧存法删除）。仅一次性迁移：SecureStore
-        // 无 KEK 时直读旧沙盒/App Group 镜像里的 vault.kek，
-        // 搬进 SecureStore 后删旧镜像，不再双写。
+        // V60 紧急修：V59 迁移在回读验证前就删沙盒/App
+        // Group KEK 镜像，SecureStore 写失败（换 Team 私有
+        // 组未授权）即 KEK 永久丢失、Vault 密文全废。V60：
+        // KEK 每次载入/生成都回写沙盒+App Group 存活镜像，
+        // 迁移绝不先删，任一存活即恢复。
         var existing = SecureStore.value(for: kekKey)
         if existing == nil, let migrated = Self.migrateLegacyKEK() {
             existing = migrated
         }
         if let b64 = existing {
             if let data = Data(base64Encoded: b64), data.count == 32 {
+                Self.mirrorKEK(b64)
                 let key = SymmetricKey(data: data)
                 cachedKey = key
                 return key
@@ -107,14 +109,35 @@ public final class GnoixVault {
             NSLog("[GnoixVault] ⚠️ KEK 写入 Keychain 回读验证失败")
             throw VaultError.keyUnavailable
         }
+        Self.mirrorKEK(b64)
         let key = SymmetricKey(data: data)
         cachedKey = key
         NSLog("[GnoixVault] 🔐 已生成并验证新的 Vault KEK")
         return key
     }
 
-    /// 一次性迁移旧镜像 KEK（沙盒文件 → App Group），
-    /// 成功写 SecureStore 并回读后删旧镜像。
+    /// V60: KEK 存活镜像（沙盒信封 + App Group），覆盖
+    /// 安装/换 Team 后 SecureStore 读不到时从这里恢复。
+    private static func mirrorKEK(_ b64: String) {
+        struct Env: Codable { var t: TimeInterval; var d: Data }
+        guard let raw = try? JSONEncoder().encode(
+            Env(t: Date().timeIntervalSince1970, d: Data(b64.utf8)))
+        else { return }
+        if let base = FileManager.default.urls(
+            for: .applicationSupportDirectory, in: .userDomainMask).first {
+            let dir = base.appendingPathComponent("LCKeychainMirror", isDirectory: true)
+            try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+            let url = dir.appendingPathComponent("vault.kek.bin")
+            try? raw.write(to: url, options: [.atomic])
+            try? FileManager.default.setAttributes(
+                [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
+                 .posixPermissions: 0o600], ofItemAtPath: url.path)
+        }
+        LCUtils.appGroupUserDefault.set(raw, forKey: "LCKeychainMirror.vault.kek")
+    }
+
+    /// 从存活镜像恢复 KEK（沙盒文件 → App Group）：
+    /// 写 SecureStore 并回读验证，镜像保留不删（V60）。
     private static func migrateLegacyKEK() -> String? {
         struct Env: Codable { var t: TimeInterval; var d: Data }
         func decode(_ raw: Data) -> Data {
@@ -128,20 +151,23 @@ public final class GnoixVault {
             let url = base.appendingPathComponent(
                 "LCKeychainMirror/vault.kek.bin")
             raw = (try? Data(contentsOf: url)).map(decode)
-            if raw != nil { try? FileManager.default.removeItem(at: url) }
         }
         if raw == nil {
             raw = LCUtils.appGroupUserDefault.data(
                 forKey: "LCKeychainMirror.vault.kek").map(decode)
         }
-        LCUtils.appGroupUserDefault.removeObject(
-            forKey: "LCKeychainMirror.vault.kek")
         guard let raw, let b64 = String(data: raw, encoding: .utf8),
-              Data(base64Encoded: b64)?.count == 32,
-              SecureStore.setVerified(b64, for: "gnoix_vault_kek_v1"),
-              SecureStore.value(for: "gnoix_vault_kek_v1") == b64
+              Data(base64Encoded: b64)?.count == 32
         else { return nil }
-        NSLog("[GnoixVault] KEK 已从旧镜像一次性迁移进 SecureStore，旧镜像已删")
+        // SecureStore 写不进也不丢：镜像还在，本次直接用
+        // 镜像 KEK 解密，下次再试回写。
+        if SecureStore.setVerified(b64, for: "gnoix_vault_kek_v1"),
+           SecureStore.value(for: "gnoix_vault_kek_v1") == b64 {
+            NSLog("[GnoixVault] KEK 已从存活镜像恢复并回写 SecureStore")
+        } else {
+            NSLog("[GnoixVault] ⚠️ KEK 从存活镜像恢复，SecureStore 回写失败，镜像保留")
+        }
+        mirrorKEK(b64)
         return b64
     }
 

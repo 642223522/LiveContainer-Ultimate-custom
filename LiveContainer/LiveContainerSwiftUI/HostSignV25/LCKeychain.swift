@@ -1,14 +1,16 @@
-// LCKeychain.swift — 缝合怪 V59
+// LCKeychain.swift — 缝合怪 V60
 // 登录状态/密钥存储直接搬 SideStore/Gnoix 那一块（归属
 // oilycn/Gnoix，AGPL-3.0，界面无该字样）：SecureStore
 // （宿主私有 access group 候选组、AfterFirstUnlockThis
 // DeviceOnly、旧组懒迁移）+ GnoixVault（AES-256-GCM
 // 沙盒密文记录、KEK 存 SecureStore、回读校验、commit
 // 标记），与 GrandSlam 长效票据/证书同一套存法。
-// 咱们旧存法（三路镜像：钥匙串+App Group+沙盒文件信封
-// 择新）已删除：只保留一次性迁移读——旧值读到即写入
-// Vault 并回读验证，验证通过后删旧镜像（App Group 键/
-// 沙盒镜像文件/旧钥匙串条目），不再双写、不再择新。
+// V60 紧急修：V59 一次性迁移后删旧镜像是单点故障——
+// KEK 随换 Team 读不到/被新生成覆盖时 Vault 密文全废，
+// 旧镜像又已删，证书 p12/密码/私钥无处恢复，客人应用
+// 与插件签名全失效。V60 恢复沙盒文件存活镜像：每次写
+// Vault 的同时写沙盒信封镜像，读任一存活即恢复并回写
+// 其余存储，绝不再删存活镜像（只有显式 delete 才删）。
 // 密码永不落盘：SecureStore 已在源头拦截密码键（见
 // GnoixPluginKit/SecureStore.swift），本层也不存密码。
 // account 名单（仅名字、无内容）存 UserDefaults 供
@@ -64,11 +66,13 @@ enum LCKeychain {
 
     static func write(_ data: Data, account: String) {
         indexAdd(account)
+        // V60: 沙盒存活镜像先落盘（覆盖安装必保留、不随
+        // Team 变），Vault/钥匙串任一失效都能从这里恢复。
+        writeSandboxMirror(data, account: account)
         do {
             try GnoixVault.shared.store(purpose: purpose(account), data: data)
             if GnoixVault.shared.read(purpose: purpose(account)) == data {
                 SecureStore.removeValue(for: fallbackKey(account))
-                deleteLegacy(account: account)
                 return
             }
             NSLog("[LCKeychain] Vault 回读不一致 account=%@，落 SecureStore 兜底", account)
@@ -85,26 +89,48 @@ enum LCKeychain {
     static func read(account: String) -> Data? {
         if let data = GnoixVault.shared.read(purpose: purpose(account)) {
             indexAdd(account)
+            // V60 自愈：Vault 存活但沙盒镜像缺失/不一致时回写。
+            if readSandboxMirror(account) != data {
+                writeSandboxMirror(data, account: account)
+            }
             return data
         }
         if let raw = SecureStore.value(for: fallbackKey(account)),
            raw.hasPrefix("b64:"),
            let data = Data(base64Encoded: String(raw.dropFirst(4))) {
             indexAdd(account)
+            write(data, account: account)
             return data
         }
-        // 一次性迁移：旧三路镜像读到即搬进 Vault，
-        // 回读验证通过后删旧存法，不再回头读旧路。
+        // V60: Vault/兜底都读不到（KEK 换 Team 失效等）时
+        // 从沙盒/App Group/旧钥匙串任一存活来源恢复并回写
+        // 全部存储；绝不删存活镜像。
         if let legacy = readLegacy(account: account) {
-            NSLog("[LCKeychain] account=%@ 旧镜像迁移进 Vault", account)
+            NSLog("[LCKeychain] account=%@ 存活镜像恢复并回写", account)
             write(legacy, account: account)
-            if GnoixVault.shared.read(purpose: purpose(account)) == legacy
-                || SecureStore.value(for: fallbackKey(account)) != nil {
-                deleteLegacy(account: account)
-            }
             return legacy
         }
         return nil
+    }
+
+    // MARK: V60 沙盒存活镜像
+    private static func writeSandboxMirror(_ data: Data, account: String) {
+        guard let dir = legacySandboxMirrorDir,
+              let url = legacySandboxURL(account) else { return }
+        let fm = FileManager.default
+        try? fm.createDirectory(at: dir, withIntermediateDirectories: true)
+        struct Env: Codable { var t: TimeInterval; var d: Data }
+        guard let raw = try? JSONEncoder().encode(
+            Env(t: Date().timeIntervalSince1970, d: data)) else { return }
+        try? raw.write(to: url, options: [.atomic])
+        try? fm.setAttributes(
+            [.protectionKey: FileProtectionType.completeUntilFirstUserAuthentication,
+             .posixPermissions: 0o600], ofItemAtPath: url.path)
+    }
+    private static func readSandboxMirror(_ account: String) -> Data? {
+        guard let url = legacySandboxURL(account),
+              let raw = try? Data(contentsOf: url) else { return nil }
+        return decodeLegacy(raw)
     }
 
     static func delete(account: String) {

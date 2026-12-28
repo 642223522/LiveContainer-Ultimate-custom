@@ -9,6 +9,11 @@ import GnoixPluginKit
         LCV22LogWrite("缝合怪启动 \(LCUtils.getVersionInfo())，可用内存 \(String(format: "%.2f", Double(LCUtils.availableMemoryBytes()) / 1_000_000_000.0)) GB", category: .general)
         application.shortcutItems = nil
         LCKeychain.purgeRemovedIDLoginResidueOnce()
+        // V60: 启动证书自愈（全来源配对校验、回写全部
+        // 存储、Team 不符明说），客人/插件签名不再静默坏。
+        DispatchQueue.global(qos: .userInitiated).async {
+            _ = LCCertProvisioner.healCertificateStorage()
+        }
         // V31: 三合一保活恢复 — sync silent-audio keep-alive with the
         // saved preference.
         UserDefaults.standard.register(defaults: ["LCLaunchInMultitaskMode": true])
