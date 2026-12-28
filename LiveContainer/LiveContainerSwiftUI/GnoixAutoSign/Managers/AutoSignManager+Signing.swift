@@ -757,6 +757,11 @@ extension AutoSignManager {
                 await self.syncMultitaskProcessProfileIfNeeded(for: app, pairing: pairing, phase: phase)
                 await self.syncShareExtensionProfileIfNeeded(for: app, pairing: pairing, phase: phase)
                 if app.isHostApp {
+                    // V58: 新到期落盘，ID 页立即显示（旧版只读
+                    // bundle 内旧描述文件，刷新成功时间也不变）。
+                    UserDefaults.standard.set(
+                        parsedCert.expirationDate ?? Date().addingTimeInterval(7 * 86400),
+                        forKey: "LCRefreshedProfileExpiry")
                     // 同步备份至 SigningEngine 可感知的续签凭据槽
                     let outputDir = SigningEngine.shared.getOutputIPADirectory()
                     let provisionURL = outputDir.appendingPathComponent("embedded.mobileprovision")
@@ -790,6 +795,11 @@ extension AutoSignManager {
                     statusMessage = "正在为《\(app.appName)》执行全量重签与覆盖安装 (自愈保底)..."
                     let (installSuccess, installMsg) = await performInstallAppToSpringboard(app: app, pairing: pairing, showAlertOnFailure: false)
                     if installSuccess {
+                        if app.isHostApp {
+                            UserDefaults.standard.set(
+                                parsedCert.expirationDate ?? Date().addingTimeInterval(7 * 86400),
+                                forKey: "LCRefreshedProfileExpiry")
+                        }
                         let successMsg: String
                         if app.isHostApp {
                             successMsg = "《\(app.appName)》已全量重签并覆盖安装，新描述文件已生效。"

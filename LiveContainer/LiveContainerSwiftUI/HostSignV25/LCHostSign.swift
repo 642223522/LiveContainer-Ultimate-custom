@@ -295,6 +295,7 @@ final class LCHostSignManager: ObservableObject {
             }
             statusText = "登录成功，证书已就绪。"
         } catch LCHostSignError.certificateLimitReached {
+            statusText = nil
             lastError = LCHostSignError.certificateLimitReached.errorDescription
             raiseCertLimit()
         } catch {
@@ -329,6 +330,7 @@ final class LCHostSignManager: ObservableObject {
             LCV22LogWrite("证书自动生成已完成（吊销后续上/手动触发）", category: .signing)
             return true
         } catch LCHostSignError.certificateLimitReached {
+            statusText = nil
             lastError = LCHostSignError.certificateLimitReached.errorDescription
             raiseCertLimit()
             return false
@@ -450,6 +452,13 @@ final class LCHostSignManager: ObservableObject {
         }
     }
 
+    /// V58: 当前签名到期取旧描述文件与刷新新到期较晚者。
+    var currentSigningExpiry: Date? {
+        [Self.hostProvisionExpiry(),
+         UserDefaults.standard.object(forKey: "LCRefreshedProfileExpiry") as? Date]
+            .compactMap { $0 }.max()
+    }
+
     var signingDaysRemaining: Int? {
         // V50 只换描述文件刷新后 bundle 内文件还是旧的，新到期
         // 在 LCRefreshedProfileExpiry，取较晚者天数立即更新。
@@ -484,7 +493,7 @@ final class LCHostSignManager: ObservableObject {
         lastError = nil
         statusText = "正在刷新签名…"
         pipelineStage = statusText
-        defer { busy = false; statusText = nil; pipelineStage = nil }
+        defer { busy = false; pipelineStage = nil }
         do {
             // V52: 刷新照 Gnoix 原方法（renewAllManagedAppsInBackground），
             // 咱们旧 ensure 流水线已删。会话/配对先同步进 Gnoix 存储。
@@ -511,27 +520,38 @@ final class LCHostSignManager: ObservableObject {
             let result = await AutoSignManager.shared.renewAllManagedAppsInBackground(
                 phase: .full, isManual: true, manualForce: true)
             if result.success && result.renewedCount > 0 {
+                reloadLocalSignedApps()
+                let expiryText = currentSigningExpiry.map {
+                    "，到期 \($0.formatted(date: .abbreviated, time: .shortened))（剩 \(signingDaysRemaining ?? 0) 天）"
+                } ?? ""
+                statusText = "刷新成功\(expiryText)"
+                lastError = nil
                 LCRefreshHistory.record(
                     appName: "缝合怪",
                     bundleID: Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer",
-                    newExpiry: nil)
+                    newExpiry: currentSigningExpiry)
                 LCV22LogWrite("ID 手动刷新完成（缝合怪 续签 \(result.renewedCount) 个）",
                               category: .signing)
             } else if result.success {
+                statusText = result.message
                 LCV22LogWrite("ID 手动刷新：\(result.message)", category: .signing)
             } else {
-                lastError = result.message
+                statusText = nil
+                lastError = "刷新失败：\(result.message)"
                 LCV22LogWrite("ID 手动刷新失败：\(result.message)",
                               category: .signing, level: .warning)
             }
         } catch LCHostSignError.certificateLimitReached {
+            statusText = nil
             lastError = LCHostSignError.certificateLimitReached.errorDescription
             raiseCertLimit()
         } catch LCHostSignError.cancelled {
+            statusText = nil
             lastError = nil
             LCV22LogWrite("ID 手动刷新已取消", category: .signing)
         } catch {
-            lastError = error.localizedDescription
+            statusText = nil
+            lastError = "刷新失败：\(error.localizedDescription)"
             LCV22LogWrite("ID 手动刷新失败：\(error.localizedDescription)",
                           category: .signing, level: .warning)
         }

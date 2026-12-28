@@ -282,7 +282,7 @@ struct LCHostSignView: View {
                     .disabled(sign.busy)
             }
             .font(.subheadline)
-            if let expiry = LCHostSignManager.hostProvisionExpiry() {
+            if let expiry = sign.currentSigningExpiry {
                 HStack {
                     Text("当前签名到期").foregroundColor(.secondary)
                     Spacer()

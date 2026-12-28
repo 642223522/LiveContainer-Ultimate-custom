@@ -569,10 +569,14 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         lastIDSignIPA = picked
         lastSignRoute = route
         Task { @MainActor in
-            guard await LCCellularGuide.shared.prepareIfNeeded(
-                action: action) else {
-                idSignMessage = "已取消\(action)（蜂窝模式引导未完成）。"
-                return
+            // V58: p12 一键直接装，不走流量回环流程（真机
+            // 验通控制台飞行也能装）；只有 ID 签名走蜂窝引导。
+            if route == .appleID {
+                guard await LCCellularGuide.shared.prepareIfNeeded(
+                    action: action) else {
+                    idSignMessage = "已取消\(action)（蜂窝模式引导未完成）。"
+                    return
+                }
             }
             LCGnoixSessionBridge.syncFromHostSign()
             autoSign.pendingInstallSigningRoute = nil
@@ -661,10 +665,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 idSignMessage = "还没有已签名的安装包，先完成一次 ID 签名安装。"
                 return
             }
-            guard await LCCellularGuide.shared.prepareIfNeeded(
-                action: "写入桌面") else {
-                autoSign.logSigning("已取消写入桌面（蜂窝模式引导未完成）")
-                return
+            // V58: p12 产物重试直接装；ID 产物才走流量引导。
+            if lastSignRoute == .appleID {
+                guard await LCCellularGuide.shared.prepareIfNeeded(
+                    action: "写入桌面") else {
+                    autoSign.logSigning("已取消写入桌面（蜂窝模式引导未完成）")
+                    return
+                }
             }
             guard let pairing = autoSign.pairingFile,
                   pairing.hasValidCredentials else {
