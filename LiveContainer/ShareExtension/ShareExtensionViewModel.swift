@@ -444,7 +444,20 @@ final class ShareExtensionViewModel: ObservableObject {
         return ext == "ipa" || ext == "tipa"
     }
 
-    func installSharedFileInLiveContainer(context: NSExtensionContext?) async {
+    /// V57: 分享 Suggested 三条安装入口并存不串：安装
+    /// （装进容器）/ p12 一键签名安装（p12 通道）/
+    /// ID 签名安装（ID 登录通道+流量流程），宿主按
+    /// action 分发到对应入口。
+    enum ShareInstallAction: String {
+        case container = "install"
+        case p12OneClick = "p12"
+        case idSign = "id"
+    }
+
+    func installSharedFileInLiveContainer(
+        context: NSExtensionContext?,
+        action: ShareInstallAction = .container
+    ) async {
         if isLaunching {
             return
         }
@@ -460,7 +473,8 @@ final class ShareExtensionViewModel: ObservableObject {
                 throw ShareExtensionError("Unable to build install URL.")
             }
             components.queryItems = [
-                URLQueryItem(name: "url", value: fileURL.absoluteString)
+                URLQueryItem(name: "url", value: fileURL.absoluteString),
+                URLQueryItem(name: "action", value: action.rawValue)
             ]
             guard let installURL = components.url else {
                 throw ShareExtensionError("Unable to build install URL.")

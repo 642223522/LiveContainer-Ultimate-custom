@@ -66,7 +66,23 @@ struct ShareExtensionRootView: View {
                 .font(.headline)
             LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
                 if showsInstallAction {
-                    ShareInstallGridEntry(viewModel: viewModel, extensionContext: extensionContext)
+                    // V57: Suggested 三条并存：安装（容器）/
+                    // p12 一键签名安装 / ID 签名安装。
+                    ShareInstallGridEntry(
+                        title: "lc.common.install".loc,
+                        systemImage: "square.and.arrow.down",
+                        action: .container,
+                        viewModel: viewModel, extensionContext: extensionContext)
+                    ShareInstallGridEntry(
+                        title: "p12 一键签名安装",
+                        systemImage: "bolt.badge.checkmark",
+                        action: .p12OneClick,
+                        viewModel: viewModel, extensionContext: extensionContext)
+                    ShareInstallGridEntry(
+                        title: "ID 签名安装",
+                        systemImage: "person.crop.circle.badge.checkmark",
+                        action: .idSign,
+                        viewModel: viewModel, extensionContext: extensionContext)
                 }
                 if apps.isEmpty && !showsInstallAction {
                     ShareSuggestedPlaceholderLabel()
@@ -188,21 +204,27 @@ private struct ShareAppGridLabel: View {
 }
 
 private struct ShareInstallGridEntry: View {
+    let title: String
+    let systemImage: String
+    let action: ShareExtensionViewModel.ShareInstallAction
     @ObservedObject var viewModel: ShareExtensionViewModel
     let extensionContext: NSExtensionContext?
 
     var body: some View {
         Button {
-            Task { await viewModel.installSharedFileInLiveContainer(context: extensionContext) }
+            Task {
+                await viewModel.installSharedFileInLiveContainer(
+                    context: extensionContext, action: action)
+            }
         } label: {
             VStack(spacing: 7) {
-                Image(systemName: "square.and.arrow.down")
+                Image(systemName: systemImage)
                     .font(.system(size: 25, weight: .semibold))
                     .frame(width: 52, height: 52)
                     .foregroundStyle(.primary)
                     .background(Color(.secondarySystemBackground))
                     .clipShape(RoundedRectangle(cornerRadius: 52 * 0.2667, style: .continuous))
-                Text("lc.common.install".loc)
+                Text(title)
                     .font(.caption)
                     .multilineTextAlignment(.center)
                     .lineLimit(2)

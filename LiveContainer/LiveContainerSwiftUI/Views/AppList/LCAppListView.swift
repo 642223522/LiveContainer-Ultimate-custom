@@ -592,6 +592,64 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
 
+    /// V57: 分享进来的 IPA 走 p12 一键 / ID 签名入口：
+    /// 先按书签解析分享文件并拷到本地临时目录（安全域
+    /// 访问随分享扩展结束失效，拷贝后通道/流量流程
+    /// 等多久都不丢文件），再进对应入口，前置检查与
+    /// 容器「+」菜单一致。
+    @MainActor
+    func handleSharedSignInstall(urlStr: String, route: SigningRoute) async {
+        if route == .customCertificate, !autoSign.hasCustomCertificate {
+            idSignMessage = "还没导入 p12 证书。先到「证书」页导入 p12 与描述文件，再用 p12 一键签名安装；或用 ID 签名安装。"
+            return
+        }
+        if route == .appleID, !LCHostSignManager.shared.isLoggedIn {
+            idSignMessage = "先登录 Apple ID：点搜索栏右边的「登录」胶囊，登录后再用 ID 签名安装。"
+            return
+        }
+        guard var fileURL = URL(string: urlStr), fileURL.isFileURL else {
+            idSignMessage = "分享进来的文件打不开，请重新分享一次。"
+            return
+        }
+        let fm = FileManager.default
+        var didStartAccessing = false
+        if !fm.isReadableFile(atPath: fileURL.path),
+           let bookmarkData = LCUtils.appGroupUserDefault
+               .data(forKey: "LCLaunchExtensionFileBookmark") {
+            var isStale = false
+            if let resolved = try? URL(
+                resolvingBookmarkData: bookmarkData,
+                options: URL.BookmarkResolutionOptions(rawValue: 1 << 10),
+                relativeTo: nil, bookmarkDataIsStale: &isStale) {
+                fileURL = resolved
+                didStartAccessing =
+                    resolved.startAccessingSecurityScopedResource()
+            }
+        }
+        if !fm.isReadableFile(atPath: fileURL.path), !didStartAccessing {
+            didStartAccessing = fileURL.startAccessingSecurityScopedResource()
+        }
+        defer {
+            if didStartAccessing {
+                fileURL.stopAccessingSecurityScopedResource()
+            }
+        }
+        let copyURL = fm.temporaryDirectory
+            .appendingPathComponent(
+                "SharedSignInstall-\(UUID().uuidString)-\(fileURL.lastPathComponent)")
+        do {
+            try fm.copyItem(at: fileURL, to: copyURL)
+        } catch {
+            idSignMessage = "分享进来的文件读取失败：\(error.localizedDescription)"
+            return
+        }
+        if route == .customCertificate {
+            startP12SignInstall(copyURL)
+        } else {
+            startIDSignInstall(copyURL)
+        }
+    }
+
     /// V57: 控制台「写入桌面」重试（此前容器页没接回调，
     /// 按钮是死的）：已签产物走配对通道装机，蜂窝同样先
     /// 过流量引导，Wi-Fi 直接走。
@@ -1850,13 +1908,28 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } else if url.host == "install" {
             if let components = URLComponents(url: url, resolvingAgainstBaseURL: false) {
                 var installUrl : String? = nil
+                var action : String? = nil
                 for queryItem in components.queryItems ?? [] {
                     if queryItem.name == "url", let installUrl1 = queryItem.value {
                         installUrl = installUrl1
+                    } else if queryItem.name == "action" {
+                        action = queryItem.value
                     }
                 }
                 if let installUrl {
-                    Task { await installFromUrl(urlStr: installUrl) }
+                    // V57: 分享 Suggested 三条分发不串：
+                    // install=装容器，p12=p12 一键签名安装，
+                    // id=ID 签名安装（ID 通道+流量流程）。
+                    switch action {
+                    case "p12":
+                        Task { await handleSharedSignInstall(
+                            urlStr: installUrl, route: .customCertificate) }
+                    case "id":
+                        Task { await handleSharedSignInstall(
+                            urlStr: installUrl, route: .appleID) }
+                    default:
+                        Task { await installFromUrl(urlStr: installUrl) }
+                    }
                 }
             }
         }
