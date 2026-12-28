@@ -412,6 +412,28 @@ public final class AppleAuthService {
     }
 
     private func refreshAppTokenSilentlyDetailed(anisetteServerURL: String) async -> SilentRefreshOutcome {
+        // V54: 宿主已登录时票据刷新走门户同一通道（同节点
+        // 同身份 apptokens，门户页拉取正常的那条），签名链
+        // 另一套身份刷新会断连接。失败重试，真实错误落盘。
+        if let hostSession = await MainActor.run(body: { LCHostSignManager.shared.session }) {
+            var lastError: Error?
+            for attempt in 1...3 {
+                do {
+                    let token = try await LCDeveloperPortal(session: hostSession).freshAppToken()
+                    SecureStore.set(token, for: sessionTokenKey)
+                    SecureStore.set(hostSession.dsid, for: dsidKey)
+                    SigningBackendRegistry.shared.current.saveDeveloperSession(
+                        token: token, dsid: hostSession.dsid, appleID: hostSession.email)
+                    LCV22LogWrite("刷新票据：门户通道换票成功（第\(attempt) 次）", category: .signing)
+                    return .refreshed
+                } catch {
+                    lastError = error
+                    LCV22LogWrite("刷新票据：门户通道第\(attempt) 次失败：\(error.localizedDescription)",
+                                  category: .signing, level: .warning)
+                }
+            }
+            return .transientError(lastError?.localizedDescription ?? "门户通道换票失败")
+        }
         // 优先从本地沙盒持久化票据读取（免疫 Keychain 重签断层），其次回退 Keychain
         let diskTicket = loadGrandSlamTicketFromDisk()
         let dsid = (diskTicket?.dsid.isEmpty == false ? diskTicket?.dsid : nil) ?? getStoredDSID() ?? ""

@@ -1296,6 +1296,14 @@ struct LCDeveloperPortal {
 
     // MARK: 票据
 
+    /// V54: 签名链刷新票据走门户同一通道（同节点同身份
+    /// apptokens），不再走另一套身份刷新断连接。
+    func freshAppToken() async throws -> String {
+        let anisette = try await LCAnisetteV3.shared.fetchHeaders(
+            sessionNodeURL: session.anisetteNodeURL)
+        return try await appToken(anisette: anisette)
+    }
+
     private func appToken(anisette: LCAnisetteHeaders) async throws -> String {
         do {
             return try await appTokenOnce(anisette: anisette)

@@ -25,9 +25,11 @@ enum LCGnoixSessionBridge {
         }
         // Anisette 节点跟咱们登录用的节点走，身份一致，
         // 避免 Gnoix 默认节点身份不同 apptokens -22411。
-        if let nodeURL = session.anisetteNodeURL, !nodeURL.isEmpty,
-           manager.config.anisetteServerURL != nodeURL {
+        if let nodeURL = session.anisetteNodeURL, !nodeURL.isEmpty {
             manager.config.anisetteServerURL = nodeURL
+            // V54: 身份固定远程节点同登录身份，端内/混合
+            // 身份与登录票据不匹配会刷新断连接。
+            manager.config.anisetteMode = .remoteOnly
         }
         manager.saveConfig()
         if let teamID = session.teamID, !teamID.isEmpty {
