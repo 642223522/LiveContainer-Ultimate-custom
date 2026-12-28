@@ -750,7 +750,7 @@ public final class AppleAuthService {
         )
     }
     
-    /// 统一获取解析后的 Anisette 数据（支持端内优先+远程兜底双轨）
+    /// 统一获取解析后的 Anisette 数据（远程节点单轨）
     public func fetchResolvedAnisetteData(
         serverURLString: String? = nil
     ) async throws -> ALTAnisetteData {
@@ -762,7 +762,7 @@ public final class AppleAuthService {
         let attemptStart = Date()
         do {
             let (headers, engineName, source) = try await anisetteClient.resolveAnisetteHeaders(config: currentConfig)
-            // 仅在实际走了远程轨道时记录远程节点健康度，避免端内成功/延迟污染远程节点统计
+            // 记录远程节点健康度
             if case .remote(let usedURL) = source {
                 AnisetteServerListManager.recordAnisetteSuccess(
                     serverURL: usedURL,
@@ -772,9 +772,8 @@ public final class AppleAuthService {
             NSLog("[AppleAuthService] 🔑 已通过 [%@] 成功获取 Anisette 设备指纹", engineName)
             return makeAnisetteData(from: headers)
         } catch {
-            // 仅在远程轨道实际参与失败（remoteOnly 或 smartHybrid 回退远程也失败）时记录远程节点失败并附带切换建议
-            let remoteParticipated = (currentConfig.anisetteMode != .onDevice)
-                && !currentConfig.anisetteServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            // 远程节点失败时记录健康度并附带切换建议
+            let remoteParticipated = !currentConfig.anisetteServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             if remoteParticipated {
                 AnisetteServerListManager.recordAnisetteFailure(serverURL: currentConfig.anisetteServerURL)
                 NSLog("[AppleAuthService] ❌ Anisette (%@ / %@) 获取失败: %@", currentConfig.anisetteMode.rawValue, currentConfig.anisetteServerURL, error.localizedDescription)
@@ -788,7 +787,7 @@ public final class AppleAuthService {
                     }
                 }
             } else {
-                NSLog("[AppleAuthService] ❌ 端内 Anisette 获取失败: %@", error.localizedDescription)
+                NSLog("[AppleAuthService] ❌ Anisette 获取失败（未配置服务器地址）: %@", error.localizedDescription)
             }
             throw error
         }
@@ -842,7 +841,7 @@ public final class AppleAuthService {
             return cache.data.copy() as! ALTAnisetteData
         }
         
-        // 🌟 2. 超过 50 秒窗口后刷新最新 60s 动态 OTP（端内模式纯本地零延迟派生，远程模式走持久化 adi.pb）
+        // 🌟 2. 超过 50 秒窗口后刷新最新 60s 动态 OTP（远程节点走持久化 adi.pb）
         let freshAni = try await fetchResolvedAnisetteData(serverURLString: fallbackServerURL)
         
         if let data = UserDefaults.standard.data(forKey: savedSessionAnisetteKey),
@@ -948,7 +947,7 @@ public final class AppleAuthService {
         let effectiveServer = anisetteServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             ? currentConfig.anisetteServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
             : anisetteServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        if currentConfig.anisetteMode == .remoteOnly && effectiveServer.isEmpty {
+        if effectiveServer.isEmpty {
             throw AuthError.anisetteError("请先配置 Anisette 服务器地址")
         }
         

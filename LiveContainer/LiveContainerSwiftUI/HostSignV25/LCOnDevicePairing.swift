@@ -1,7 +1,7 @@
 // LCOnDevicePairing.swift — 缝合怪 V34
 // 本机远程配对：端内生成 RemotePairing 凭证，不靠电脑导入。
-// 流程借鉴/抽取自 Gnoix (oilycn) AutoSign/Services/
-// OnDevicePairingService.swift（commit 1568aed, v1.3.40，AGPL-3.0），
+// 流程借鉴/抽取自 Gnoix (oilycn) 的端内配对服务源码
+// （commit 1568aed, v1.3.40，AGPL-3.0），
 // 许可见仓库 LICENSE 与 THIRD_PARTY_NOTICES.md。
 // 缝合怪 V33 修改：去掉 Gnoix 依赖（LoopbackVPN/NetworkMonitor/
 // AutoSignManager/PairingFile 解析），成功后自动导入远程配对槽

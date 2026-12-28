@@ -106,8 +106,7 @@ extension AutoSignManager {
             completion?(false, alertMessage)
             return
         }
-        if config.anisetteMode == .remoteOnly,
-           config.anisetteServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if config.anisetteServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             alertMessage = "请先填写 Anisette 服务器地址"
             showingAlert = true
             completion?(false, alertMessage)
@@ -565,9 +564,6 @@ extension AutoSignManager {
         AppleAuthService.shared.logout()
         isLoggedInApple = false
         UserDefaults.standard.set(false, forKey: isLoggedInAppleKey)
-        Task {
-            await OnDeviceAnisetteProvider.shared.resetIdentity()
-        }
         alertMessage = "已彻底重置本地 adi.pb、设备身份、会话缓存与 Keychain 状态，可重新尝试认证。"
         showingAlert = true
     }

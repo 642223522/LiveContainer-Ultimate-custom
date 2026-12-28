@@ -31,46 +31,22 @@ public final class AnisetteClient {
         public static let locale = "X-Apple-Locale"
     }
     
-    /// Anisette 凭证实际来源（用于日志展示与隔离远程节点健康度统计）
+    /// Anisette 凭证实际来源（用于日志展示与远程节点健康度统计）
     public enum AnisetteSource: Sendable, Equatable {
-        case onDevice
         case remote(serverURL: String)
     }
 
-    /// 双轨获取 Anisette 凭证：
-    /// - `.onDevice`：仅端内引擎；
-    /// - `.smartHybrid`：端内优先，失败时自动回退已配置的远程 Anisette 节点；
-    /// - `.remoteOnly`：仅远程服务器。
+    /// 缝合怪 V55: 远程节点单轨。端内 Anisette 引擎已删，
+    /// 一律走已配置的远程 Anisette 节点（节点体系不变）。
     public func resolveAnisetteHeaders(
         config: AutoSignConfig
     ) async throws -> (headers: [String: String], engineName: String, source: AnisetteSource) {
         let trimmedRemote = config.anisetteServerURL.trimmingCharacters(in: .whitespacesAndNewlines)
-
-        switch config.anisetteMode {
-        case .onDevice:
-            let localHeaders = try await OnDeviceAnisetteProvider.shared.fetchHeaders()
-            return (localHeaders, "端内 Anisette 引擎", .onDevice)
-
-        case .smartHybrid:
-            do {
-                let localHeaders = try await OnDeviceAnisetteProvider.shared.fetchHeaders()
-                return (localHeaders, "端内 Anisette 引擎", .onDevice)
-            } catch {
-                NSLog("[Anisette] ⚠️ 端内引擎获取失败（%@），准备回退远程兜底节点...", error.localizedDescription)
-                guard !trimmedRemote.isEmpty else {
-                    throw error
-                }
-                let remoteHeaders = try await fetchAnisetteHeaders(serverURLString: trimmedRemote)
-                return (remoteHeaders, "远程兜底 Anisette (\(trimmedRemote))", .remote(serverURL: trimmedRemote))
-            }
-
-        case .remoteOnly:
-            guard !trimmedRemote.isEmpty else {
-                throw NSError(domain: "AnisetteError", code: 400, userInfo: [NSLocalizedDescriptionKey: "请先配置 Anisette 服务器地址"])
-            }
-            let remoteHeaders = try await fetchAnisetteHeaders(serverURLString: trimmedRemote)
-            return (remoteHeaders, "远程 Anisette 服务器 (\(trimmedRemote))", .remote(serverURL: trimmedRemote))
+        guard !trimmedRemote.isEmpty else {
+            throw NSError(domain: "AnisetteError", code: 400, userInfo: [NSLocalizedDescriptionKey: "请先配置 Anisette 服务器地址"])
         }
+        let remoteHeaders = try await fetchAnisetteHeaders(serverURLString: trimmedRemote)
+        return (remoteHeaders, "远程 Anisette 服务器 (\(trimmedRemote))", .remote(serverURL: trimmedRemote))
     }
 
     /// 测试与自建 Anisette 服务器的连通性

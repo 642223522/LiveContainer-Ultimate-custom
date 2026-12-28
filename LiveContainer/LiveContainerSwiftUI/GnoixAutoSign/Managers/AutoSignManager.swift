@@ -332,7 +332,7 @@ public final class AutoSignManager: ObservableObject {
     /// Team 列表拉取失败或不足 2 个、上次实际使用的 Team 仍在列表中（不打扰用户）。
     /// 需要选择时：置位 showingTeamPicker 等待用户在选择器中选定（选定即写入记忆后放行）；
     /// 用户取消返回 false，调用方应终止本次操作。
-    /// ⚠️ 仅限前台交互入口调用：后台续签链路（AutoRenewAppsIntent / renewAllManagedAppsInBackground）禁止调用，
+    /// ⚠️ 仅限前台交互入口调用：后台续签链路（FengheguaiRenewAppsIntent / renewAllManagedAppsInBackground）禁止调用，
     /// 后台无法弹窗，等待选择会永久挂起。
     public func ensureTeamSelectionForInteractiveUse() async -> Bool {
         guard isLoggedInApple else { return true }
@@ -386,18 +386,14 @@ public final class AutoSignManager: ObservableObject {
         completion?(false)
     }
 
-    /// 确认重登获取长效票据：远程模式下顺带重置 Anisette 指纹，端内模式下保留已激活指纹直接退出并重登
+    /// 确认重登获取长效票据：顺带重置远程 Anisette 指纹后退出并重登
     @MainActor
     public func resetAnisetteAndLogoutForRelogin() {
-        if config.anisetteMode == .remoteOnly {
-            _ = resetAnisetteFingerprint()
-        }
+        _ = resetAnisetteFingerprint()
         AppleAuthService.shared.logout()
         isLoggedInApple = false
         UserDefaults.standard.set(false, forKey: isLoggedInAppleKey)
-        statusMessage = config.anisetteMode == .remoteOnly
-            ? "已重置 Anisette 指纹并退出账号，请重新登录以获取长效续签票据"
-            : "已退出当前账号并保留端内设备指纹，请重新登录一次以绑定长效续签票据"
+        statusMessage = "已重置 Anisette 指纹并退出账号，请重新登录以获取长效续签票据"
     }
     
     // 蜂窝网络交互式卡点引导弹窗状态 (类似 WLOC 方案：引导用户下拉控制中心关闭蜂窝并感知断网)
@@ -632,7 +628,7 @@ public final class AutoSignManager: ObservableObject {
         self.config = AutoSignConfig.loadCurrent()
         
         // 读取配对凭证（第 2 批 hotd0g 防御）：
-        // - UD 只存非秘密索引 PairingFileIndex；完整凭证仅存 Keychain 备份（PairingCloudBackupManager）；
+        // - UD 只存非秘密索引 PairingFileIndex；完整凭证仅存 Keychain（LCPairingKeychainStore）；
         // - 旧版本 UD 中若仍是完整 PairingFile 明文 JSON：先写入 Keychain 备份并回读确认，再改写为索引；
         // - 已有索引时从 Keychain 恢复完整凭证（恢复失败保留索引，不丢数据）。
         let veryLegacyPairingKey = "wftv_pairing_file"
@@ -646,7 +642,7 @@ public final class AutoSignManager: ObservableObject {
            let legacyPairing = try? JSONDecoder().decode(PairingFile.self, from: data),
            legacyPairing.hasValidCredentials {
             // 升级迁移：先确保 Keychain 备份存在并回读成功，再把 UD 明文替换为非秘密索引
-            if PairingCloudBackupManager.shared.backupPairingFile(legacyPairing) {
+            if LCPairingKeychainStore.save(legacyPairing) {
                 if let idxData = try? JSONEncoder().encode(PairingFileIndex(pairing: legacyPairing)) {
                     UserDefaults.standard.set(idxData, forKey: pairingKeyName)
                     UserDefaults.standard.removeObject(forKey: legacyPairingKey)
@@ -654,7 +650,7 @@ public final class AutoSignManager: ObservableObject {
                 }
                 NSLog("[AutoSignManager] ✅ 旧版 UD 明文配对凭证已迁移至 Keychain 唯一恢复轨")
             } else {
-                self.pairingPersistenceError = PairingCloudBackupManager.shared.lastError ?? SecureStore.lastErrorDescription ?? "Keychain 写入失败"
+                self.pairingPersistenceError = LCPairingKeychainStore.lastError ?? SecureStore.lastErrorDescription ?? "Keychain 写入失败"
                 NSLog("[AutoSignManager] ⚠️ 配对凭证迁移 Keychain 失败，暂保留旧 UD 数据等待下次重试")
             }
             self.pairingFile = legacyPairing
@@ -666,7 +662,7 @@ public final class AutoSignManager: ObservableObject {
                     NSLog("[AutoSignManager] ⚠️ UD 配对数据既非完整配对也非有效索引，将通过 Keychain 恢复")
                 }
             }
-            if let restored = PairingCloudBackupManager.shared.restorePairingFile(),
+            if let restored = LCPairingKeychainStore.restore(),
                restored.hasValidCredentials {
                 self.pairingFile = restored
                 self.pairingPersistenceError = nil
@@ -1170,10 +1166,10 @@ public final class AutoSignManager: ObservableObject {
         // 保证「免 VPN 直连 62078」与「回环 RSD / Lockdown」互为兜底。
         let mergedFile = file.mergingComplementaryCredentials(from: self.pairingFile)
         // 第 2 批 hotd0g 防御：完整凭证明文不再写 UD，UD 只保留非秘密索引；Keychain 唯一恢复轨
-        let backupOK = PairingCloudBackupManager.shared.backupPairingFile(mergedFile)
+        let backupOK = LCPairingKeychainStore.save(mergedFile)
         let indexData = try? JSONEncoder().encode(PairingFileIndex(pairing: mergedFile))
         guard backupOK, let indexData else {
-            let detail = PairingCloudBackupManager.shared.lastError ?? SecureStore.lastErrorDescription ?? "Keychain 写入失败"
+            let detail = LCPairingKeychainStore.lastError ?? SecureStore.lastErrorDescription ?? "Keychain 写入失败"
             self.pairingFile = mergedFile
             self.pairingCredentialRejected = false
             UserDefaults.standard.removeObject(forKey: pairingRejectedKey)
@@ -1208,9 +1204,9 @@ public final class AutoSignManager: ObservableObject {
         guard pairingPersistenceError != nil,
               let file = pairingFile,
               file.hasValidCredentials else { return }
-        guard PairingCloudBackupManager.shared.backupPairingFile(file),
+        guard LCPairingKeychainStore.save(file),
               let indexData = try? JSONEncoder().encode(PairingFileIndex(pairing: file)) else {
-            let detail = PairingCloudBackupManager.shared.lastError ?? SecureStore.lastErrorDescription ?? "Keychain 写入失败"
+            let detail = LCPairingKeychainStore.lastError ?? SecureStore.lastErrorDescription ?? "Keychain 写入失败"
             pairingPersistenceError = detail
             NSLog("[AutoSignManager] ⚠️ 配对凭证重试持久化仍失败: %@", detail)
             return
@@ -1315,7 +1311,7 @@ public final class AutoSignManager: ObservableObject {
                 }
             }
         }
-        PairingCloudBackupManager.shared.cleanupTemporaryPairingFiles()
+        LCPairingKeychainStore.cleanupTemporaryFiles()
         // 清理旧版 AppleAuth 沙盒明文票据 / 端内 anisette 沙盒备份轨
         if let appSupport = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask).first {
             let authDir = appSupport.appendingPathComponent("GnoixAuth", isDirectory: true)
@@ -1448,7 +1444,7 @@ public final class AutoSignManager: ObservableObject {
         UserDefaults.standard.removeObject(forKey: legacyPairingKey)
         UserDefaults.standard.removeObject(forKey: "wftv_pairing_file")
         // 第 0 批 hotd0g：补全清理 Keychain、PairingFiles/、tmp 残留与 SibootRescue
-        PairingCloudBackupManager.shared.removeAllBackups()
+        LCPairingKeychainStore.removeAll()
         Self.cleanupLegacySibootRescueDirectory()
         notifyLoopbackPairingChanged()
         let fm = FileManager.default
@@ -1501,7 +1497,6 @@ public final class AutoSignManager: ObservableObject {
             if let docs = FileManager.default.urls(for: .documentDirectory, in: .userDomainMask).first {
                 try? FileManager.default.removeItem(at: docs.appendingPathComponent("custom.mobileprovision"))
             }
-            BuiltInLoopbackVPNManager.shared.refreshEligibility()
             
             let msg = isAdHocDirectSignMode
                 ? "🎉 成功导入独立 P12 证书！(到期时间: \(info.formattedExpirationDate))"
@@ -1536,7 +1531,6 @@ public final class AutoSignManager: ObservableObject {
         )
         refreshCertInfo()
         cleanAndDeduplicateApps()
-        BuiltInLoopbackVPNManager.shared.refreshEligibility()
     }
     
 }

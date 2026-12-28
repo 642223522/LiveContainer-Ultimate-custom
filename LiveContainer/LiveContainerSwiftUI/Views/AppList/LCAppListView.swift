@@ -720,7 +720,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         })
         .overlay {
             if gnoixModal != nil {
-                ModernModalHostView(activeModal: $gnoixModal, onLogoutAppleID: {})
+                ModernModalHostView(activeModal: $gnoixModal)
                     .zIndex(996)
                     .transition(.opacity.combined(with: .scale(scale: 0.94)))
             }

@@ -1,45 +1,25 @@
 import Foundation
 import GnoixPluginKit
 
-/// Anisette 工作模式（双轨兜底架构）。
+/// Anisette 工作模式（缝合怪 V55 起远程节点单轨）。
+/// 保留枚举与持久化字段兼容旧配置：旧的端内/双轨值解码时
+/// 一律落到远程单轨，服务器地址不变。
 public enum AnisetteMode: String, Codable, CaseIterable {
-    /// 端内优先，端内激活或取头失败时自动回退到已配置的远程 Anisette 服务器
-    case smartHybrid = "smartHybrid"
-    /// 仅使用端内 Anisette（直连 *.apple.com 激活，本地离线派生 OTP，不连第三方节点）
-    case onDevice = "onDevice"
-    /// 仅使用远程 Anisette 服务器（老用户默认保留此模式）
+    /// 仅使用远程 Anisette 服务器
     case remoteOnly = "remoteOnly"
 
     public init(from decoder: Decoder) throws {
-        let raw = try decoder.singleValueContainer().decode(String.self)
-        self = AnisetteMode(rawValue: raw) ?? .remoteOnly
+        // 旧配置的 smartHybrid / onDevice 统一迁移为远程单轨
+        _ = try? decoder.singleValueContainer().decode(String.self)
+        self = .remoteOnly
     }
 
-    public var title: String {
-        switch self {
-        case .smartHybrid: return "端内优先 · 远程兜底"
-        case .onDevice: return "仅端内引擎"
-        case .remoteOnly: return "仅远程服务器"
-        }
-    }
+    public var title: String { "仅远程服务器" }
 
-    public var shortBadge: String {
-        switch self {
-        case .smartHybrid: return "双轨兜底"
-        case .onDevice: return "纯端内"
-        case .remoteOnly: return "远程模式"
-        }
-    }
+    public var shortBadge: String { "远程模式" }
 
     public var description: String {
-        switch self {
-        case .smartHybrid:
-            return "优先使用端内原生引擎离线派生设备指纹（零第三方延迟）；端内异常时自动回退到下方配置的远程 Anisette 节点。"
-        case .onDevice:
-            return "完全在设备本地激活并离线派生 OTP，不向任何第三方 Anisette 服务器发送请求。"
-        case .remoteOnly:
-            return "仅通过自建或公共远程 Anisette 服务器获取设备指纹，保留原有远程签发链路。"
-        }
+        "仅通过自建或公共远程 Anisette 服务器获取设备指纹，保留原有远程签发链路。"
     }
 }
 
@@ -102,7 +82,7 @@ public struct AutoSignConfig: Codable, Equatable {
     public static let defaultClientInfo = defaultMacClientInfo
     public static let defaultUserAgent = defaultMacUserAgent
     
-    /// 工作模式（新安装默认端内优先+远程兜底；老用户保留原有 remoteOnly 配置）
+    /// 工作模式（远程节点单轨，旧端内/双轨配置自动迁移）
     public var anisetteMode: AnisetteMode
     
     /// 自建 Anisette 服务器地址 (如: https://win.ani.sidestore.io 或自建 http://ip:6969)
@@ -149,14 +129,7 @@ public struct AutoSignConfig: Codable, Equatable {
     /// 设置页与登录页展示用的 Anisette 摘要副标题
     public var anisetteSummarySubtitle: String {
         let host = URL(string: anisetteServerURL)?.host ?? (anisetteServerURL.isEmpty ? "未配置" : anisetteServerURL)
-        switch anisetteMode {
-        case .smartHybrid:
-            return anisetteServerURL.isEmpty ? "端内优先（未设兜底节点）" : "端内优先 · 兜底: \(host)"
-        case .onDevice:
-            return "纯端内离线派生"
-        case .remoteOnly:
-            return anisetteServerURL.isEmpty ? "尚未配置 Anisette 服务器" : "节点: \(host)"
-        }
+        return anisetteServerURL.isEmpty ? "尚未配置 Anisette 服务器" : "节点: \(host)"
     }
     
     /// 是否保留 LiveContainer 多任务扩展 (LiveProcess) 插件支持浮窗
@@ -180,7 +153,7 @@ public struct AutoSignConfig: Codable, Equatable {
     }
 
     public init(
-        anisetteMode: AnisetteMode = .smartHybrid,
+        anisetteMode: AnisetteMode = .remoteOnly,
         anisetteServerURL: String = defaultAnisetteURL,
         appleID: String = "",
         renewThresholdDays: Int = 0,

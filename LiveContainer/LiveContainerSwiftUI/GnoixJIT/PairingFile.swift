@@ -139,7 +139,7 @@ public struct PairingFile: Codable, Equatable {
         let isRemote = try container.decodeIfPresent(Bool.self, forKey: .isRemotePairing) ?? false
         
         // 第 2 批 hotd0g 防御：不再从 Application Support/PairingFiles/ 明文文件轨恢复，
-        // 全部凭证仅从 Keychain 备份（PairingCloudBackupManager）反序列化。
+        // 全部凭证仅从 Keychain（LCPairingKeychainStore）反序列化。
         self.rawData = raw
         self.escrowBagData = eb
         self.wifiMACAddress = mac

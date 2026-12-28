@@ -1891,12 +1891,7 @@ extension AutoSignManager {
             var onDismiss: () -> Void
 
             var body: some View {
-                ModernModalHostView(
-                    activeModal: $modalState,
-                    onLogoutAppleID: {
-                        AutoSignManager.shared.logoutAppleID()
-                    }
-                )
+                ModernModalHostView(activeModal: $modalState)
                 .onChange(of: modalState) { newValue in
                     if newValue == nil {
                         onDismiss()

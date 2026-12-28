@@ -1176,12 +1176,12 @@ public final class OTAInstallerService: ObservableObject {
         
         NSLog("[OTAInstaller] 🚀 正在唤起系统 OTA 协议: %@", itmsURLString)
         let isHostOverwrite = bundleID.caseInsensitiveCompare(Bundle.main.bundleIdentifier ?? "") == .orderedSame
-        if isHostOverwrite && (BuiltInLoopbackVPNManager.shared.isEnabled || ProxyVPNManager.shared.isEnabled) {
+        // 缝合怪无内置回环 VPN；外部隧道照旧，宿主覆盖安装前先断开
+        if isHostOverwrite && ProxyVPNManager.shared.isEnabled {
             Task { @MainActor in
-                _ = await BuiltInLoopbackVPNManager.shared.stopAndWaitUntilDisconnected()
                 _ = await ProxyVPNManager.shared.stopAndWaitUntilDisconnected()
                 UIApplication.shared.open(itmsURL, options: [:]) { success in
-                    NSLog("[OTAInstaller] itms-services 打开回调(已自动断开内置 VPN): %d", success)
+                    NSLog("[OTAInstaller] itms-services 打开回调(已自动断开 VPN): %d", success)
                 }
             }
         } else {

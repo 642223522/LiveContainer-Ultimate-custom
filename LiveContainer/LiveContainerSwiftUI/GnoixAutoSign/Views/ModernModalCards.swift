@@ -1,21 +1,16 @@
 import SwiftUI
 
-/// 商业级精美模态卡片类型枚举
+// 缝合怪 V55: 无入口卡已删（账号 / 服务器测试 / 编辑服务器 /
+// 编辑清单服务器），只保留在用的 alert、导出证书与签名控制台。
+
+/// 居中模态卡片类型
 public enum CustomModalType: Identifiable, Equatable {
-    case appleAccount(appleID: String, teamID: String)
-    case serverTest(success: Bool, latency: Int, serverURL: String, message: String)
-    case editServer(currentURL: String, clientInfo: String = "", userAgent: String = "", mode: AnisetteMode = .remoteOnly)
-    case editManifestServer(currentURL: String)
     case alert(title: String, message: String, isSuccess: Bool)
     case exportCertificate(callbackTemplate: String, appleID: String)
     case signingConsole(appName: String)
-    
+
     public var id: String {
         switch self {
-        case .appleAccount(let a, _): return "apple_\(a)"
-        case .serverTest(let sc, let l, let s, _): return "server_\(sc)_\(l)_\(s)"
-        case .editServer(let u, _, _, let m): return "editServer_\(u)_\(m.rawValue)"
-        case .editManifestServer(let u): return "editManifestServer_\(u)"
         case .alert(let t, let m, _): return "alert_\(t)_\(m)"
         case .exportCertificate(let cb, let a): return "exportCert_\(cb.hashValue)_\(a)"
         case .signingConsole(let a): return "signingConsole_\(a)"
@@ -23,38 +18,30 @@ public enum CustomModalType: Identifiable, Equatable {
     }
 }
 
-/// 现代化高质感居中模态卡片容器组件 (完全告别系统原生粗糙透明弹窗)
+/// 现代化居中模态卡片容器组件
 public struct ModernModalHostView: View {
     @Binding var activeModal: CustomModalType?
-    var onLogoutAppleID: () -> Void
-    var onSaveServerURL: ((String, String, String, AnisetteMode, Bool) -> Void)?
-    var onSaveManifestURL: ((String) -> Void)?
-    var onRetestServer: (() -> Void)?
     var onInstallToSpringboard: (() -> Void)?
     var onExportSignedIPA: ((URL) -> Void)?
-    
+    /// 缝合怪 V55: 控制台按 p12 本地 OTA 直装口径显示底部操作。
+    var consoleIsCustomCertInstall: Bool
+
     public init(
         activeModal: Binding<CustomModalType?>,
-        onLogoutAppleID: @escaping () -> Void,
-        onSaveServerURL: ((String, String, String, AnisetteMode, Bool) -> Void)? = nil,
-        onSaveManifestURL: ((String) -> Void)? = nil,
-        onRetestServer: (() -> Void)? = nil,
         onInstallToSpringboard: (() -> Void)? = nil,
-        onExportSignedIPA: ((URL) -> Void)? = nil
+        onExportSignedIPA: ((URL) -> Void)? = nil,
+        consoleIsCustomCertInstall: Bool = false
     ) {
         self._activeModal = activeModal
-        self.onLogoutAppleID = onLogoutAppleID
-        self.onSaveServerURL = onSaveServerURL
-        self.onSaveManifestURL = onSaveManifestURL
-        self.onRetestServer = onRetestServer
         self.onInstallToSpringboard = onInstallToSpringboard
         self.onExportSignedIPA = onExportSignedIPA
+        self.consoleIsCustomCertInstall = consoleIsCustomCertInstall
     }
-    
+
     public var body: some View {
         if let modal = activeModal {
             ZStack {
-                // 1. 全屏柔和暗调遮罩 (平滑淡入，轻触外围边缘即可优雅收起)
+                // 1. 全屏柔和暗调遮罩 (轻触外围边缘即可收起)
                 Color.black.opacity(0.48)
                     .ignoresSafeArea()
                     .transition(.opacity)
@@ -64,8 +51,8 @@ public struct ModernModalHostView: View {
                         }
                         dismiss()
                     }
-                
-                // 2. 居中微质感卡片实体 (不论设备和屏幕，绝对垂直水平居中)
+
+                // 2. 居中卡片实体
                 Group {
                     if case let .signingConsole(appName) = modal {
                         SigningConsoleCard(
@@ -77,57 +64,12 @@ public struct ModernModalHostView: View {
                             onExportIPA: { url in
                                 dismiss()
                                 onExportSignedIPA?(url)
-                            }
+                            },
+                            isCustomCertInstall: consoleIsCustomCertInstall
                         )
                     } else {
                         VStack(spacing: 0) {
                             switch modal {
-                            case let .appleAccount(appleID, teamID):
-                                AppleAccountCard(
-                                    appleID: appleID,
-                                    teamID: teamID,
-                                    onLogout: {
-                                        dismiss()
-                                        onLogoutAppleID()
-                                    },
-                                    onDismiss: dismiss
-                                )
-                                
-                            case let .serverTest(success, latency, serverURL, message):
-                                ServerConnectionTestCard(
-                                    success: success,
-                                    latency: latency,
-                                    serverURL: serverURL,
-                                    message: message,
-                                    onRetest: {
-                                        onRetestServer?()
-                                    },
-                                    onDismiss: dismiss
-                                )
-                                
-                            case let .editServer(currentURL, clientInfo, userAgent, mode):
-                                EditServerURLCard(
-                                    initialURL: currentURL,
-                                    initialClientInfo: clientInfo.isEmpty ? AutoSignConfig.defaultClientInfo : clientInfo,
-                                    initialUserAgent: userAgent.isEmpty ? AutoSignConfig.defaultUserAgent : userAgent,
-                                    initialMode: mode,
-                                    onSave: { newURL, newClientInfo, newUserAgent, newMode, testNow in
-                                        dismiss()
-                                        onSaveServerURL?(newURL, newClientInfo, newUserAgent, newMode, testNow)
-                                    },
-                                    onDismiss: dismiss
-                                )
-                                
-                            case let .editManifestServer(currentURL):
-                                EditManifestServerURLCard(
-                                    initialURL: currentURL,
-                                    onSave: { newURL in
-                                        dismiss()
-                                        onSaveManifestURL?(newURL)
-                                    },
-                                    onDismiss: dismiss
-                                )
-                                
                             case let .alert(title, message, isSuccess):
                                 NoticeCard(
                                     title: title,
@@ -135,19 +77,19 @@ public struct ModernModalHostView: View {
                                     isSuccess: isSuccess,
                                     onDismiss: dismiss
                                 )
-                                
+
                             case let .exportCertificate(callbackTemplate, appleID):
                                 ExportCertificateCard(
                                     callbackTemplate: callbackTemplate,
                                     appleID: appleID,
                                     onDismiss: dismiss
                                 )
-                                
+
                             case .signingConsole:
                                 EmptyView()
                             }
                         }
-                        .frame(maxWidth: modalMaxWidth(for: modal))
+                        .frame(maxWidth: 310)
                         .background(Color(UIColor.secondarySystemGroupedBackground))
                         .cornerRadius(18)
                         .shadow(color: Color.black.opacity(0.18), radius: 24, x: 0, y: 10)
@@ -163,16 +105,7 @@ public struct ModernModalHostView: View {
             .zIndex(999)
         }
     }
-    
-    private func modalMaxWidth(for modal: CustomModalType) -> CGFloat {
-        switch modal {
-        case .editServer, .editManifestServer:
-            return 350
-        default:
-            return 310
-        }
-    }
-    
+
     private func dismiss() {
         withAnimation(.spring(response: 0.32, dampingFraction: 0.82)) {
             activeModal = nil
@@ -180,145 +113,7 @@ public struct ModernModalHostView: View {
     }
 }
 
-// MARK: - 1. Apple ID 账号详情卡片
-
-private struct AppleAccountCard: View {
-    let appleID: String
-    let teamID: String
-    let onLogout: () -> Void
-    let onDismiss: () -> Void
-    
-    @State private var showingConfirmStep = false
-    
-    public var body: some View {
-        VStack(spacing: 16) {
-            VStack(spacing: 4) {
-                Text(showingConfirmStep ? "退出 Apple ID？" : "Apple ID")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundColor(.primary)
-                if showingConfirmStep {
-                    Text("退出后需重新登录以续签应用")
-                        .font(.system(size: 12))
-                        .foregroundColor(.secondary)
-                }
-            }
-            .padding(.top, 20)
-            
-            if !showingConfirmStep {
-                VStack(spacing: 8) {
-                    DetailRow(label: "账号", value: appleID)
-                    if !teamID.isEmpty {
-                        Divider().opacity(0.3)
-                        DetailRow(label: "团队", value: teamID)
-                    }
-                }
-                .padding(12)
-                .background(Color(UIColor.tertiarySystemGroupedBackground))
-                .cornerRadius(12)
-                .padding(.horizontal, 16)
-            }
-            
-            VStack(spacing: 8) {
-                if showingConfirmStep {
-                    Button(action: onLogout) {
-                        Text("确定退出")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Color.red)
-                            .cornerRadius(10)
-                    }
-                    
-                    Button("取消") {
-                        withAnimation { showingConfirmStep = false }
-                    }
-                    .font(.system(size: 13.5, weight: .medium))
-                    .foregroundColor(.secondary)
-                    .padding(.vertical, 4)
-                } else {
-                    Button(action: onDismiss) {
-                        Text("完成")
-                            .font(.system(size: 14.5, weight: .semibold))
-                            .foregroundColor(.white)
-                            .frame(maxWidth: .infinity)
-                            .padding(.vertical, 11)
-                            .background(Color.accentColor)
-                            .cornerRadius(10)
-                    }
-                    
-                    Button(action: {
-                        withAnimation { showingConfirmStep = true }
-                    }) {
-                        Text("退出账号")
-                            .font(.system(size: 13, weight: .medium))
-                            .foregroundColor(.red)
-                            .padding(.vertical, 4)
-                    }
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
-        }
-    }
-}
-
-// MARK: - 2. 服务器连通性测试卡片
-
-private struct ServerConnectionTestCard: View {
-    let success: Bool
-    let latency: Int
-    let serverURL: String
-    let message: String
-    let onRetest: () -> Void
-    let onDismiss: () -> Void
-    
-    public var body: some View {
-        VStack(spacing: 16) {
-            VStack(spacing: 6) {
-                Text("服务器连接测试")
-                    .font(.system(size: 17, weight: .bold))
-                    .foregroundColor(.primary)
-                
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(success ? Color.green : Color.red)
-                        .frame(width: 7, height: 7)
-                    Text(success ? "连接正常 · \(latency)ms" : "连接失败")
-                        .font(.system(size: 13, weight: .semibold))
-                        .foregroundColor(success ? .green : .red)
-                }
-            }
-            .padding(.top, 20)
-            
-            VStack(spacing: 8) {
-                DetailRow(label: "地址", value: serverURL.isEmpty ? "默认" : (URL(string: serverURL)?.host ?? serverURL))
-                if !message.isEmpty && !success {
-                    Divider().opacity(0.3)
-                    DetailRow(label: "诊断", value: message, valueColor: .red)
-                }
-            }
-            .padding(12)
-            .background(Color(UIColor.tertiarySystemGroupedBackground))
-            .cornerRadius(12)
-            .padding(.horizontal, 16)
-            
-            Button(action: onDismiss) {
-                Text("确定")
-                    .font(.system(size: 14.5, weight: .semibold))
-                    .foregroundColor(.white)
-                    .frame(maxWidth: .infinity)
-                    .padding(.vertical, 11)
-                    .background(Color.accentColor)
-                    .cornerRadius(10)
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
-        }
-    }
-}
-
-// MARK: - 3. 通用提示卡片
+// MARK: - 1. 通用提示卡片 (alert)
 
 private struct NoticeCard: View {
     let title: String
@@ -360,964 +155,6 @@ private struct NoticeCard: View {
     }
 }
 
-// MARK: - 4. Anisette 服务器地址编辑卡片
-
-public struct EditServerURLCard: View {
-    let initialURL: String
-    let initialClientInfo: String
-    let initialUserAgent: String
-    let initialMode: AnisetteMode
-    let onSave: (String, String, String, AnisetteMode, Bool) -> Void
-    let onDismiss: () -> Void
-    
-    @State private var mode: AnisetteMode
-    @State private var serverURL: String = ""
-    @State private var clientInfo: String = ""
-    @State private var userAgent: String = ""
-    
-    @ObservedObject private var serverListManager = AnisetteServerListManager.shared
-    
-    @State private var isDetectingFeatures: Bool = false
-    @State private var featureNotice: String? = nil
-    @State private var showAdvancedHeaders: Bool = false
-    @State private var onDeviceStatus: OnDeviceAnisetteProvider.IdentityStatus = OnDeviceAnisetteProvider.shared.identityStatus()
-    @State private var showResetOnDeviceConfirm: Bool = false
-    @FocusState private var isFieldFocused: Bool
-    
-    public init(
-        initialURL: String,
-        initialClientInfo: String,
-        initialUserAgent: String,
-        initialMode: AnisetteMode = .remoteOnly,
-        onSave: @escaping (String, String, String, AnisetteMode, Bool) -> Void,
-        onDismiss: @escaping () -> Void
-    ) {
-        self.initialURL = initialURL
-        self.initialClientInfo = initialClientInfo
-        self.initialUserAgent = initialUserAgent
-        self.initialMode = initialMode
-        self._mode = State(initialValue: initialMode)
-        self._serverURL = State(initialValue: initialURL)
-        self._clientInfo = State(initialValue: initialClientInfo)
-        self._userAgent = State(initialValue: initialUserAgent)
-        self.onSave = onSave
-        self.onDismiss = onDismiss
-    }
-    
-    public var body: some View {
-        NavigationStack {
-            ScrollView(.vertical, showsIndicators: true) {
-                VStack(spacing: 16) {
-                    // 顶部简明说明卡片
-                    HStack(spacing: 10) {
-                        ZStack {
-                            RoundedRectangle(cornerRadius: 10, style: .continuous)
-                                .fill(Color.accentColor.opacity(0.14))
-                                .frame(width: 36, height: 36)
-                            Image(systemName: "cpu.fill")
-                                .font(.system(size: 16, weight: .semibold))
-                                .foregroundColor(.accentColor)
-                        }
-                        VStack(alignment: .leading, spacing: 2) {
-                            Text("Apple 签名凭证引擎")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundColor(.primary)
-                            Text("支持端内原生离线派生与远程节点双轨兜底，遇到风控可随时切换")
-                                .font(.system(size: 12))
-                                .foregroundColor(.secondary)
-                        }
-                        Spacer(minLength: 0)
-                    }
-                    .padding(14)
-                    .background(Color(UIColor.secondarySystemGroupedBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-
-                    // 1. 工作模式切换（端内优先 / 仅端内 / 仅远程）
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("工作模式")
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.primary)
-                        Picker("工作模式", selection: $mode) {
-                            Text("端内优先").tag(AnisetteMode.smartHybrid)
-                            Text("仅端内").tag(AnisetteMode.onDevice)
-                            Text("仅远程").tag(AnisetteMode.remoteOnly)
-                        }
-                        .pickerStyle(.segmented)
-                        modeExplanationBanner
-
-                        if mode != initialMode,
-                           AppleAuthService.shared.isLoggedIn,
-                           (mode == .remoteOnly) != (initialMode == .remoteOnly) {
-                            HStack(alignment: .top, spacing: 8) {
-                                Image(systemName: "exclamationmark.triangle.fill")
-                                    .font(.system(size: 13, weight: .semibold))
-                                    .foregroundColor(.orange)
-                                    .padding(.top, 1)
-                                Text("切换端内 / 远程模式会改变设备指纹（MachineID），原有长效票据将失效；保存后请重新登录一次 Apple ID 以绑定新指纹。")
-                                    .font(.system(size: 11.5, weight: .medium))
-                                    .foregroundColor(.orange)
-                                    .fixedSize(horizontal: false, vertical: true)
-                                Spacer(minLength: 0)
-                            }
-                            .padding(10)
-                            .background(Color.orange.opacity(0.12))
-                            .cornerRadius(10)
-                        }
-                    }
-                    .padding(14)
-                    .background(Color(UIColor.secondarySystemGroupedBackground))
-                    .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-
-                    // 2. 端内引擎状态卡片（端内优先 / 仅端内时显示）
-                    if mode != .remoteOnly {
-                        onDeviceStatusCardSection
-                    }
-
-                    // 3. 远程 Anisette 服务器配置（仅远程 / 端内优先兜底时显示）
-                    if mode != .onDevice {
-                        serverConfigCardSection
-                    }
-
-                    // 3. 操作反馈轻提示
-                    if let notice = featureNotice {
-                        HStack(spacing: 8) {
-                            Image(systemName: notice.contains("✅") || notice.contains("🧹") || notice.contains("💡") ? "checkmark.circle.fill" : "exclamationmark.triangle.fill")
-                                .font(.system(size: 14))
-                            Text(notice)
-                                .font(.system(size: 12.5, weight: .medium))
-                                .fixedSize(horizontal: false, vertical: true)
-                            Spacer(minLength: 0)
-                        }
-                        .foregroundColor(notice.contains("✅") || notice.contains("🧹") ? .green : (notice.contains("💡") ? .accentColor : .orange))
-                        .padding(12)
-                        .background((notice.contains("✅") || notice.contains("🧹") ? Color.green : (notice.contains("💡") ? Color.accentColor : Color.orange)).opacity(0.12))
-                        .clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous))
-                    }
-                }
-                .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 32)
-            }
-            .background(Color(UIColor.systemGroupedBackground).ignoresSafeArea())
-            .navigationTitle("Anisette 服务器")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .navigationBarLeading) {
-                    Button("关闭", action: onDismiss)
-                }
-                ToolbarItem(placement: .navigationBarTrailing) {
-                    Button("保存") {
-                        let cleaned = cleanURL(serverURL)
-                        let cInfo = clientInfo.trimmingCharacters(in: .whitespacesAndNewlines)
-                        let uAgent = userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
-                        AppleAuthService.clearSessionCache()
-                        onSave(
-                            cleaned,
-                            cInfo.isEmpty ? AutoSignConfig.defaultClientInfo : cInfo,
-                            uAgent.isEmpty ? AutoSignConfig.defaultUserAgent : uAgent,
-                            mode,
-                            mode != .onDevice && !cleaned.isEmpty
-                        )
-                    }
-                    .font(.system(size: 15, weight: .semibold))
-                }
-            }
-        }
-        .onAppear {
-            onDeviceStatus = OnDeviceAnisetteProvider.shared.identityStatus()
-            Task {
-                await serverListManager.fetchServers(force: false)
-            }
-        }
-        .confirmationDialog(
-            "重置端内设备身份？",
-            isPresented: $showResetOnDeviceConfirm,
-            titleVisibility: .visible
-        ) {
-            Button("确认重置", role: .destructive) {
-                Task {
-                    await OnDeviceAnisetteProvider.shared.resetIdentity()
-                    AppleAuthService.shared.invalidateGrandSlamTicket()
-                    await MainActor.run {
-                        onDeviceStatus = OnDeviceAnisetteProvider.shared.identityStatus()
-                        featureNotice = "🧹 已重置端内设备身份并清理旧长效票据，请重新登录以绑定新指纹"
-                    }
-                }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("重置后将生成全新设备 ID，原有长效登录票据会同时失效并需重新登录，请勿频繁重置。")
-        }
-    }
-    
-    // MARK: - 模式信息横幅
-    
-    @ViewBuilder
-    private var modeExplanationBanner: some View {
-        HStack(alignment: .top, spacing: 8) {
-            Image(systemName: modeIcon(mode))
-                .font(.system(size: 13, weight: .semibold))
-                .foregroundColor(modeThemeColor(mode))
-                .padding(.top, 1)
-            
-            VStack(alignment: .leading, spacing: 2) {
-                Text(modeBannerTitle(mode))
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundColor(.primary)
-                Text(modeBannerSubtitle(mode))
-                    .font(.system(size: 11))
-                    .foregroundColor(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Spacer(minLength: 0)
-        }
-        .padding(10)
-        .background(modeThemeColor(mode).opacity(0.08))
-        .cornerRadius(10)
-    }
-    
-    // MARK: - 端内 Anisette 身份状态卡片
-
-    @ViewBuilder
-    private var onDeviceStatusCardSection: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack {
-                Text("端内原生引擎状态")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.primary)
-                Spacer()
-                Text(onDeviceStatus.isProvisioned ? "已激活" : "待首次激活")
-                    .font(.system(size: 11, weight: .semibold))
-                    .foregroundColor(onDeviceStatus.isProvisioned ? .green : .orange)
-                    .padding(.horizontal, 8)
-                    .padding(.vertical, 3)
-                    .background((onDeviceStatus.isProvisioned ? Color.green : Color.orange).opacity(0.14))
-                    .clipShape(Capsule())
-            }
-
-            VStack(alignment: .leading, spacing: 4) {
-                if onDeviceStatus.isProvisioned {
-                    Text("设备指纹 MID：\(onDeviceStatus.midPrefix.map { "\($0)…" } ?? "已保存")（AES-256-GCM 加密快照 \(onDeviceStatus.stateBytes) 字节）")
-                        .font(.system(size: 11.5, design: .monospaced))
-                        .foregroundColor(.secondary)
-                } else {
-                    Text("首次登录或续签时将直连 *.apple.com 激活，随后纯本地离线派生 OTP。")
-                        .font(.system(size: 11.5))
-                        .foregroundColor(.secondary)
-                }
-            }
-
-            if onDeviceStatus.isProvisioned {
-                Button(role: .destructive) {
-                    showResetOnDeviceConfirm = true
-                } label: {
-                    Label("重置端内设备身份", systemImage: "arrow.counterclockwise")
-                        .font(.system(size: 12, weight: .medium))
-                }
-                .padding(.top, 2)
-            }
-        }
-        .padding(14)
-        .background(Color(UIColor.secondarySystemGroupedBackground))
-        .clipShape(RoundedRectangle(cornerRadius: 13, style: .continuous))
-    }
-
-    // MARK: - 远程 Anisette 服务器配置卡片
-    
-    @ViewBuilder
-    private var serverConfigCardSection: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            // 节点标题行
-            HStack {
-                Text(mode == .smartHybrid ? "兜底远程 Anisette 节点" : "远程 Anisette 服务器节点")
-                    .font(.system(size: 13, weight: .semibold))
-                    .foregroundColor(.primary)
-                Spacer()
-                Text("必须配置")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(.purple)
-                    .padding(.horizontal, 6)
-                    .padding(.vertical, 2)
-                    .background(Color.purple.opacity(0.12))
-                    .cornerRadius(5)
-            }
-            
-            // 下拉选择节点
-            serverDropdownPickerView
-            
-            // 节点健康与切换建议（P2-3）
-            serverHealthSection
-            
-            // URL 输入框
-            serverURLInputField
-            
-            // 常用公共节点快捷填入
-            quickFillPresetsView
-            
-            // 模式专属动作
-            if mode == .remoteOnly {
-                Divider()
-                
-                HStack(spacing: 8) {
-                    Button {
-                        isDetectingFeatures = true
-                        featureNotice = nil
-                        Task {
-                            do {
-                                let info = try await AnisetteClient.shared.fetchRemoteClientInfo(serverURLString: serverURL)
-                                await MainActor.run {
-                                    self.clientInfo = info.clientInfo
-                                    self.userAgent = info.userAgent
-                                    self.isDetectingFeatures = false
-                                    self.featureNotice = "✅ 已自动对齐当前穿透节点的原生指纹特征"
-                                }
-                            } catch {
-                                await MainActor.run {
-                                    self.isDetectingFeatures = false
-                                    self.featureNotice = "⚠️ 获取特征失败: \(error.localizedDescription)"
-                                }
-                            }
-                        }
-                    } label: {
-                        HStack(spacing: 4) {
-                            if isDetectingFeatures {
-                                ProgressView().scaleEffect(0.65)
-                            } else {
-                                Image(systemName: "sparkles")
-                            }
-                            Text("自动对齐节点特征")
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.accentColor)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.accentColor.opacity(0.1))
-                        .cornerRadius(7)
-                    }
-                    .disabled(isDetectingFeatures || serverURL.isEmpty)
-                    
-                    Button {
-                        AutoSignManager.shared.resetAnisetteState()
-                        featureNotice = "🧹 已重置 Anisette 指纹与会话缓存"
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.counterclockwise")
-                            Text("重置指纹")
-                        }
-                        .font(.system(size: 11.5, weight: .medium))
-                        .foregroundColor(.orange)
-                        .padding(.horizontal, 10)
-                        .padding(.vertical, 6)
-                        .background(Color.orange.opacity(0.1))
-                        .cornerRadius(7)
-                    }
-                    
-                    Spacer()
-                    
-                    Button {
-                        withAnimation { showAdvancedHeaders.toggle() }
-                    } label: {
-                        HStack(spacing: 3) {
-                            Text(showAdvancedHeaders ? "收起参数" : "高级特征")
-                            Image(systemName: showAdvancedHeaders ? "chevron.up" : "chevron.down")
-                        }
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                    }
-                }
-                
-                if showAdvancedHeaders {
-                    advancedHeadersView
-                }
-            } else {
-                HStack {
-                    Spacer()
-                    Button {
-                        AutoSignManager.shared.resetAnisetteState()
-                        featureNotice = "🧹 已重置 Anisette 设备身份与 adi.pb"
-                    } label: {
-                        HStack(spacing: 4) {
-                            Image(systemName: "arrow.counterclockwise")
-                            Text("重置本地指纹缓存")
-                        }
-                        .font(.system(size: 11))
-                        .foregroundColor(.orange)
-                    }
-                }
-            }
-        }
-        .padding(14)
-        .background(Color(UIColor.secondarySystemGroupedBackground))
-        .cornerRadius(13)
-        .overlay(
-            RoundedRectangle(cornerRadius: 13)
-                .stroke(Color.primary.opacity(0.06), lineWidth: 0.5)
-        )
-    }
-    
-    // MARK: - P2-3 节点健康与切换建议
-    
-    @ViewBuilder
-    private var serverHealthSection: some View {
-        let currentHealth = AnisetteServerListManager.healthRecord(forServerURL: initialURL)
-        let candidates = serverListManager.servers.map { $0.address }
-        let suggestion = AnisetteServerListManager.suggestedHealthyServer(excluding: initialURL, candidates: candidates)
-        let suggestedItem = suggestion.flatMap { addr in serverListManager.servers.first { $0.address == addr } }
-        
-        VStack(alignment: .leading, spacing: 8) {
-            if let health = currentHealth {
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(health.consecutiveFailures > 0 ? Color.orange : Color.green)
-                        .frame(width: 7, height: 7)
-                    Text(healthSummaryText(health))
-                        .font(.system(size: 11))
-                        .foregroundColor(.secondary)
-                    Spacer(minLength: 0)
-                }
-            }
-            
-            if let suggestion = suggestion {
-                HStack(spacing: 8) {
-                    Image(systemName: "lightbulb.fill")
-                        .font(.system(size: 13))
-                        .foregroundColor(.orange)
-                    Text("当前节点已连续失败 \(currentHealth?.consecutiveFailures ?? 0) 次，建议切换到 \(suggestedItem?.name ?? suggestion)")
-                        .font(.system(size: 12, weight: .medium))
-                        .foregroundColor(.primary)
-                        .fixedSize(horizontal: false, vertical: true)
-                    Spacer(minLength: 0)
-                    Button("一键切换") {
-                        applySuggestedServer(address: suggestion, item: suggestedItem)
-                    }
-                    .font(.system(size: 12, weight: .semibold))
-                    .buttonStyle(.borderedProminent)
-                    .controlSize(.small)
-                }
-                .padding(10)
-                .background(Color.orange.opacity(0.10))
-                .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            }
-        }
-    }
-    
-    private static let healthDateFormatter: DateFormatter = {
-        let formatter = DateFormatter()
-        formatter.dateFormat = "MM-dd HH:mm"
-        return formatter
-    }()
-    
-    private func healthSummaryText(_ health: AnisetteServerListManager.ServerHealth) -> String {
-        let formatter = Self.healthDateFormatter
-        if health.consecutiveFailures > 0 {
-            var text = "当前配置节点连续失败 \(health.consecutiveFailures) 次"
-            if let failureAt = health.lastFailureAt {
-                text += "（最近失败 \(formatter.string(from: failureAt))）"
-            }
-            return text
-        }
-        if let successAt = health.lastSuccessAt {
-            var text = "当前配置节点最近成功 \(formatter.string(from: successAt))"
-            if let latency = health.lastLatencyMs {
-                text += " · 延迟 \(latency) ms"
-            }
-            return text
-        }
-        return "当前配置节点暂无健康记录"
-    }
-    
-    /// P2-3 一键切换：仅在用户点按时触发；对齐所选节点的指纹特征后走现有 onSave 保存路径，绝不自动切换。
-    private func applySuggestedServer(address: String, item: AnisetteServerItem?) {
-        serverURL = address
-        var cInfo = clientInfo.trimmingCharacters(in: .whitespacesAndNewlines)
-        var uAgent = userAgent.trimmingCharacters(in: .whitespacesAndNewlines)
-        if mode == .remoteOnly, let item = item {
-            if item.kind == 2 {
-                clientInfo = AutoSignConfig.defaultMacClientInfo
-                userAgent = AutoSignConfig.defaultMacUserAgent
-                cInfo = clientInfo
-                uAgent = userAgent
-            } else if item.kind == 1 {
-                clientInfo = AutoSignConfig.defaultWindowsClientInfo
-                userAgent = AutoSignConfig.defaultWindowsUserAgent
-                cInfo = clientInfo
-                uAgent = userAgent
-            }
-        }
-        onSave(cleanURL(address), cInfo.isEmpty ? AutoSignConfig.defaultClientInfo : cInfo, uAgent.isEmpty ? AutoSignConfig.defaultUserAgent : uAgent, mode, true)
-    }
-    
-    /// P2-3: 节点健康后缀（下拉菜单展示用）：连续失败时提示次数，有成功记录时标注最近可用。
-    private static func serverHealthSuffix(for address: String) -> String {
-        guard let health = AnisetteServerListManager.healthRecord(forServerURL: address) else { return "" }
-        if health.consecutiveFailures > 0 {
-            return " · 连续失败\(health.consecutiveFailures)次"
-        }
-        if health.lastSuccessAt != nil {
-            return " · 最近可用"
-        }
-        return ""
-    }
-    
-    // MARK: - 节点下拉选单
-    
-    @ViewBuilder
-    private var serverDropdownPickerView: some View {
-        let trimmedCurrent = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-        let matchedItem = serverListManager.servers.first { $0.address.trimmingCharacters(in: .whitespacesAndNewlines) == trimmedCurrent }
-        
-        Menu {
-            Button {
-                Task {
-                    await serverListManager.fetchServers(force: true)
-                    await MainActor.run {
-                        self.featureNotice = serverListManager.statusMessage
-                    }
-                }
-            } label: {
-                Label(
-                    serverListManager.isLoading ? "正在从 SideStore 刷新..." : "刷新在线节点列表 (共 \(serverListManager.servers.count) 个)",
-                    systemImage: "arrow.clockwise"
-                )
-            }
-            
-            Divider()
-            
-            let macServers = serverListManager.servers.filter { $0.kind == 2 }
-            if !macServers.isEmpty {
-                Section("macOS 原生设备节点池 (免风控强烈推荐)") {
-                    ForEach(macServers) { item in
-                        serverMenuItem(for: item, isSelected: item.address == trimmedCurrent)
-                    }
-                }
-            }
-            
-            let winServers = serverListManager.servers.filter { $0.kind == 1 }
-            if !winServers.isEmpty {
-                Section("Windows ADI 官方节点池") {
-                    ForEach(winServers) { item in
-                        serverMenuItem(for: item, isSelected: item.address == trimmedCurrent)
-                    }
-                }
-            }
-            
-            let linuxServers = serverListManager.servers.filter { $0.kind == 0 || $0.kind == nil }
-            if !linuxServers.isEmpty {
-                Section("Linux / Docker 公共节点池") {
-                    ForEach(linuxServers) { item in
-                        serverMenuItem(for: item, isSelected: item.address == trimmedCurrent)
-                    }
-                }
-            }
-        } label: {
-            HStack(spacing: 10) {
-                serverTypeIconView(for: matchedItem)
-                
-                VStack(alignment: .leading, spacing: 2) {
-                    HStack(spacing: 6) {
-                        Text(matchedItem?.name ?? (serverURL.isEmpty ? "从公共列表中快速选择节点..." : "自定义节点"))
-                            .font(.system(size: 13, weight: .semibold))
-                            .foregroundColor(.primary)
-                            .lineLimit(1)
-                        
-                        if let kindBadge = matchedItem?.kindBadge {
-                            Text(kindBadge)
-                                .font(.system(size: 9, weight: .bold))
-                                .foregroundColor(badgeTextColor(for: matchedItem?.kind))
-                                .padding(.horizontal, 4)
-                                .padding(.vertical, 1.5)
-                                .background(badgeBgColor(for: matchedItem?.kind))
-                                .cornerRadius(4)
-                        }
-                    }
-                    
-                    Text(serverURL.isEmpty ? "数据源: servers.sidestore.io" : serverURL)
-                        .font(.system(size: 10.5, design: .monospaced))
-                        .foregroundColor(.secondary)
-                        .lineLimit(1)
-                }
-                
-                Spacer(minLength: 4)
-                
-                Image(systemName: "chevron.up.chevron.down")
-                    .font(.system(size: 10, weight: .bold))
-                    .foregroundColor(.secondary)
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Color(UIColor.tertiarySystemGroupedBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .overlay(
-                RoundedRectangle(cornerRadius: 10, style: .continuous)
-                    .stroke(matchedItem != nil ? Color.accentColor.opacity(0.35) : Color.primary.opacity(0.08), lineWidth: 0.8)
-            )
-        }
-    }
-    
-    @ViewBuilder
-    private func serverTypeIconView(for item: AnisetteServerItem?) -> some View {
-        let kind = item?.kind
-        let iconBg: Color = {
-            if kind == 2 { return Color.purple.opacity(0.15) }
-            if kind == 1 { return Color.blue.opacity(0.15) }
-            if kind == 0 { return Color.green.opacity(0.15) }
-            return Color.accentColor.opacity(0.12)
-        }()
-        let iconFg: Color = {
-            if kind == 2 { return Color.purple }
-            if kind == 1 { return Color.blue }
-            if kind == 0 { return Color.green }
-            return Color.accentColor
-        }()
-        let iconName: String = {
-            if kind == 2 { return "laptopcomputer" }
-            if kind == 1 { return "desktopcomputer" }
-            if kind == 0 { return "server.rack" }
-            return "globe.asia.australia.fill"
-        }()
-        
-        ZStack {
-            RoundedRectangle(cornerRadius: 8, style: .continuous)
-                .fill(iconBg)
-            Image(systemName: iconName)
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundColor(iconFg)
-        }
-        .frame(width: 30, height: 30)
-    }
-    
-    private func badgeTextColor(for kind: Int?) -> Color {
-        if kind == 2 { return .purple }
-        if kind == 1 { return .blue }
-        if kind == 0 { return .green }
-        return .accentColor
-    }
-    
-    private func badgeBgColor(for kind: Int?) -> Color {
-        if kind == 2 { return Color.purple.opacity(0.12) }
-        if kind == 1 { return Color.blue.opacity(0.12) }
-        if kind == 0 { return Color.green.opacity(0.12) }
-        return Color.accentColor.opacity(0.12)
-    }
-    
-    @ViewBuilder
-    private func serverMenuItem(for item: AnisetteServerItem, isSelected: Bool) -> some View {
-        Button {
-            serverURL = item.address
-            featureNotice = "💡 已切换节点: \(item.name)"
-            if mode == .remoteOnly {
-                if item.kind == 2 {
-                    clientInfo = AutoSignConfig.defaultMacClientInfo
-                    userAgent = AutoSignConfig.defaultMacUserAgent
-                    featureNotice = "💡 已选用 \(item.name)，自动对齐 Mac 原生特征"
-                } else if item.kind == 1 {
-                    clientInfo = AutoSignConfig.defaultWindowsClientInfo
-                    userAgent = AutoSignConfig.defaultWindowsUserAgent
-                    featureNotice = "💡 已选用 \(item.name)，自动对齐 Windows 特征"
-                }
-            }
-        } label: {
-            HStack {
-                if isSelected {
-                    Image(systemName: "checkmark")
-                }
-                Text("\(item.name) (\(item.kindTitle))\(Self.serverHealthSuffix(for: item.address))")
-            }
-        }
-    }
-    
-    // MARK: - URL 输入框
-    
-    @ViewBuilder
-    private var serverURLInputField: some View {
-        HStack(spacing: 6) {
-            Image(systemName: "link")
-                .font(.system(size: 12))
-                .foregroundColor(.secondary)
-            
-            TextField("自定义穿透地址 (https://...)", text: $serverURL)
-                .font(.system(size: 12, design: .monospaced))
-                .autocapitalization(.none)
-                .disableAutocorrection(true)
-                .keyboardType(.URL)
-                .focused($isFieldFocused)
-            
-            if !serverURL.isEmpty {
-                Button(action: { serverURL = "" }) {
-                    Image(systemName: "xmark.circle.fill")
-                        .foregroundColor(.secondary)
-                        .font(.system(size: 13))
-                }
-            }
-            
-            if let pasteboardString = UIPasteboard.general.string, !pasteboardString.isEmpty, serverURL.isEmpty {
-                Button("粘贴") {
-                    serverURL = pasteboardString.trimmingCharacters(in: .whitespacesAndNewlines)
-                }
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundColor(.accentColor)
-            }
-        }
-        .padding(.horizontal, 10)
-        .padding(.vertical, 8)
-        .background(Color(UIColor.tertiarySystemGroupedBackground))
-        .cornerRadius(9)
-    }
-    
-    // MARK: - 快捷预设节点 (移除已失效的本地回环)
-    
-    @ViewBuilder
-    private var quickFillPresetsView: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text("常用稳定公共节点")
-                .font(.system(size: 10.5))
-                .foregroundColor(.secondary)
-            
-            ScrollView(.horizontal, showsIndicators: false) {
-                HStack(spacing: 6) {
-                    ForEach([
-                        ("官方节点 (Mac)", "https://new.ani.sidestore.io"),
-                        ("StikStore", "https://ani3.stikstore.app"),
-                        ("官方节点 (Win)", "https://win.ani.sidestore.io"),
-                        ("jkcoxson (Mac)", "https://mac-ani.jkcoxson.com")
-                    ], id: \.1) { item in
-                        let isChosen = (serverURL == item.1)
-                        Button {
-                            serverURL = item.1
-                            featureNotice = "💡 已快速选定 \(item.0)"
-                        } label: {
-                            Text(item.0)
-                                .font(.system(size: 11, weight: isChosen ? .semibold : .regular))
-                                .foregroundColor(isChosen ? .white : .primary)
-                                .padding(.horizontal, 9)
-                                .padding(.vertical, 4)
-                                .background(isChosen ? Color.accentColor : Color(UIColor.tertiarySystemGroupedBackground))
-                                .clipShape(Capsule())
-                        }
-                        .buttonStyle(PlainButtonStyle())
-                    }
-                }
-            }
-        }
-    }
-    
-    // MARK: - 高级特征参数
-    
-    @ViewBuilder
-    private var advancedHeadersView: some View {
-        VStack(spacing: 8) {
-            HStack(spacing: 6) {
-                Button {
-                    clientInfo = AutoSignConfig.defaultAndroidClientInfo
-                    userAgent = AutoSignConfig.defaultAndroidUserAgent
-                    featureNotice = "💡 已切换为 Pixel 7 (Android 14) 原生特征"
-                } label: {
-                    Text("Pixel 7")
-                        .font(.system(size: 10, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(clientInfo.contains("Pixel") ? Color.accentColor.opacity(0.2) : Color(UIColor.tertiarySystemFill))
-                        .foregroundColor(clientInfo.contains("Pixel") ? .accentColor : .primary)
-                        .cornerRadius(6)
-                }
-                
-                Button {
-                    clientInfo = AutoSignConfig.defaultWindowsClientInfo
-                    userAgent = AutoSignConfig.defaultWindowsUserAgent
-                    featureNotice = "💡 已切换为 Windows 10/11 iTunes 特征"
-                } label: {
-                    Text("Win 10/11")
-                        .font(.system(size: 10, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(clientInfo.contains("Windows;10") ? Color.accentColor.opacity(0.2) : Color(UIColor.tertiarySystemFill))
-                        .foregroundColor(clientInfo.contains("Windows;10") ? .accentColor : .primary)
-                        .cornerRadius(6)
-                }
-                
-                Button {
-                    clientInfo = AutoSignConfig.defaultMacClientInfo
-                    userAgent = AutoSignConfig.defaultMacUserAgent
-                    featureNotice = "💡 已切换为 Mac 原生特征 (Mac15,7 / AltKeeper)"
-                } label: {
-                    Text("Mac (原生)")
-                        .font(.system(size: 10, weight: .medium))
-                        .padding(.horizontal, 8)
-                        .padding(.vertical, 4)
-                        .background(clientInfo.contains("Mac") ? Color.accentColor.opacity(0.2) : Color(UIColor.tertiarySystemFill))
-                        .foregroundColor(clientInfo.contains("Mac") ? .accentColor : .primary)
-                        .cornerRadius(6)
-                }
-                Spacer()
-            }
-            
-            TextField("Client Info", text: $clientInfo)
-                .font(.system(size: 10.5, design: .monospaced))
-                .padding(8)
-                .background(Color(UIColor.tertiarySystemGroupedBackground))
-                .cornerRadius(6)
-            
-            TextField("User Agent", text: $userAgent)
-                .font(.system(size: 10.5, design: .monospaced))
-                .padding(8)
-                .background(Color(UIColor.tertiarySystemGroupedBackground))
-                .cornerRadius(6)
-        }
-    }
-    
-    // MARK: - 模式辅助方法
-
-    private func modeThemeColor(_ m: AnisetteMode) -> Color {
-        switch m {
-        case .smartHybrid: return .blue
-        case .onDevice: return .green
-        case .remoteOnly: return .purple
-        }
-    }
-
-    private func modeIcon(_ m: AnisetteMode) -> String {
-        switch m {
-        case .smartHybrid: return "bolt.shield.fill"
-        case .onDevice: return "iphone.gen3"
-        case .remoteOnly: return "macmini.fill"
-        }
-    }
-
-    private func modeBannerTitle(_ m: AnisetteMode) -> String {
-        switch m {
-        case .smartHybrid: return "端内优先 · 远程兜底模式（推荐）"
-        case .onDevice: return "纯端内原生引擎模式"
-        case .remoteOnly: return "远程 Anisette 服务器模式"
-        }
-    }
-
-    private func modeBannerSubtitle(_ m: AnisetteMode) -> String {
-        m.description
-    }
-    
-    private func cleanURL(_ raw: String) -> String {
-        var str = raw.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !str.isEmpty && !str.lowercased().hasPrefix("http://") && !str.lowercased().hasPrefix("https://") {
-            str = "http://" + str
-        }
-        return str
-    }
-}
-
-// MARK: - 4.1 OTA 清单生成服务器配置卡片
-
-private struct EditManifestServerURLCard: View {
-    let initialURL: String
-    let onSave: (String) -> Void
-    let onDismiss: () -> Void
-    
-    @State private var serverURL: String = ""
-    @FocusState private var isFieldFocused: Bool
-    
-    init(initialURL: String, onSave: @escaping (String) -> Void, onDismiss: @escaping () -> Void) {
-        self.initialURL = initialURL
-        self._serverURL = State(initialValue: initialURL)
-        self.onSave = onSave
-        self.onDismiss = onDismiss
-    }
-    
-    public var body: some View {
-        VStack(spacing: 16) {
-            Text("OTA 直装清单服务")
-                .font(.system(size: 17, weight: .bold))
-                .foregroundColor(.primary)
-                .padding(.top, 20)
-            
-            VStack(spacing: 10) {
-                HStack(spacing: 8) {
-                    TextField("https://ipa.gnoix.com/", text: $serverURL)
-                        .font(.system(size: 13, design: .monospaced))
-                        .autocapitalization(.none)
-                        .disableAutocorrection(true)
-                        .keyboardType(.URL)
-                        .focused($isFieldFocused)
-                    
-                    if !serverURL.isEmpty {
-                        Button(action: { serverURL = "" }) {
-                            Image(systemName: "xmark.circle.fill")
-                                .foregroundColor(.secondary)
-                                .font(.system(size: 14))
-                        }
-                    }
-                }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 10)
-                .background(Color(UIColor.tertiarySystemGroupedBackground))
-                .cornerRadius(10)
-                
-                HStack(spacing: 8) {
-                    Button(action: {
-                        serverURL = OTAInstallerService.defaultManifestServerURL
-                    }) {
-                        Text("Cloudflare 节点")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(serverURL == OTAInstallerService.defaultManifestServerURL ? .white : .primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(serverURL == OTAInstallerService.defaultManifestServerURL ? Color.accentColor : Color(UIColor.tertiarySystemGroupedBackground))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    
-                    Button(action: {
-                        serverURL = OTAInstallerService.fallbackManifestServerURL
-                    }) {
-                        Text("palera1n 节点")
-                            .font(.system(size: 11.5, weight: .medium))
-                            .foregroundColor(serverURL == OTAInstallerService.fallbackManifestServerURL ? .white : .primary)
-                            .padding(.horizontal, 10)
-                            .padding(.vertical, 5)
-                            .background(serverURL == OTAInstallerService.fallbackManifestServerURL ? Color.accentColor : Color(UIColor.tertiarySystemGroupedBackground))
-                            .clipShape(Capsule())
-                    }
-                    .buttonStyle(PlainButtonStyle())
-                    
-                    Spacer()
-                }
-            }
-            .padding(.horizontal, 16)
-            
-            HStack(spacing: 10) {
-                Button(action: onDismiss) {
-                    Text("取消")
-                        .font(.system(size: 14, weight: .medium))
-                        .foregroundColor(.secondary)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(Color(UIColor.tertiarySystemGroupedBackground))
-                        .cornerRadius(10)
-                }
-                
-                Button(action: {
-                    let finalURL = serverURL.trimmingCharacters(in: .whitespacesAndNewlines)
-                    onSave(finalURL.isEmpty ? OTAInstallerService.defaultManifestServerURL : finalURL)
-                    onDismiss()
-                }) {
-                    Text("保存")
-                        .font(.system(size: 14, weight: .semibold))
-                        .foregroundColor(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 11)
-                        .background(Color.accentColor)
-                        .cornerRadius(10)
-                }
-            }
-            .padding(.horizontal, 16)
-            .padding(.bottom, 16)
-        }
-        .onAppear {
-            DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
-                isFieldFocused = true
-            }
-        }
-    }
-}
-
 // MARK: - 通用键值显示小组件
 
 private struct DetailRow: View {
@@ -1339,7 +176,7 @@ private struct DetailRow: View {
     }
 }
 
-// MARK: - 5. LiveContainer 免 JIT 开发者证书导出授权卡片
+// MARK: - 2. LiveContainer 免 JIT 开发者证书导出授权卡片
 
 public struct ExportCertificateCard: View {
     let callbackTemplate: String
@@ -1497,17 +334,23 @@ public struct SigningConsoleCard: View {
     public var onDismiss: () -> Void
     public var onInstallToSpringboard: (() -> Void)?
     public var onExportIPA: ((URL) -> Void)?
+    /// 缝合怪 V55: p12 证书页 OTA 安装也走本控制台；为 true 时
+    /// 底部按本地 OTA 直装口径显示（不依赖 AutoSignManager 的
+    /// 自定义证书槽状态）。
+    public var isCustomCertInstall: Bool
     
     public init(
         appName: String,
         onDismiss: @escaping () -> Void,
         onInstallToSpringboard: (() -> Void)? = nil,
-        onExportIPA: ((URL) -> Void)? = nil
+        onExportIPA: ((URL) -> Void)? = nil,
+        isCustomCertInstall: Bool = false
     ) {
         self.appName = appName
         self.onDismiss = onDismiss
         self.onInstallToSpringboard = onInstallToSpringboard
         self.onExportIPA = onExportIPA
+        self.isCustomCertInstall = isCustomCertInstall
     }
     
     public var body: some View {
@@ -1669,6 +512,7 @@ public struct SigningConsoleCard: View {
                 } else if manager.signingCompletedSuccessfully {
                     // 签名成功操作组
                     let isLastSignCustomCert: Bool = {
+                        if isCustomCertInstall { return true }
                         if let app = manager.lastSignedApp {
                             return manager.signingRoute(for: app) == .customCertificate
                         }

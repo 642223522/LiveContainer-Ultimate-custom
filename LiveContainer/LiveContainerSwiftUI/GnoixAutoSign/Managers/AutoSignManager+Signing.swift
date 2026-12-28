@@ -138,7 +138,7 @@ extension AutoSignManager {
         }
         
         // Team 前置检查（后台收紧）：后台无法弹窗选 Team，多 Team 且既无记忆又无历史时绝不静默用列表首个——
-        // 整轮中止，形态与上方配对/VPN 门禁一致（直接返回失败结果，由 AutoRenewAppsIntent 把 message 展示给用户）。
+        // 整轮中止，形态与上方配对/VPN 门禁一致（直接返回失败结果，由 FengheguaiRenewAppsIntent 把 message 展示给用户）。
         // 放行条件（任一成立）：已有记忆 / 自定义证书模式 / 列表拉取失败（不因检查本身制造新失败，交 resolver 兜底）/
         // 列表不足 2 个 / 槽中上次实际使用的 Team 仍在列表中（resolver 命中槽时还会把它追认为正式记忆）。
         // 位置说明：本函数入口没有统一的会话确保点（会话在单应用路径下游才确保），fetchAvailableTeams 直读已存 Token，
@@ -579,8 +579,7 @@ extension AutoSignManager {
             return (false, err)
         }
         
-        if config.anisetteMode == .remoteOnly,
-           config.anisetteServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+        if config.anisetteServerURL.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
             let err = "请先前往「容器 → 设置 → Anisette 引擎」配置服务器地址。"
             self.statusMessage = err
             return (false, err)
@@ -1628,12 +1627,12 @@ extension AutoSignManager {
 
     // MARK: - 端内一键转正：克隆安装独立个人签名版宿主应用 (防原地覆盖闪退 / 脱离企业跳板证书)
 
-    /// 检测当前运行的 Gnoix 宿主是否正在使用外部/跳板证书（如企业证书、全能签或非当前登录 Apple ID 的 Team ID）
-    /// 若用户运行的是 Ad-Hoc/Enterprise 分发自建宿主（或已导入独立 P12 / 含内置 VPN 权限），则不视为跳板证书、不弹出转正引导。
+    /// 检测当前运行的宿主是否正在使用外部/跳板证书（如企业证书、全能签或非当前登录 Apple ID 的 Team ID）
+    /// 若用户运行的是 Ad-Hoc/Enterprise 分发自建宿主（或已导入独立 P12 / 宿主描述文件含 VPN 权限），则不视为跳板证书、不弹出转正引导。
     public var isHostRunningUnderExternalBootstrapCert: Bool {
         if hasCustomCertificate
             || SigningEngine.shared.isHostDistributionSigned
-            || BuiltInLoopbackVPNManager.hostProfileHasVPNEntitlement() {
+            || Self.hostProfileHasVPNEntitlement() {
             return false
         }
         guard let provData = SigningEngine.shared.loadHostEmbeddedProvisionData(),
@@ -2084,11 +2083,11 @@ extension AutoSignManager {
                 SystemLogManager.shared.log(line, level: line.contains("⚠️") ? .warn : .info, tag: "EmbedResign")
             }
 
-            let stoppedLoopback = await BuiltInLoopbackVPNManager.shared.stopAndWaitUntilDisconnected()
+            // 缝合怪无内置回环 VPN；外部隧道照旧，覆盖安装前先断开避免占用挂起
             let stoppedProxy = await ProxyVPNManager.shared.stopAndWaitUntilDisconnected()
-            if stoppedLoopback || stoppedProxy {
-                await progressHandler?("正在自动断开内置 VPN，准备覆盖安装...", 0.88)
-                SystemLogManager.shared.log("覆盖安装前已自动断开内置 VPN 扩展，避免扩展占用导致安装挂起", level: .info, tag: "EmbedResign")
+            if stoppedProxy {
+                await progressHandler?("正在自动断开 VPN，准备覆盖安装...", 0.88)
+                SystemLogManager.shared.log("覆盖安装前已自动断开 VPN，避免扩展占用导致安装挂起", level: .info, tag: "EmbedResign")
             }
 
             await HostUpdatePreparation.prepareForHostUpdate(stopVPN: true)
@@ -2720,4 +2719,30 @@ extension AutoSignManager {
         }
     }
 
+    /// 缝合怪 V55: 宿主描述文件是否含 VPN（packet-tunnel）权限。
+    /// 原判定在已删的内置回环管理器里，现内联到此，判定口径不变：
+    /// 只看包内 embedded.mobileprovision 的 networkextension 权限。
+    static func hostProfileHasVPNEntitlement() -> Bool {
+        let candidates: [URL?] = [
+            Bundle.main.url(forResource: "embedded", withExtension: "mobileprovision"),
+            Optional(Bundle.main.bundleURL.appendingPathComponent("embedded.mobileprovision"))
+        ]
+        for case let url? in candidates {
+            guard FileManager.default.fileExists(atPath: url.path),
+                  let data = try? Data(contentsOf: url),
+                  let plistData = SigningEngine.shared.extractPlistFromMobileProvision(data),
+                  let plist = try? PropertyListSerialization.propertyList(from: plistData, options: [], format: nil) as? [String: Any],
+                  let entitlements = plist["Entitlements"] as? [String: Any] else {
+                continue
+            }
+            if let providers = entitlements["com.apple.developer.networking.networkextension"] as? [String] {
+                return providers.contains {
+                    let lower = $0.lowercased()
+                    return lower == "packet-tunnel-provider" || lower == "packet-tunnel-provider-systemextension"
+                }
+            }
+            return false
+        }
+        return false
+    }
 }

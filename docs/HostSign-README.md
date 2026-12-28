@@ -52,9 +52,9 @@
    - `LCSideStoreAppsClient.setAnisetteURL(_:)` → `HostSigningClient.setAnisetteURL(_:)`
    - 刷新：`RefreshAllAppsIntent` 路径 → `HostSigningClient.refreshAll(...)`
    - `certSign`（p12）不在本目录范围，保持原路径。
-4. OTA 安装 sheet 宿主：`LCOtaInstaller` 的 sheet 目前只挂在证书签名页。
-   ID 签名安装/刷新触发 OTA 时系统弹窗会自动弹（V18 行为），
-   但进度/重试 sheet 需要在容器页或签名页也挂一份，否则只有弹窗。
+4. OTA 安装控制台宿主：p12 装桌面走 OTAInstallerService +
+   SigningConsoleCard 控制台小窗（V55），宿主挂在证书签名页；
+   ID 签名控制台挂在容器页。
 5. 删内嵌 SideStore（SideStoreApp.framework、SideStoreSupport、
    BuiltInSideStoreAppInfo 等）是独立一步，不在本目录范围；
    删之前先真机验通宿主登录+签名+刷新全链。

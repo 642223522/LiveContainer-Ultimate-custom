@@ -9,6 +9,8 @@
 //  signAppFolder（项目选的证书）-> 打包进「应用」。装桌面回环
 //  AFC/免回环直连改走现底配对安装通道，装容器走现容器导入
 //  通知。证书和密码只存钥匙串，不落日志。
+//  缝合怪 V55: p12 装桌面 OTA 改接 OTAInstallerService +
+//  SigningConsoleCard 控制台小窗，旧本地 OTA 安装器已删。
 //
 
 import SwiftUI
@@ -725,6 +727,12 @@ final class LCCertSignModel: ObservableObject {
     @Published var outputs: [LCCertSignOutput] = []
     @Published var stage: String? = nil
     @Published var resultMessage: String? = nil
+    // 缝合怪 V55: OTA 装桌面控制台小窗状态（与 ID 签名共用
+    // SigningConsoleCard，状态走 AutoSignManager 控制台字段）。
+    @Published var consoleModal: CustomModalType? = nil
+    private var pendingOTAOutput: LCCertSignOutput? = nil
+    /// 控制台「导出已签名 IPA」回调用（导出仍走「应用」原分享路径）。
+    var pendingOTAOutputForExport: LCCertSignOutput? { pendingOTAOutput }
     // Custom v34: DEB 自动附加 toggle + copy toast.
     @Published var debAutoAttach: Bool = UserDefaults.standard.object(forKey: "LCCertSignDebAutoAttach") as? Bool ?? true {
         didSet { UserDefaults.standard.set(debAutoAttach, forKey: "LCCertSignDebAutoAttach") }
@@ -1180,6 +1188,63 @@ final class LCCertSignModel: ObservableObject {
         }
     }
 
+    /// 装桌面（OTA）：控制台小窗 + OTAInstallerService 本地直装。
+    /// 通道由 OTAInstallerService 按网络自动选（公信回环全本地 /
+    /// 本地 HTTPS / 清单服务器中转），不再分流量版/离线版。
+    @MainActor
+    func installOutputOTA(_ output: LCCertSignOutput) {
+        let url = LCCertSignStore.outputURL(output)
+        guard FileManager.default.fileExists(atPath: url.path) else {
+            resultMessage = "文件不存在，可能已被删除"
+            return
+        }
+        pendingOTAOutput = output
+        let manager = AutoSignManager.shared
+        manager.signingLogs = []
+        manager.currentSigningAppName = output.appName.isEmpty ? output.fileName : output.appName
+        manager.isProcessing = true
+        manager.progress = 0.1
+        manager.statusMessage = "正在准备 OTA 安装…"
+        manager.signingCompletedSuccessfully = false
+        manager.lastSignedPackageURL = url
+        manager.lastSignedApp = nil
+        manager.logSigning("p12 证书签名产物：\(output.fileName)")
+        if !output.bundleID.isEmpty {
+            manager.logSigning("Bundle ID：\(output.bundleID)\(output.version.isEmpty ? "" : " · v\(output.version)")")
+        }
+        consoleModal = .signingConsole(appName: manager.currentSigningAppName)
+        // 控制台先上屏，再拉起系统安装弹窗（与旧 OTA 行为一致）
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.4) { [weak self] in
+            self?.triggerPendingOTAInstall()
+        }
+    }
+
+    /// 控制台底部「本地 OTA 直装」/ 首次自动触发共用。
+    @MainActor
+    func triggerPendingOTAInstall() {
+        guard let output = pendingOTAOutput else { return }
+        let manager = AutoSignManager.shared
+        manager.isProcessing = true
+        manager.progress = 0.5
+        manager.statusMessage = "正在拉起系统 OTA 安装…"
+        manager.logSigning("正在通过本地 OTA 通道拉起系统安装确认…")
+        let res = OTAInstallerService.shared.triggerLocalOTAInstall(
+            ipaURL: LCCertSignStore.outputURL(output),
+            bundleID: output.bundleID,
+            appName: output.appName.isEmpty ? output.fileName : output.appName,
+            appVersion: output.version.isEmpty ? nil : output.version)
+        manager.isProcessing = false
+        manager.signingCompletedSuccessfully = res.success
+        manager.progress = res.success ? 1.0 : 0
+        manager.statusMessage = res.success ? "已拉起系统安装确认" : "OTA 安装拉起失败"
+        manager.logSigning(res.success ? "✔ \(res.message)" : "❌ \(res.message)")
+        if res.success, globalDeleteAfterInstall {
+            // 系统拉取的是本地服务上的这份文件，装完前不能删；
+            // 与旧 OTA 一致不自动删除，保留在「应用」手动删。
+            manager.logSigning("安装后自动删除对 OTA 不执行（系统还要从本地拉取），装完在「应用」手动删。")
+        }
+    }
+
     func installOutputToContainer(_ output: LCCertSignOutput) {
         let fm = FileManager.default
         // Custom v34: resolve the real file (meta may point at a
@@ -1239,11 +1304,6 @@ struct LCCertSignView: View {
     @StateObject private var model = LCCertSignModel()
     @EnvironmentObject private var sharedModel: SharedModel
     @State private var choosingIPA = false
-    // Custom V19: the ONLY OTA sheet host. V18 put one on every
-    // output row + settings, all observing $isPresenting which
-    // was never cleared — closing the sheet re-presented it
-    // from the next row. One host + finish() clears state.
-    @ObservedObject private var otaInstaller = LCOtaInstaller.shared
 
     var body: some View {
         NavigationView {
@@ -1332,12 +1392,6 @@ struct LCCertSignView: View {
             } message: {
                 Text(model.resultMessage ?? "")
             }
-            .sheet(isPresented: Binding(
-                get: { otaInstaller.isPresenting },
-                set: { if !$0 { otaInstaller.finish() } }
-            )) {
-                LCOtaInstallSheet()
-            }
             .onAppear {
                 model.reloadAll()
             }
@@ -1361,6 +1415,24 @@ struct LCCertSignView: View {
             }
         }
         .navigationViewStyle(StackNavigationViewStyle())
+        .overlay {
+            // 缝合怪 V55: OTA 装桌面控制台小窗（唯一宿主，挂
+            // NavigationView 外层盖住导航栏，与容器页控制台一致）
+            if model.consoleModal != nil {
+                ModernModalHostView(
+                    activeModal: $model.consoleModal,
+                    onInstallToSpringboard: { model.triggerPendingOTAInstall() },
+                    onExportSignedIPA: { _ in
+                        if let output = model.pendingOTAOutputForExport {
+                            model.shareOutput(output)
+                        }
+                    },
+                    consoleIsCustomCertInstall: true
+                )
+                .zIndex(996)
+                .transition(.opacity.combined(with: .scale(scale: 0.94)))
+            }
+        }
     }
 
     // Custom V7: one section button per toolbar item (see
@@ -1544,17 +1616,8 @@ struct LCCertSignOutputRow: View {
             }
         }
         .confirmationDialog("安装到哪里？", isPresented: $showInstallDestination, titleVisibility: .visible) {
-            Button("安装到桌面（OTA 流量）") {
-                LCOtaInstaller.shared.startInstall(
-                    ipaURL: LCCertSignStore.outputURL(output),
-                    bundleID: output.bundleID, appName: output.appName,
-                    version: output.version, mode: .semiLocal)
-            }
-            Button("安装到桌面（OTA 离线）") {
-                LCOtaInstaller.shared.startInstall(
-                    ipaURL: LCCertSignStore.outputURL(output),
-                    bundleID: output.bundleID, appName: output.appName,
-                    version: output.version, mode: .offline)
+            Button("安装到桌面（OTA）") {
+                model.installOutputOTA(output)
             }
             Button("安装到桌面（免回环直连）") {
                 Task { await model.installOutputDirect(output) }
@@ -1569,7 +1632,7 @@ struct LCCertSignOutputRow: View {
         } message: {
             Text(output.certName.isEmpty
                  ? "这份是仅修改配置（不签名），装到桌面会被系统拒绝，装到容器没问题。"
-                 : "OTA 流量：有流量/Wi-Fi 就能装。OTA 离线：装信任描述文件后飞行也能装（Surge 本地解析）。免回环直连/回环 AFC：走配对安装通道，需要配对文件和回环/隧道在线。")
+                 : "OTA：控制台小窗拉起系统安装，通道按网络自动选（公信回环全本地/清单中转），有流量/Wi-Fi 就能装；飞行模式需 Surge 本地解析（见设置「OTA 离线安装」）。免回环直连/回环 AFC：走配对安装通道，需要配对文件和回环/隧道在线。")
         }
     }
 
@@ -2083,16 +2146,16 @@ struct LCCertSignSettingsView: View {
             }
             Section("OTA 离线安装") {
                 Button {
-                    LCOtaInstaller.shared.startProfileInstall()
+                    OTAInstallerService.shared.downloadRootCAProfile()
                 } label: {
                     Label("安装离线信任描述文件", systemImage: "checkmark.shield")
                 }
                 Button {
-                    UIPasteboard.general.string = "[Host]\n" + LCOtaInstaller.surgeHostLine
+                    UIPasteboard.general.string = "[Host]\n\(OTAInstallerService.shared.backloopDomain) = 127.0.0.1"
                 } label: {
                     Label("复制 Surge 本地解析（飞行模式用）", systemImage: "doc.on.doc")
                 }
-                Text("离线版先装描述文件，再到 设置→通用→关于本机→证书信任设置 开启完全信任。飞行模式下 Surge 要开着，配置 [Host] 里加 \(LCOtaInstaller.surgeHostLine)。有流量时不用这步，直接用 OTA 流量版。")
+                Text("有流量/Wi-Fi 时 OTA 自动走公信回环通道，不用装描述文件。本地 HTTPS 通道需先装信任描述文件，再到 设置→通用→关于本机→证书信任设置 开启完全信任。飞行模式下 Surge 要开着，配置 [Host] 里加 \(OTAInstallerService.shared.backloopDomain) = 127.0.0.1。")
                     .font(.caption)
                     .foregroundStyle(.secondary)
             }
