@@ -1613,13 +1613,13 @@ final class LCExtensionMultitaskManager {
         }
         let rootVC = MultitaskDockManager.shared.windowHostingView
             .window?.rootViewController
-        let window = DecoratedAppSceneViewController(
+        guard let window = DecoratedAppSceneViewController(
             windowName: title,
             iconSystemName: iconSystemName.isEmpty
                 ? "puzzlepiece.extension.fill" : iconSystemName,
             extensionID: id,
             rootVC: rootVC,
-            contentVC: hosting)
+            contentVC: hosting) else { return }
         windows[id] = window
         window.onCloseHandler = { [weak self] in
             self?.windows.removeValue(forKey: id)
