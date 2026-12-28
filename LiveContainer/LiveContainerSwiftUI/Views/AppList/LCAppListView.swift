@@ -115,7 +115,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // 更新/删除不即时增减，彻底退出重启后生效（弹窗明说）。
     @State private var extensionDirectItems: [LCExtensionDirectItem]? = nil
     @State private var openedExtensionID: String? = nil
-    @State private var multitaskExtensionID: String? = nil
     @State private var uninstallTarget: LCAppModel?
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
     /// 经典模式内置 JIT attach 已失败：弹窗按钮改「无 JIT 启动」明说。
@@ -176,7 +175,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     ForEach(items) { item in
                         Button {
                             if extensionStore.isMultitask(id: item.id) {
-                                multitaskExtensionID = item.id
+                                LCExtensionMultitaskManager.shared.open(
+                                    id: item.id, title: item.title)
                             } else {
                                 openedExtensionID = item.id
                             }
@@ -935,16 +935,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         .onReceive(NotificationCenter.default.publisher(
             for: NSNotification.Name("LCIDSignInstallIPA"))) { note in
             if let url = note.object as? URL { startIDSignInstall(url) }
-        }
-        .overlay {
-            if let mid = multitaskExtensionID {
-                LCExtensionMultitaskWindow(
-                    moduleID: mid,
-                    title: extensionDirectItems?.first(where: { $0.id == mid })?.title ?? "扩展") {
-                    multitaskExtensionID = nil
-                }
-                .zIndex(997)
-            }
         }
         .background(EmptyView().cellularGuideSheet())
         .alert("签名安装", isPresented: Binding(

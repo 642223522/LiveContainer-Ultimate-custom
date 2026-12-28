@@ -935,7 +935,7 @@ struct LCExtensionsView: View {
                             .foregroundColor(.secondary)
                     }
                 } else {
-                    Section(header: Text("已安装扩展"), footer: Text("每行后面的开关是多任务窗口：打开后点扩展在小窗里运行，关了还是整页打开。")) {
+                    Section(header: Text("已安装扩展"), footer: Text("每行后面的开关是多任务窗口：打开后点扩展像容器里那样开窗运行（可拖动、缩放、最小化到停靠条、多窗共存），关了还是整页打开。")) {
                         ForEach(store.records) { record in
                             HStack {
                                 NavigationLink {
@@ -1132,7 +1132,6 @@ struct LCExtensionDetailView: View {
     @Environment(\.dismiss) private var dismiss
     @EnvironmentObject private var sharedModel: SharedModel
     @State private var showingDeleteConfirm = false
-    @State private var showingMultitaskWindow = false
     @State private var showFailureDetail = false
     @State private var restartNotice: String?
 
@@ -1188,9 +1187,10 @@ struct LCExtensionDetailView: View {
                     Section {
                         if store.isMultitask(id: record.id) {
                             Button {
-                                showingMultitaskWindow = true
+                                LCExtensionMultitaskManager.shared.open(
+                                    id: record.id, title: record.manifest.name)
                             } label: {
-                                Label("小窗打开\(module.descriptor.title)", systemImage: module.descriptor.iconSystemName)
+                                Label("多任务打开\(module.descriptor.title)", systemImage: module.descriptor.iconSystemName)
                             }
                         } else {
                             NavigationLink {
@@ -1237,14 +1237,6 @@ struct LCExtensionDetailView: View {
                 }
             } else {
                 Text("扩展已删除。").foregroundColor(.secondary)
-            }
-        }
-        .overlay {
-            if showingMultitaskWindow, let record {
-                LCExtensionMultitaskWindow(
-                    moduleID: record.id, title: record.manifest.name) {
-                    showingMultitaskWindow = false
-                }
             }
         }
         .navigationTitle(record?.manifest.name ?? "扩展")
@@ -1579,51 +1571,267 @@ struct LCExtensionModuleView: View {
 }
 
 
-/// V53: 扩展多任务小窗——浮动可拖窗口，标题栏关闭，
-/// 内容即扩展模块页，与客人/容器同屏运行（宿主进程内）。
-struct LCExtensionMultitaskWindow: View {
-    let moduleID: String
-    let title: String
-    let onClose: () -> Void
-    @State private var offset: CGSize = .zero
-    @State private var dragStart: CGSize = .zero
+/// V72: 扩展多任务像容器里客人那样——全局多窗共存、标题栏
+/// 拖动、右下角缩放、最小化到停靠条、最大化/还原、关闭；
+/// 窗口挂在根视图（LCTabView），切 tab/返回不销毁，最小化
+/// 只隐藏不卸载（播放/状态不断）；重复打开同一扩展置前还原，
+/// 不重建。停靠条常驻底栏上方，点图标置前/还原。
+@MainActor
+final class LCExtensionMultitaskManager: ObservableObject {
+    static let shared = LCExtensionMultitaskManager()
+
+    struct WindowState: Identifiable {
+        let id: String
+        var title: String
+        var offset: CGSize = .zero
+        var size: CGSize? = nil
+        var minimized = false
+        var maximized = false
+        var z: Int = 0
+    }
+
+    @Published private(set) var windows: [WindowState] = []
+    private var zCounter = 0
+
+    func open(id: String, title: String) {
+        zCounter += 1
+        if let idx = windows.firstIndex(where: { $0.id == id }) {
+            windows[idx].title = title
+            windows[idx].minimized = false
+            windows[idx].z = zCounter
+        } else {
+            // 级联错开，像容器多窗那样不完全重叠
+            let step = CGFloat(windows.count % 5) * 28
+            windows.append(WindowState(
+                id: id, title: title,
+                offset: CGSize(width: step, height: step),
+                z: zCounter))
+        }
+    }
+
+    func close(id: String) {
+        windows.removeAll { $0.id == id }
+    }
+
+    func minimize(id: String) {
+        guard let idx = windows.firstIndex(where: { $0.id == id }) else { return }
+        windows[idx].minimized = true
+    }
+
+    func restore(id: String) {
+        zCounter += 1
+        guard let idx = windows.firstIndex(where: { $0.id == id }) else { return }
+        windows[idx].minimized = false
+        windows[idx].z = zCounter
+    }
+
+    func bringToFront(id: String) {
+        guard let idx = windows.firstIndex(where: { $0.id == id }),
+              windows[idx].z != zCounter else { return }
+        zCounter += 1
+        windows[idx].z = zCounter
+    }
+
+    func toggleMaximized(id: String) {
+        guard let idx = windows.firstIndex(where: { $0.id == id }) else { return }
+        windows[idx].maximized.toggle()
+        bringToFront(id: id)
+    }
+
+    func update(id: String, offset: CGSize? = nil, size: CGSize? = nil) {
+        guard let idx = windows.firstIndex(where: { $0.id == id }) else { return }
+        if let offset { windows[idx].offset = offset }
+        if let size { windows[idx].size = size }
+    }
+}
+
+/// 全局覆盖层：所有扩展多任务窗 + 停靠条。挂 LCTabView 根部。
+struct LCExtensionMultitaskOverlay: View {
+    @ObservedObject private var manager = LCExtensionMultitaskManager.shared
 
     var body: some View {
         GeometryReader { geo in
-            let width = min(geo.size.width * 0.92, 560)
-            let height = min(geo.size.height * 0.82, 760)
-            VStack(spacing: 0) {
-                HStack {
-                    Text(title).font(.subheadline).bold().lineLimit(1)
-                    Spacer()
-                    Button {
-                        onClose()
-                    } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .foregroundColor(.secondary)
-                    }
-                    .accessibilityLabel("关闭小窗")
+            ZStack {
+                ForEach(manager.windows.sorted(by: { $0.z < $1.z })) { win in
+                    LCExtensionMultitaskWindowView(
+                        window: win, containerSize: geo.size)
+                        .zIndex(Double(win.z))
                 }
-                .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .background(Color(uiColor: UIColor.secondarySystemBackground))
-                .gesture(
-                    DragGesture()
-                        .onChanged { value in
-                            offset = CGSize(
-                                width: dragStart.width + value.translation.width,
-                                height: dragStart.height + value.translation.height)
-                        }
-                        .onEnded { _ in dragStart = offset })
-                LCExtensionModuleView(moduleID: moduleID)
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
+                if !manager.windows.isEmpty {
+                    VStack {
+                        Spacer()
+                        dock
+                            .padding(.bottom, 56)
+                    }
+                    .zIndex(10_000)
+                }
             }
-            .frame(width: width, height: height)
-            .background(Color(uiColor: UIColor.systemBackground))
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .shadow(radius: 18)
-            .position(x: geo.size.width / 2 + offset.width,
-                      y: geo.size.height / 2 + offset.height)
         }
+        .ignoresSafeArea(.keyboard)
+        .allowsHitTesting(!manager.windows.isEmpty)
+    }
+
+    private var dock: some View {
+        HStack(spacing: 8) {
+            ForEach(manager.windows.sorted(by: { $0.z < $1.z })) { win in
+                Button {
+                    if win.minimized {
+                        manager.restore(id: win.id)
+                    } else {
+                        manager.bringToFront(id: win.id)
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Image(systemName: win.minimized
+                              ? "macwindow" : "macwindow.badge.plus")
+                            .font(.caption)
+                        Text(win.title)
+                            .font(.caption)
+                            .lineLimit(1)
+                    }
+                    .padding(.horizontal, 10)
+                    .padding(.vertical, 6)
+                    .background(Capsule().fill(
+                        Color(uiColor: UIColor.secondarySystemBackground)))
+                    .opacity(win.minimized ? 0.55 : 1)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("扩展窗口\(win.title)")
+            }
+        }
+        .padding(.horizontal, 10)
+        .padding(.vertical, 6)
+        .background(Capsule().fill(.ultraThinMaterial))
+        .shadow(radius: 8)
+    }
+}
+
+private struct LCExtensionMultitaskWindowView: View {
+    let window: LCExtensionMultitaskManager.WindowState
+    let containerSize: CGSize
+    @ObservedObject private var manager = LCExtensionMultitaskManager.shared
+    @State private var dragOffset: CGSize? = nil
+    @State private var dragStart: CGSize = .zero
+    @State private var resizeSize: CGSize? = nil
+    @State private var resizeStart: CGSize = .zero
+
+    private var defaultSize: CGSize {
+        CGSize(width: min(containerSize.width * 0.92, 560),
+               height: min(containerSize.height * 0.82, 760))
+    }
+
+    private var size: CGSize {
+        if window.maximized { return containerSize }
+        return resizeSize ?? window.size ?? defaultSize
+    }
+
+    private var offset: CGSize {
+        window.maximized ? .zero : (dragOffset ?? window.offset)
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            titleBar
+            LCExtensionModuleView(moduleID: window.id)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+        .frame(width: size.width, height: size.height)
+        .background(Color(uiColor: UIColor.systemBackground))
+        .clipShape(RoundedRectangle(
+            cornerRadius: window.maximized ? 0 : 16))
+        .shadow(radius: window.maximized ? 0 : 18)
+        .overlay(alignment: .bottomTrailing) {
+            if !window.maximized {
+                resizeHandle
+            }
+        }
+        .position(x: containerSize.width / 2 + offset.width,
+                  y: containerSize.height / 2 + offset.height)
+        // 最小化只隐藏不卸载，状态/播放不断
+        .opacity(window.minimized ? 0 : 1)
+        .allowsHitTesting(!window.minimized)
+        .simultaneousGesture(TapGesture().onEnded {
+            manager.bringToFront(id: window.id)
+        })
+    }
+
+    private var titleBar: some View {
+        HStack(spacing: 14) {
+            Text(window.title).font(.subheadline).bold().lineLimit(1)
+            Spacer()
+            Button {
+                manager.minimize(id: window.id)
+            } label: {
+                Image(systemName: "minus.circle.fill")
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityLabel("最小化")
+            Button {
+                manager.toggleMaximized(id: window.id)
+            } label: {
+                Image(systemName: window.maximized
+                      ? "arrow.down.right.and.arrow.up.left.circle.fill"
+                      : "arrow.up.left.and.arrow.down.right.circle.fill")
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityLabel(window.maximized ? "还原窗口" : "最大化")
+            Button {
+                manager.close(id: window.id)
+            } label: {
+                Image(systemName: "xmark.circle.fill")
+                    .foregroundColor(.secondary)
+            }
+            .accessibilityLabel("关闭窗口")
+        }
+        .padding(.horizontal, 12)
+        .padding(.vertical, 8)
+        .background(Color(uiColor: UIColor.secondarySystemBackground))
+        .gesture(
+            DragGesture()
+                .onChanged { value in
+                    if dragOffset == nil { dragStart = window.offset }
+                    let maxX = max(0, (containerSize.width - 120) / 2)
+                    let maxY = max(0, (containerSize.height - 80) / 2)
+                    dragOffset = CGSize(
+                        width: min(max(dragStart.width + value.translation.width,
+                                       -maxX), maxX),
+                        height: min(max(dragStart.height + value.translation.height,
+                                        -maxY), maxY))
+                }
+                .onEnded { _ in
+                    if let dragOffset {
+                        manager.update(id: window.id, offset: dragOffset)
+                    }
+                    dragOffset = nil
+                })
+    }
+
+    private var resizeHandle: some View {
+        Image(systemName: "arrow.up.left.and.arrow.down.right")
+            .font(.caption2)
+            .foregroundColor(.secondary)
+            .frame(width: 28, height: 28)
+            .background(Circle().fill(
+                Color(uiColor: UIColor.secondarySystemBackground)))
+            .padding(6)
+            .gesture(
+                DragGesture()
+                    .onChanged { value in
+                        if resizeSize == nil {
+                            resizeStart = window.size ?? defaultSize
+                        }
+                        resizeSize = CGSize(
+                            width: min(max(resizeStart.width + value.translation.width,
+                                           260), containerSize.width),
+                            height: min(max(resizeStart.height + value.translation.height,
+                                            320), containerSize.height))
+                    }
+                    .onEnded { _ in
+                        if let resizeSize {
+                            manager.update(id: window.id, size: resizeSize)
+                        }
+                        resizeSize = nil
+                    })
+            .accessibilityLabel("缩放窗口")
     }
 }
