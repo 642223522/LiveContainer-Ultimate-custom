@@ -342,46 +342,34 @@ final class LCHostSignManager: ObservableObject {
         }
     }
 
-    /// V58: 弹窗直接吊销咱们旧证书（来源 FengHeGuai/Gnoix，
-    /// 最旧一张）并自动续生成，不跳页、不吊 SideStore 的。
-    /// 没有咱们的证书明说，不擅自吊别人的。
+    /// V58: 只复用已有证书（本机 p12 在门户列表 / 持久
+    /// 私钥与门户证书公钥匹配），绝不吊销、绝不新申请。
     @discardableResult
-    func revokeOurOldCertificateAndRegenerate() async -> Bool {
+    func reuseExistingCertificate() async -> Bool {
         guard let session, !busy else { return false }
         busy = true
         defer { busy = false; statusText = nil }
         do {
-            statusText = "正在吊销咱们的旧证书…"
+            statusText = "正在复用已有证书…"
             let anisette = try await LCAnisetteV3.shared.fetchHeaders(sessionNodeURL: session.anisetteNodeURL)
             let portal = LCDeveloperPortal(session: session)
             let teams = try await portal.listTeams(anisette: anisette)
             guard let team = teams.first(where: { $0.id == session.teamID }) ?? teams.first else {
-                lastError = "门户里没有团队，没法吊销/生成证书。"
+                lastError = "门户里没有团队。"
                 return false
             }
-            let certs = try await portal.listCertificates(teamID: team.id, anisette: anisette)
-            let ours = certs.filter {
-                ($0.machineName == "FengHeGuai" || $0.machineName == "Gnoix")
-                    && !($0.serial ?? "").isEmpty
-            }.sorted { ($0.expiry ?? .distantFuture) < ($1.expiry ?? .distantFuture) }
-            guard let target = ours.first, let serial = target.serial else {
-                lastError = "云端没有咱们之前生成的证书可吊销（不吊 SideStore/别人的）。本机私钥不在，只能去「证书」页选一张吊销。"
+            let identity = try await LCCertProvisioner.reuseOnlyIdentity(
+                portal: portal, team: team, anisette: anisette)
+            guard identity != nil else {
+                lastError = "本机没有与云端证书匹配的私钥，没法复用。不会吊销之前的证书；请导入该证书的 p12 备份，或重新登录生成（有空位时）。"
                 return false
             }
-            try await portal.revokeCertificate(teamID: team.id, serial: serial, anisette: anisette)
-            LCV22LogWrite("已吊销咱们的旧证书，自动续生成", category: .signing)
-            statusText = "已吊销旧证书，正在生成新证书…"
-            _ = try await LCCertProvisioner.ensureIdentity(
-                session: session, portal: portal, team: team, anisette: anisette,
-                progress: { [weak self] stage in self?.statusText = stage })
             certLimitReached = false
             lastError = nil
-            statusText = "新证书已生成。"
+            statusText = "已复用已有证书。"
             return true
         } catch {
-            lastError = "吊销/生成证书失败：\(error.localizedDescription)"
-            LCV22LogWrite("吊销咱们旧证书续生成失败：\(error.localizedDescription)",
-                          category: .signing, level: .warning)
+            lastError = "复用已有证书失败：\(error.localizedDescription)"
             return false
         }
     }

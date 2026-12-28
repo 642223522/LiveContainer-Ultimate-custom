@@ -921,17 +921,17 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             get: { idSignMessage != nil },
             set: { if !$0 { idSignMessage = nil } }
         )) {
-            // V58: 缺私钥/证书满弹窗直接给吊销入口，不跳页。
+            // V58: 缺私钥弹窗只复用已有证书，绝不吊销。
             if autoSign.showingCertReuseDecision {
-                Button("吊销咱们旧证书并重试", role: .destructive) {
+                Button("复用已有证书并重试") {
                     idSignMessage = nil
                     Task { @MainActor in
                         if await LCHostSignManager.shared
-                            .revokeOurOldCertificateAndRegenerate() {
+                            .reuseExistingCertificate() {
                             autoSign.retryAfterCertReuseResolution()
                         } else {
                             idSignMessage = LCHostSignManager.shared.lastError
-                                ?? "吊销/生成证书失败"
+                                ?? "复用已有证书失败"
                         }
                     }
                 }

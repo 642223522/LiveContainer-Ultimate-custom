@@ -3142,6 +3142,25 @@ public final class AppleAuthService {
             return (p12Data: matched.p12Data, password: matched.password, p12URL: p12URL)
         }
         
+        // V58: 未命中先用持久私钥复用已有证书（私钥匹配
+        // 门户证书公钥重打包），绝不靠吊销解决。
+        if !activeCerts.isEmpty,
+           await MainActor.run(body: { LCHostSignManager.shared.session }) != nil,
+           await LCHostSignManager.shared.reuseExistingCertificate(),
+           let reusedP12 = LCKeychain.read(account: "host.certificate.p12"),
+           reusedP12.count >= 500 {
+            let reusedPass = LCKeychain.read(account: "host.certificate.password")
+                .flatMap { String(data: $0, encoding: .utf8) } ?? ""
+            let tempDir = FileManager.default.temporaryDirectory
+            let p12URL = tempDir.appendingPathComponent("ALTCertificate.p12")
+            try? reusedP12.write(to: p12URL, options: .atomic)
+            UserDefaults.standard.set(reusedP12, forKey: "LCCertificateData")
+            UserDefaults.standard.set(reusedPass, forKey: "LCCertificatePassword")
+            LCUtils.appGroupUserDefault.set(reusedP12, forKey: "LCCertificateData")
+            LCUtils.appGroupUserDefault.set(reusedPass, forKey: "LCCertificatePassword")
+            NSLog("[AppleAuthService] ♻️ 持久私钥复用已有云端证书，未吊销未新申请")
+            return (p12Data: reusedP12, password: reusedPass, p12URL: p12URL)
+        }
         // 4. 未命中但云端已有活跃证书：本地无钥匙，停下来让用户决策，绝不静默新申请
         if !activeCerts.isEmpty {
             let nearestExpiration = activeCerts.compactMap { $0.expirationDate }.filter { $0 > Date() }.min() ?? activeCerts.compactMap { $0.expirationDate }.max()

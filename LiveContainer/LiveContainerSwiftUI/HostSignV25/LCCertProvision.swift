@@ -95,6 +95,62 @@ enum LCCertProvisioner {
         return identity
     }
 
+    /// V58: 只复用已有证书：本机 p12 序列号在门户列表，
+    /// 或持久私钥（钥匙串/沙盒镜像）与门户证书公钥匹配
+    /// 时重打包 p12。无匹配返回 nil，绝不吊销/新申请。
+    static func reuseOnlyIdentity(portal: LCDeveloperPortal,
+                                  team: LCDevTeam,
+                                  anisette: LCAnisetteHeaders) async throws -> LCDevSigningIdentity? {
+        let certs = try await portal.listCertificates(teamID: team.id, anisette: anisette)
+        if let local = localIdentity(expectedTeamID: team.id),
+           let serial = certSerial(p12Data: local.p12Data, password: local.password),
+           let listed = certs.first(where: {
+               normalizedSerial($0.serial) == normalizedSerial(serial)
+           }), (listed.expiry ?? .distantFuture) > Date() {
+            syncToJITLessStorage(local)
+            LCV22LogWrite("证书复用：本机 p12 在门户列表，直接复用", category: .signing)
+            return local
+        }
+        guard let key = loadExistingPrivateKey(teamID: team.id,
+                                               localP12: localIdentity(expectedTeamID: team.id)),
+              let matched = matchingCertificate(privateKey: key, in: certs),
+              (matched.expiry ?? .distantFuture) > Date(),
+              let content = matched.certContent else {
+            LCV22LogWrite("证书复用：本机私钥与门户证书无匹配，不吊销不新申请",
+                          category: .signing, level: .warning)
+            return nil
+        }
+        let identity = try store(certDER: content, privateKey: key, teamID: team.id)
+        LCV22LogWrite("证书复用：持久私钥匹配门户证书，已重打包复用", category: .signing)
+        return identity
+    }
+
+    /// 只读已有私钥（持久镜像 → 本机 p12 抽取回存），不生成。
+    private static func loadExistingPrivateKey(teamID: String,
+                                               localP12: LCDevSigningIdentity?) -> SecKey? {
+        if let data = LCKeychain.read(account: keyAccount(teamID: teamID)) {
+            let attributes: [String: Any] = [
+                kSecAttrKeyType as String: kSecAttrKeyTypeRSA,
+                kSecAttrKeyClass as String: kSecAttrKeyClassPrivate,
+            ]
+            var error: Unmanaged<CFError>?
+            if let key = SecKeyCreateWithData(data as CFData, attributes as CFDictionary, &error) {
+                return key
+            }
+        }
+        if let localP12,
+           let identity = try? PKCS12Parser.identity(with: localP12.p12Data,
+                                                     password: localP12.password) {
+            var key: SecKey?
+            if SecIdentityCopyPrivateKey(identity, &key) == errSecSuccess, let key,
+               let external = SecKeyCopyExternalRepresentation(key, nil) as Data? {
+                LCKeychain.write(external, account: keyAccount(teamID: teamID))
+                return key
+            }
+        }
+        return nil
+    }
+
     /// V45: 登录证书自动同步到免 JIT 存储（LCCertificateData
     /// 一套），免 JIT 模式直接识别同一张，不用再手动导入。
     static func syncToJITLessStorage(_ identity: LCDevSigningIdentity) {
