@@ -18,15 +18,41 @@ extension AutoSignManager {
         case cancel
     }
 
+    /// V69: 等最顶层 VC 真正可呈现（不在 dismiss/present
+    /// 动画中、已在窗口层级里）。流量引导小窗 finish 时先
+    /// dismiss(animated:) 立即放行原任务，安装随即弹扩展
+    /// 选择窗：顶层还是正在消失的引导窗，present 被 UIKit
+    /// 吞掉，弹窗永不出现、任务卡在等选择（取消重选才好，
+    /// 因那时引导窗已消失）。先等动画收尾再弹。
+    private func waitForPresentableTopViewController() async -> UIViewController? {
+        for _ in 0..<50 {
+            if topViewControllerForPresenting() == nil,
+               UIApplication.shared.applicationState != .active {
+                return nil
+            }
+            if let top = topViewControllerForPresenting(),
+               top.view.window != nil,
+               !top.isBeingDismissed, !top.isBeingPresented,
+               top.transitionCoordinator == nil {
+                return top
+            }
+            try? await Task.sleep(nanoseconds: 100_000_000)
+        }
+        return topViewControllerForPresenting()
+    }
+
     private func promptKeepExtensionsChoice(
         appName: String,
         extensions: [String],
         isFreeAppleID: Bool,
         disabledExtensions: [(name: String, badge: String, reason: String)] = []
     ) async -> Set<String>? {
+        // V69: 隧道/选包器等前置弹窗收起动画完成后再弹，
+        // 第一次就正常弹出并继续原任务，不需取消重选。
+        _ = await waitForPresentableTopViewController()
         let action: ExtensionPromptAction = await withCheckedContinuation { continuation in
             DispatchQueue.main.async {
-                guard let topVC = self.topViewControllerForPresenting() else {
+                guard self.topViewControllerForPresenting() != nil else {
                     // 无可见界面（后台路径）沿用自动移除策略，避免静默塞入额外扩展。
                     continuation.resume(returning: .removeAll)
                     return
@@ -70,7 +96,37 @@ extension AutoSignManager {
                 alert.addAction(UIAlertAction(title: "取消", style: .cancel) { _ in
                     finish(.cancel)
                 })
-                topVC.present(alert, animated: true)
+                // V69: 呈现后验活——被吞（presentingViewController
+                // 仍 nil）就等顶层就绪重弹，绝不卡死等选择。
+                // 用户已点选（didResume）不再重弹，只弹一次。
+                let manager = self
+                func attemptPresent(_ remaining: Int) {
+                    guard !didResume,
+                          alert.presentingViewController == nil else { return }
+                    guard let top = manager.topViewControllerForPresenting(),
+                          top.view.window != nil,
+                          !top.isBeingDismissed, !top.isBeingPresented,
+                          top.transitionCoordinator == nil else {
+                        if remaining > 0 {
+                            DispatchQueue.main.asyncAfter(
+                                deadline: .now() + 0.3) {
+                                attemptPresent(remaining - 1)
+                            }
+                        }
+                        return
+                    }
+                    top.present(alert, animated: true)
+                    if remaining > 0 {
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.45) {
+                            if !didResume,
+                               alert.presentingViewController == nil {
+                                attemptPresent(remaining - 1)
+                            }
+                        }
+                    }
+                }
+                attemptPresent(10)
             }
         }
 
@@ -92,13 +148,18 @@ extension AutoSignManager {
         extensions: [String],
         disabledExtensions: [(name: String, badge: String, reason: String)]
     ) async -> Set<String>? {
-        await withCheckedContinuation { continuation in
+        // V69: 上一弹窗（扩展选择 alert）收起动画完成后再弹
+        // 勾选页，同理防 present 被吞卡死。
+        _ = await waitForPresentableTopViewController()
+        return await withCheckedContinuation { continuation in
             DispatchQueue.main.async {
-                guard let topVC = self.topViewControllerForPresenting() else {
+                guard self.topViewControllerForPresenting() != nil else {
                     continuation.resume(returning: Set(extensions))
                     return
                 }
                 var didResume = false
+                // 已点确认/取消（dismiss 中）不再重弹。
+                var finished = false
                 let resumeOnce: (Set<String>?) -> Void = { result in
                     guard !didResume else { return }
                     didResume = true
@@ -110,11 +171,13 @@ extension AutoSignManager {
                     extensions: extensions,
                     disabledExtensions: disabledExtensions,
                     onConfirm: { selected in
+                        finished = true
                         hostingVC?.dismiss(animated: true) {
                             resumeOnce(selected)
                         }
                     },
                     onCancel: {
+                        finished = true
                         hostingVC?.dismiss(animated: true) {
                             resumeOnce(nil)
                         }
@@ -128,7 +191,34 @@ extension AutoSignManager {
                 }
                 vc.isModalInPresentation = true
                 hostingVC = vc
-                topVC.present(vc, animated: true)
+                let manager = self
+                func attemptPresent(_ remaining: Int) {
+                    guard !finished, !didResume,
+                          vc.presentingViewController == nil else { return }
+                    guard let top = manager.topViewControllerForPresenting(),
+                          top.view.window != nil,
+                          !top.isBeingDismissed, !top.isBeingPresented,
+                          top.transitionCoordinator == nil else {
+                        if remaining > 0 {
+                            DispatchQueue.main.asyncAfter(
+                                deadline: .now() + 0.3) {
+                                attemptPresent(remaining - 1)
+                            }
+                        }
+                        return
+                    }
+                    top.present(vc, animated: true)
+                    if remaining > 0 {
+                        DispatchQueue.main.asyncAfter(
+                            deadline: .now() + 0.45) {
+                            if !finished, !didResume,
+                               vc.presentingViewController == nil {
+                                attemptPresent(remaining - 1)
+                            }
+                        }
+                    }
+                }
+                attemptPresent(10)
             }
         }
     }

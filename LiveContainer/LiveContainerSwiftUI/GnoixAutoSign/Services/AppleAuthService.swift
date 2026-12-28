@@ -1615,6 +1615,23 @@ public final class AppleAuthService {
         originalEntitlements: [String: Any]? = nil,
         retryOnExpired: Bool = true
     ) async throws -> (profileData: Data, actualBundleID: String) {
+        // V69: 阶段文案带应用名（每个应用/扩展各走一遍
+        // 拉团队→拉证书→申请描述文件，无名文案看着像同一
+        // 刷新跳几轮）；界面不出现内部扩展英文名。
+        let stageName: String? = {
+            guard let raw = appName?.trimmingCharacters(
+                in: .whitespacesAndNewlines), !raw.isEmpty else {
+                return nil
+            }
+            switch raw {
+            case "Gnoix Process", "LiveProcess": return "多任务扩展"
+            case "Gnoix Share": return "分享扩展"
+            default:
+                return raw.replacingOccurrences(
+                    of: "Gnoix", with: "缝合怪")
+            }
+        }()
+        let stagePrefix = stageName.map { "正在为《\($0)》" } ?? "正在"
         let (token, validDSID, appleID) = try await ensureValidSessionAndCredentials(anisetteServerURL: anisetteServerURL)
         let accountID = SecureStore.value(for: accountIDKey) ?? UserDefaults.standard.string(forKey: accountIDKey) ?? ""
         
@@ -1629,7 +1646,7 @@ public final class AppleAuthService {
         
         // 2. 从苹果服务器查询 Team 列表
         await MainActor.run {
-            AutoSignManager.shared.statusMessage = "正在拉取团队…"
+            AutoSignManager.shared.statusMessage = "\(stagePrefix)拉取团队…"
         }
         let teams: [ALTTeam]
         if let cached = cachedTeams, cached.dsid == validDSID,
@@ -1689,7 +1706,7 @@ public final class AppleAuthService {
         
         // 3. 从苹果服务器查询当前 Team 下已注册的 App ID 列表
         await MainActor.run {
-            AutoSignManager.shared.statusMessage = "正在拉取证书与 App ID…"
+            AutoSignManager.shared.statusMessage = "\(stagePrefix)拉取证书与 App ID…"
         }
         let appIDs: [ALTAppID]
         if let cached = cachedAppIDs, cached.teamID == realTeamID,
@@ -2457,7 +2474,7 @@ public final class AppleAuthService {
         
         // 4. 从苹果官方拉取 Provisioning Profile
         await MainActor.run {
-            AutoSignManager.shared.statusMessage = "正在申请描述文件…"
+            AutoSignManager.shared.statusMessage = "\(stagePrefix)申请描述文件…"
         }
         var profile: ALTProvisioningProfile = try await withCheckedThrowingContinuation { continuation in
             ALTAppleAPI.shared.fetchProvisioningProfile(for: finalAppID, team: team, session: session) { profile, error in

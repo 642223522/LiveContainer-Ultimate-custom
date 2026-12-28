@@ -522,7 +522,9 @@ final class LCHostSignManager: ObservableObject {
 
     /// ID 页「手动刷新签名」入口：存 Task 供取消按钮用。
     func startManualRefresh() {
-        guard !busy else { return }
+        // V69: 引导/刷新进行中连点不另起一轮（busy 要等
+        // 过了流量引导才置位，pipelineTask 先占位）。
+        guard !busy, pipelineTask == nil else { return }
         pipelineTask = Task { [weak self] in
             guard await LCCellularGuide.shared.prepareIfNeeded(action: "手动刷新签名") else {
                 self?.pipelineTask = nil
@@ -538,18 +540,22 @@ final class LCHostSignManager: ObservableObject {
         busy = true
         lastError = nil
         statusText = "正在刷新签名…"
-        pipelineStage = statusText
+        // V69: 起始阶段只报一次真实顺序（同步会话→本轮
+        // 共几个→逐个），不再「刷新签名→同步→刷新签名」
+        // 来回跳看着像重跑。
+        pipelineStage = "正在同步登录会话…"
         defer { busy = false; pipelineStage = nil }
         do {
             // V52: 刷新照 Gnoix 原方法（renewAllManagedAppsInBackground），
             // 咱们旧 ensure 流水线已删。会话/配对先同步进 Gnoix 存储。
-            pipelineStage = "正在同步登录会话…"
             LCGnoixSessionBridge.syncFromHostSign()
-            pipelineStage = "正在刷新签名…"
             // V56: 刷新链真实阶段（拉取团队/证书、申请描述
             // 文件、注入换文件等 statusMessage）实时进小窗，
             // 不再只有一句「正在刷新签名…」。
+            // V69: dropFirst 跳过订阅时立刻吐出的上次残留
+            // statusMessage，免小窗先跳旧文案再跳本轮阶段。
             let stageSub = AutoSignManager.shared.$statusMessage
+                .dropFirst()
                 .receive(on: DispatchQueue.main)
                 .sink { [weak self] message in
                     guard let self, self.busy else { return }

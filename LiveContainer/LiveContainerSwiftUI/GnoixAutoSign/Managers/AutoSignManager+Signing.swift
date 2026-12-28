@@ -41,11 +41,20 @@ extension AutoSignManager {
             
             var renewErrors: [String] = []
             var renewedCount = 0
-            
+
             // 1. 优先为本软件管理的所有活跃 Apple ID 7 天签名第三方应用依次执行续签（跳过休眠与独立 P12 通道应用）
             // （关键时序：宿主应用放在最后，防止覆盖安装宿主或系统触发刷新中断后续应用队列）
+            // V69: 与 renewAll 同口径去重（同 bundleID 只刷
+            // 一次、宿主行不混进第三方队列），防真重复运行；
+            // 阶段文案带第几个/共几个，如实显示每轮是哪个应用。
+            var seenBundleIDs = Set<String>()
+            let hostBundleID = Bundle.main.bundleIdentifier ?? ""
             let appsToRenew = sideloadedApps.filter {
-                !$0.isHostApp && !$0.isInactive && signingRoute(for: $0) == .appleID
+                !$0.isHostApp && !$0.isInactive
+                    && $0.bundleID != hostBundleID
+                    && !seenBundleIDs.contains($0.bundleID.lowercased())
+                    && signingRoute(for: $0) == .appleID
+                    && seenBundleIDs.insert($0.bundleID.lowercased()).inserted
             }
             let hostApp = sideloadedApps.first(where: { $0.isHostApp })
             let shouldRenewHost = !SigningEngine.shared.isHostDistributionSigned
@@ -57,9 +66,11 @@ extension AutoSignManager {
                 self.statusMessage = "当前均为独立/分发证书应用，无需执行 7 天续签。"
                 return
             }
+            let totalToRenew = appsToRenew.count + (shouldRenewHost ? 1 : 0)
+            self.statusMessage = "本次续签共 \(totalToRenew) 个应用，逐个刷新…"
 
-            for app in appsToRenew {
-                self.statusMessage = "正在为《\(app.appName)》执行续签..."
+            for (index, app) in appsToRenew.enumerated() {
+                self.statusMessage = "第 \(index + 1)/\(totalToRenew) 个：正在为《\(app.appName)》执行续签..."
                 let subRes = await self.renewSingleAppInternal(app)
                 if !subRes.success {
                     renewErrors.append("《\(app.appName)》: \(subRes.message)")
@@ -67,10 +78,10 @@ extension AutoSignManager {
                     renewedCount += 1
                 }
             }
-            
+
             // 2. 最终收尾：仅当宿主使用 Apple ID 7 天通道安装时为其执行续签
             if shouldRenewHost {
-                self.statusMessage = "正在为宿主应用《缝合怪》执行最终续签..."
+                self.statusMessage = "第 \(totalToRenew)/\(totalToRenew) 个：正在为宿主应用《缝合怪》执行最终续签..."
                 let hostRes = await performRenewInternal(force: true)
                 if !hostRes.success {
                     renewErrors.append("宿主应用《缝合怪》: \(hostRes.message)")
@@ -125,7 +136,12 @@ extension AutoSignManager {
                 return (false, isManual ? "当前有任务正在执行，请稍候..." : "后台续签跳过：当前有前台任务正在进行中", 0)
             }
         }
-        
+        // V69: 入口即占位（旧版等门禁/Team 拉取完才置
+        // isProcessing，窗口内第二路调用也能进来真跑两遍）；
+        // 本轮只跑一遍，任何出口 defer 复位。
+        isProcessing = true
+        defer { isProcessing = false }
+
         // 核心前置门禁：仅当存在需要 Apple ID 7 天签名的应用时，要求配对文件与可用通道（纯 P12 应用不阻断）
         if phase != .preFetchOnly && hasAnyAppleIDRoutedApp {
             guard let pairing = pairingFile, pairing.hasValidCredentials else {
@@ -172,16 +188,12 @@ extension AutoSignManager {
         case .injectOnly: phaseTitle = "第二步·离线卡点注入描述文件"
         }
         
-        await MainActor.run {
-            self.isProcessing = true
-            self.statusMessage = "快捷指令正在后台执行[\(phaseTitle)]..."
-        }
-        defer {
-            Task { @MainActor in
-                self.isProcessing = false
-            }
-        }
-        
+        // V69: isProcessing 已在入口占位、defer 复位，
+        // 这里只报阶段，不再后置置位。
+        statusMessage = isManual
+            ? "正在刷新签名…"
+            : "快捷指令正在后台执行[\(phaseTitle)]..."
+
         var renewedCount = 0
         var renewErrors: [String] = []
         // 未进入续签窗口而跳过的应用说明（不计入失败，也不计入 renewedCount）
@@ -214,6 +226,12 @@ extension AutoSignManager {
             return (true, "当前均为独立/分发证书应用，无需执行 7 天续签。", 0)
         }
         
+        // V69 查清「跳几轮」：不是同一应用重复跑——队列同
+        // bundleID 只一次、宿主最后一次；看着像轮次是每个
+        // 应用各走一遍相同阶段且文案没标是谁。先算清本轮
+        // 实际要刷几个（阈值跳过不计），阶段带第几个/共
+        // 几个+应用名，如实显示。
+        var runnableApps: [SideloadedApp] = []
         for app in appsToRenew {
             // 阈值门禁（仅完整续签阶段）：未进入续签窗口的第三方应用直接跳过，
             // 避免每次快捷指令自动化触发都对全部应用全量拉 profile + 注入（增加苹果接口频次与风控暴露）。
@@ -223,9 +241,20 @@ extension AutoSignManager {
                 skippedNotes.append("《\(app.appName)》未到期跳过（剩余 \(app.daysRemaining) 天 > 阈值 \(config.renewThresholdDays) 天）")
                 continue
             }
-            await MainActor.run {
-                self.statusMessage = "快捷指令正在后台为《\(app.appName)》执行[\(phaseTitle)]..."
-            }
+            runnableApps.append(app)
+        }
+        let totalToRenew = runnableApps.count + (shouldRenewHost ? 1 : 0)
+        if totalToRenew > 0 {
+            let names = runnableApps.map { "《\($0.appName)》" }
+                + (shouldRenewHost ? ["《缝合怪》"] : [])
+            statusMessage = "本次刷新共 \(totalToRenew) 个应用："
+                + names.joined(separator: "、") + "，逐个刷新…"
+        }
+
+        for (index, app) in runnableApps.enumerated() {
+            statusMessage = isManual
+                ? "第 \(index + 1)/\(totalToRenew) 个：正在刷新《\(app.appName)》…"
+                : "快捷指令正在后台为《\(app.appName)》执行[\(phaseTitle)]（第 \(index + 1)/\(totalToRenew) 个）..."
             let subRes = await renewSingleAppInternal(app, phase: phase)
             if subRes.success {
                 renewedCount += 1
@@ -233,12 +262,12 @@ extension AutoSignManager {
                 renewErrors.append("《\(app.appName)》: \(subRes.message)")
             }
         }
-        
+
         // 2. 关键时序优化：宿主应用《缝合怪》放在队列最后执行（分发证书/独立 P12 宿主无需 7 天续签）
         if shouldRenewHost {
-            await MainActor.run {
-                self.statusMessage = "快捷指令正在后台为宿主应用《缝合怪》执行[\(phaseTitle)]..."
-            }
+            statusMessage = isManual
+                ? "第 \(totalToRenew)/\(totalToRenew) 个：正在刷新《缝合怪》…"
+                : "快捷指令正在后台为宿主应用《缝合怪》执行[\(phaseTitle)]（第 \(totalToRenew)/\(totalToRenew) 个）..."
             // 宿主不再写死 force：完整阶段复用 performRenewInternal 内部的阈值门禁（未到期直接跳过）；
             // 分段阶段（preFetchOnly / injectOnly）保持强制，与该函数既有的「分段不阻断」策略一致。
             // 手动入口 runManualRenew 的 force: true 是用户显式点击触发，不在此列、保持不变；
@@ -1140,8 +1169,11 @@ extension AutoSignManager {
                     targetSHA1 = sha1
                 }
                 // 快捷续签仅刷新已有应用的 7 天描述文件，绝不覆写云端已绑定的 App Groups，避免与已安装二进制 entitlements 冲突导致「不再可用」
+                // V69: 传 appName，拉团队/证书/申请描述文件
+                // 三阶段文案带应用名，不再无名重复跳轮。
                 let (profileData, _) = try await AppleAuthService.shared.fetchLatestProfileWithStoredToken(
                     bundleID: targetBundleIDToFetch,
+                    appName: appName,
                     anisetteServerURL: config.anisetteServerURL,
                     targetCertificateSHA1: targetSHA1,
                     targetDeviceUDID: pairingFile?.udid,
