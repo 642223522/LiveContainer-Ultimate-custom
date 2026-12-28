@@ -170,6 +170,11 @@ struct LCTabView: View {
     }
     
     func dispatchURL(url: URL) {
+        // V71: 流量刷新开关蜂窝快捷指令回跳先认领，
+        // 不进深链/App 列表处理。
+        if LCCellularRefreshCoordinator.shared.handleIncomingURL(url) {
+            return
+        }
         if url.isFileURL,
            ["gnoixplugin", "fhgplugin"].contains(url.pathExtension.lowercased()) {
             sharedModel.selectedTab = .apps

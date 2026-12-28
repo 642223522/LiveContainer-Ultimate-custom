@@ -61,12 +61,12 @@ public struct FengheguaiRenewAppsIntent: AppIntent {
     }
     
     public func perform() async throws -> some IntentResult & ProvidesDialog {
-        // V70: 蜂窝下后台指令弹不了飞行三步引导小窗，
+        // 蜂窝下后台指令跳不了开关蜂窝快捷指令，
         // 以前只回一句通道失败看着像静默没刷。现在明说
         // 并发通知，引导用前台「缝合怪流量刷新签名」指令
-        // （走既有三步：小窗确认→手动飞行→隧道识别自动续）。
+        // （自动跳「关蜂窝/开蜂窝」开关蜂窝序列）。
         if phase == .full && CellularNetworkChecker.shared.isNoWiFi {
-            let msg = "现在是流量，后台一键续签没法走飞行三步，本次没刷新。请运行「缝合怪流量刷新签名」快捷指令（会打开缝合怪弹小窗一步步引导），或连 Wi-Fi 后再跑这个指令。"
+            let msg = "现在是流量，后台一键续签没法自动开关蜂窝，本次没刷新。请运行「缝合怪流量刷新签名」快捷指令（会打开缝合怪自动跳「关蜂窝/开蜂窝」），或连 Wi-Fi 后再跑这个指令。"
             ShortcutsRouteHandler.shared.sendLocalNotification(
                 title: "缝合怪一键续签等你确认", body: msg)
             return .result(dialog: IntentDialog(stringLiteral: msg))
@@ -94,22 +94,21 @@ public struct FengheguaiRenewAppsIntent: AppIntent {
     }
 }
 
-/// V70: 流量快捷指令刷新（前台 Intent）。
-/// 蜂窝下打开缝合怪走既有三步引导小窗（先确认、手动开
-/// 飞行、隧道识别后关飞行自动续原任务，失败停当前步可
-/// 重试）；Wi-Fi 下直接刷不弹窗。与 ID 页手动刷新同一
-/// 条链（refreshViaShortcut → LCCellularGuide →
-/// renewAllManagedAppsInBackground），去重/证书口径不变，
-/// p12 入口不走这条。跑完整轮才返回真实结果。
+/// 流量快捷指令刷新（前台 Intent）。
+/// V71 照三合一内嵌 Side 蜂窝刷新：预下载描述文件 →
+/// 自动跳「关蜂窝」→ 回来注入 → 自动跳「开蜂窝」→
+/// 回来报结果；Wi-Fi 下直接刷不弹窗。与 ID 页手动
+/// 刷新同一条链，去重/证书口径不变，p12 入口不走
+/// 这条。跑完整轮才返回真实结果。
 @available(iOS 16.0, *)
 public struct FengheguaiCellularRefreshIntent: AppIntent {
     public static var title: LocalizedStringResource = "缝合怪流量刷新签名"
 
     public static var description = IntentDescription(
-        "打开缝合怪刷新签名：流量下弹小窗一步步引导（确认→开飞行→隧道连上→关飞行自动续刷），Wi-Fi 下直接刷。适合没 Wi-Fi 时手动跑或放桌面/控制中心。"
+        "打开缝合怪刷新签名：流量下自动跳「关蜂窝/开蜂窝」快捷指令开关蜂窝刷新，Wi-Fi 下直接刷。适合没 Wi-Fi 时手动跑或放桌面/控制中心。"
     )
 
-    /// 核心：必须前台，三步引导小窗要用户手动开关飞行。
+    /// 核心：必须前台，要自动跳开关蜂窝快捷指令并等回跳。
     public static var openAppWhenRun: Bool = true
 
     public init() {}

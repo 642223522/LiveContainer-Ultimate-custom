@@ -1750,10 +1750,11 @@ struct LCRefreshHistoryView: View {
 /// V70: 快捷指令与定时自动刷新（ID 页一节）。
 /// 两个指令都在系统「快捷指令」App 里搜「缝合怪」添加：
 /// 一键续签=后台静默（Wi-Fi/自动化定时用）；流量刷新=
-/// 前台三步引导（没 Wi-Fi 手动用）。定时开关走系统后台
+/// 前台自动开关蜂窝（没 Wi-Fi 手动用）。定时开关走系统后台
 /// 任务择机唤起；整点准时靠快捷指令自动化，步骤写明。
 struct LCAutoRefreshSectionView: View {
     @ObservedObject private var scheduler = LCAutoRefreshScheduler.shared
+    @ObservedObject private var cellular = LCCellularRefreshCoordinator.shared
     @State private var trialNote: String?
 
     private var timeBinding: Binding<Date> {
@@ -1807,7 +1808,28 @@ struct LCAutoRefreshSectionView: View {
             }
             Text("整点准时自动刷（推荐）：快捷指令 → 自动化 → + → 特定时间（选每天、立即运行）→ 添加操作搜「缝合怪一键续签」→ 完成。Wi-Fi 下后台静默刷，不用打开缝合怪。旧版建的续签指令已失效的，删掉按这个重加。")
                 .font(.caption).foregroundColor(.secondary)
-            Text("没 Wi-Fi 用流量刷：快捷指令里搜「缝合怪流量刷新签名」添加（可放桌面）。运行后打开缝合怪弹小窗：先确认 → 手动开飞行 → 隧道连上 → 关飞行自动续刷，失败停当前步可重试。后台「一键续签」在流量下会明说没刷并提醒用这个，不会静默失败。")
+            Toggle("蜂窝网络刷新", isOn: $cellular.enabled)
+            if cellular.enabled {
+                HStack {
+                    Text("开启流量快捷指令名")
+                    Spacer()
+                    TextField("开蜂窝", text: $cellular.turnOnName)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 140)
+                }
+                HStack {
+                    Text("关闭流量快捷指令名")
+                    Spacer()
+                    TextField("关蜂窝", text: $cellular.turnOffName)
+                        .multilineTextAlignment(.trailing)
+                        .frame(maxWidth: 140)
+                }
+                Text("没 Wi-Fi 用流量刷（照三合一里 Side 的蜂窝刷新）：先联网预下载描述文件 → 自动跳「\(cellular.turnOffName)」关蜂窝 → 回来注入 → 自动跳「\(cellular.turnOnName)」开蜂窝 → 回来报结果。不用手动开飞行。回环 VPN（Surge/LocalDevVPN）保持开着。")
+                    .font(.caption).foregroundColor(.secondary)
+                Text("两个快捷指令各两个动作：①设定蜂窝数据（开/关）②打开 URL \(LCCellularRefreshCoordinator.returnURLString)。旧指令第二个动作若是 sidestore:// 要改成这个，不然跳去 SideStore。名字和上面填的一致即可。")
+                    .font(.caption).foregroundColor(.secondary)
+            }
+            Text("流量快捷指令：快捷指令里搜「缝合怪流量刷新签名」添加（可放桌面），运行后走上面自动开关蜂窝序列。后台「一键续签」在流量下会明说没刷并提醒用这个，不会静默失败。")
                 .font(.caption).foregroundColor(.secondary)
         } header: {
             Text("快捷指令与自动刷新")

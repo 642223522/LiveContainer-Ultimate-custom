@@ -522,24 +522,27 @@ final class LCHostSignManager: ObservableObject {
     }
 
     /// ID 页「手动刷新签名」入口：存 Task 供取消按钮用。
+    /// V71: 纯流量照三合一内嵌 Side 自动开关蜂窝序列
+    /// （预下载→跳「关蜂窝」→回来注入→跳「开蜂窝」→
+    /// 回来报结果），不再手动开飞行小窗；Wi-Fi 直接刷。
     func startManualRefresh() {
-        // V69: 引导/刷新进行中连点不另起一轮（busy 要等
-        // 过了流量引导才置位，pipelineTask 先占位）。
+        // V69: 刷新进行中连点不另起一轮，pipelineTask 先占位。
         guard !busy, pipelineTask == nil else { return }
         pipelineTask = Task { [weak self] in
-            guard await LCCellularGuide.shared.prepareIfNeeded(action: "手动刷新签名") else {
-                self?.pipelineTask = nil
-                return
+            guard let self else { return }
+            if LCCellularRefreshCoordinator.shared
+                .shouldUseCellularSequence {
+                _ = await self.refreshCellularViaShortcuts()
+            } else {
+                await self.refreshIfNeeded(force: true)
             }
-            await self?.refreshIfNeeded(force: true)
-            self?.pipelineTask = nil
+            self.pipelineTask = nil
         }
     }
 
-    /// V70: 流量快捷指令入口（前台 Intent 调用）：与手动
-    /// 刷新同一条链——蜂窝先走三步引导小窗（确认→飞行→
-    /// 隧道识别→关飞行自动续），Wi-Fi 直接刷不弹窗；
-    /// 等整轮跑完把真实结果回给快捷指令，不静默失败。
+    /// 流量快捷指令入口（前台 Intent 调用）：与手动刷新
+    /// 同一条链——纯流量走自动开关蜂窝序列，Wi-Fi 直接
+    /// 刷不弹窗；等整轮跑完把真实结果回给快捷指令。
     func refreshViaShortcut() async -> (success: Bool, message: String) {
         guard session != nil else {
             return (false, "还没登录 Apple ID。打开缝合怪，点容器搜索栏右边的「登录」胶囊登录后再试。")
@@ -547,12 +550,135 @@ final class LCHostSignManager: ObservableObject {
         guard !busy, pipelineTask == nil else {
             return (false, "已有刷新/签名任务在跑，等它跑完再试。")
         }
-        guard await LCCellularGuide.shared.prepareIfNeeded(action: "快捷指令刷新签名") else {
-            return (false, "已取消流量刷新引导，本次没刷新。")
+        if LCCellularRefreshCoordinator.shared.shouldUseCellularSequence {
+            return await refreshCellularViaShortcuts()
         }
         await refreshIfNeeded(force: true)
         if let error = lastError { return (false, error) }
         return (true, statusText ?? "刷新完成。")
+    }
+
+    /// V71 流量刷新全序列（照三合一内嵌 Side）：
+    /// ① 蜂窝开着联网预下载描述文件；② 自动跳
+    /// 「关蜂窝」快捷指令；③ 回跳回来趁蜂窝关着注入；
+    /// ④ 自动跳「开蜂窝」；⑤ 回来报真实结果。
+    /// 注入成败都恢复蜂窝；预下载失败不跳指令。
+    func refreshCellularViaShortcuts() async -> (success: Bool, message: String) {
+        guard session != nil else {
+            return (false, "还没登录 Apple ID，登录后再试。")
+        }
+        guard !busy else {
+            return (false, "已有刷新/签名任务在跑，等它跑完再试。")
+        }
+        busy = true
+        lastError = nil
+        statusText = "正在刷新签名（流量）…"
+        defer { busy = false; pipelineStage = nil }
+        let coordinator = LCCellularRefreshCoordinator.shared
+        LCGnoixSessionBridge.syncFromHostSign()
+        let stageSub = AutoSignManager.shared.$statusMessage
+            .dropFirst()
+            .receive(on: DispatchQueue.main)
+            .sink { [weak self] message in
+                guard let self, self.busy, !message.isEmpty else { return }
+                self.pipelineStage = message
+            }
+        defer { stageSub.cancel() }
+
+        // ① 联网预下载（蜂窝还开着，不碰隧道）。
+        pipelineStage = "流量刷新第 1 步：联网预下载描述文件…"
+        let pre = await AutoSignManager.shared
+            .renewAllManagedAppsInBackground(
+                phase: .preFetchOnly, isManual: true, manualForce: true)
+        guard pre.success else {
+            coordinator.clearPendingPhase()
+            lastError = "刷新失败（预下载）：\(pre.message)"
+            statusText = nil
+            LCV22LogWrite(lastError!, category: .signing, level: .warning)
+            return (false, lastError!)
+        }
+
+        // ② 自动跳「关蜂窝」，等回跳。
+        pipelineStage = "预下载完成，自动跳快捷指令「\(coordinator.turnOffName)」关蜂窝…"
+        guard await coordinator.turnCellularOff() else {
+            coordinator.clearPendingPhase()
+            lastError = "没等到「\(coordinator.turnOffName)」回跳，蜂窝没关上，本次没注入。检查快捷指令：名字要和 ID 页填的一致，两个动作——设定蜂窝数据→关、打开 URL \(LCCellularRefreshCoordinator.returnURLString)。回环 VPN（Surge/LocalDevVPN）也要开着。"
+            statusText = nil
+            LCV22LogWrite(lastError!, category: .signing, level: .warning)
+            return (false, lastError!)
+        }
+
+        // ③ 回来了，蜂窝关着注入；④ 无论成败跳「开蜂窝」恢复。
+        let inject = await injectPrefetchedProfiles()
+        pipelineStage = "注入\(inject.success ? "完成" : "没成")，自动跳快捷指令「\(coordinator.turnOnName)」开蜂窝…"
+        let restored = await coordinator.turnCellularOn()
+        coordinator.clearPendingPhase()
+        return finishCellularRefresh(inject: inject, restored: restored)
+    }
+
+    /// 跳指令期间进程被杀、回跳冷启动续跑：关蜂窝已
+    /// 回来就续注入+恢复；开蜂窝已回来只报恢复。
+    func resumeCellularRefresh(
+        after phase: LCCellularRefreshCoordinator.Phase) async {
+        let coordinator = LCCellularRefreshCoordinator.shared
+        switch phase {
+        case .awaitingOnReturn:
+            coordinator.clearPendingPhase()
+            statusText = "流量刷新：蜂窝已恢复。"
+            LCV22LogWrite("流量刷新：冷启动回跳，蜂窝已恢复",
+                          category: .signing)
+        case .awaitingOffReturn:
+            guard session != nil, !busy else {
+                coordinator.clearPendingPhase()
+                return
+            }
+            busy = true
+            lastError = nil
+            statusText = "正在刷新签名（流量）…"
+            defer { busy = false; pipelineStage = nil }
+            LCGnoixSessionBridge.syncFromHostSign()
+            pipelineStage = "已回跳，趁蜂窝关着注入描述文件…"
+            let inject = await injectPrefetchedProfiles()
+            pipelineStage = "注入\(inject.success ? "完成" : "没成")，自动跳快捷指令「\(coordinator.turnOnName)」开蜂窝…"
+            let restored = await coordinator.turnCellularOn()
+            coordinator.clearPendingPhase()
+            _ = finishCellularRefresh(inject: inject, restored: restored)
+        }
+    }
+
+    private func injectPrefetchedProfiles() async
+        -> (success: Bool, message: String, renewedCount: Int) {
+        pipelineStage = "已回跳，趁蜂窝关着注入描述文件…"
+        return await AutoSignManager.shared
+            .renewAllManagedAppsInBackground(
+                phase: .injectOnly, isManual: true, manualForce: true)
+    }
+
+    private func finishCellularRefresh(
+        inject: (success: Bool, message: String, renewedCount: Int),
+        restored: Bool) -> (success: Bool, message: String) {
+        let restoreNote = restored
+            ? "" : "蜂窝没自动恢复，请手动打开蜂窝数据。"
+        if inject.success && inject.renewedCount > 0 {
+            reloadLocalSignedApps()
+            let expiryText = currentSigningExpiry.map {
+                "，到期 \($0.formatted(date: .abbreviated, time: .shortened))（剩 \(signingDaysRemaining ?? 0) 天）"
+            } ?? ""
+            statusText = "刷新成功\(expiryText)"
+            lastError = restored ? nil : restoreNote
+            LCRefreshHistory.record(
+                appName: "缝合怪",
+                bundleID: Bundle.main.bundleIdentifier
+                    ?? "com.kdt.livecontainer",
+                newExpiry: currentSigningExpiry)
+            LCV22LogWrite("流量刷新完成（注入 \(inject.renewedCount) 个，蜂窝恢复=\(restored)）",
+                          category: .signing)
+            return (true, statusText! + restoreNote)
+        }
+        statusText = nil
+        lastError = "刷新失败（注入）：\(inject.message)" + restoreNote
+        LCV22LogWrite(lastError!, category: .signing, level: .warning)
+        return (false, lastError!)
     }
 
     func refreshIfNeeded(force: Bool = false) async {
@@ -642,7 +768,7 @@ final class LCHostSignManager: ObservableObject {
 /// V70: 定时自动刷新（ID 页「快捷指令与自动刷新」开关+时间）。
 /// 系统后台任务到点附近唤起：Wi-Fi/隧道通就静默刷一轮
 /// （与后台一键续签同一条链、同一去重/证书口径）；蜂窝
-/// 下后台没法弹三步引导，绝不静默失败——发通知让用户点
+/// 下后台没法跳开关蜂窝快捷指令，绝不静默失败——发通知让用户点
 /// 「缝合怪流量刷新签名」快捷指令或进 ID 页手动刷。
 /// 说明：iOS 后台任务是系统择机唤起（earliestBeginDate
 /// 之后），不保证整点；要整点准时用快捷指令「自动化 →
@@ -739,11 +865,11 @@ final class LCAutoRefreshScheduler: ObservableObject {
                 body: "还没登录 Apple ID，打开缝合怪登录后再等下一轮。")
             return false
         }
-        // 蜂窝：后台弹不了三步引导小窗，明说不静默。
+        // 蜂窝：后台跳不了开关蜂窝快捷指令，明说不静默。
         if CellularNetworkChecker.shared.isNoWiFi {
             ShortcutsRouteHandler.shared.sendLocalNotification(
                 title: "缝合怪定时刷新等你确认",
-                body: "现在是流量，后台没法走飞行三步。点「缝合怪流量刷新签名」快捷指令，或连 Wi-Fi 后进 ID 页手动刷。")
+                body: "现在是流量，后台没法自动开关蜂窝。点「缝合怪流量刷新签名」快捷指令，或连 Wi-Fi 后进 ID 页手动刷。")
             LCV22LogWrite("定时自动刷新：蜂窝下不静默跑，已发通知等流量快捷指令",
                           category: .signing, level: .warning)
             return false
