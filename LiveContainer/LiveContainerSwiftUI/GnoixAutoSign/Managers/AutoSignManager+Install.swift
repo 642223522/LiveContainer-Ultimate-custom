@@ -100,7 +100,7 @@ extension AutoSignManager {
                 // 仍 nil）就等顶层就绪重弹，绝不卡死等选择。
                 // 用户已点选（didResume）不再重弹，只弹一次。
                 let manager = self
-                func attemptPresent(_ remaining: Int) {
+                @MainActor func attemptPresent(_ remaining: Int) {
                     guard !didResume,
                           alert.presentingViewController == nil else { return }
                     guard let top = manager.topViewControllerForPresenting(),
@@ -192,7 +192,7 @@ extension AutoSignManager {
                 vc.isModalInPresentation = true
                 hostingVC = vc
                 let manager = self
-                func attemptPresent(_ remaining: Int) {
+                @MainActor func attemptPresent(_ remaining: Int) {
                     guard !finished, !didResume,
                           vc.presentingViewController == nil else { return }
                     guard let top = manager.topViewControllerForPresenting(),
