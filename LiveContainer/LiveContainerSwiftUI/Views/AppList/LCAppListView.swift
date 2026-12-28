@@ -49,8 +49,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     // ipa choosing stuff
     @State var choosingIPA = false
     @State var choosingIDSignIPA = false
+    @State var choosingP12SignIPA = false
     @State var idSignMessage: String? = nil
     @State var lastIDSignIPA: URL? = nil
+    @State var lastSignRoute: SigningRoute = .appleID
     // V52: ID 签名安装全走 Gnoix AutoSign 原链（居中弹窗+签名控制台）。
     @ObservedObject private var autoSign = AutoSignManager.shared
     @State var gnoixModal: CustomModalType? = nil
@@ -533,21 +535,43 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
 
-    /// V57: ID 签名安装直达控制台，无安装方式选择、无
-    /// Bundle ID 检测。通道写死 Apple ID 登录签名：V56
-    /// 没传通道，resolve 默认「有 p12 优先 p12」，容器里
-    /// 点 ID 签名串去了 p12 证书签名。p12 tab 保持自己
-    /// 的引擎/控制台，两条通道不串。蜂窝先小窗提示确认
-    /// 才开始（一步一小窗手动飞行：开飞行→开隧道建连
-    /// 持有→关飞行只验存活不新探、不重开 Wi-Fi、状态
-    /// 变化自动续任务）；Wi-Fi 直接走不弹窗。咱们登录
-    /// 主体同步会话后才进控制台。
+    /// V57 双入口并存不串（用户改定）：
+    /// - 「p12 一键签名安装」= V56 现入口改名保留，自动
+    ///   签名安装走 p12 证书通道，删选扩展那步（可保留
+    ///   扩展自动全保留，不弹窗）；
+    /// - 「ID 签名安装」专门走 ID 登录通道（咱们登录
+    ///   主体同步会话），扩展保留选择照旧。
+    /// 两条都选 IPA 直达控制台小窗，无安装方式选择、无
+    /// Bundle ID 检测，界面无 Gnoix 字样；通道显式传，
+    /// 不再靠 resolve 默认（V56 没传默认有 p12 优先 p12，
+    /// ID 入口串去了 p12）。蜂窝先小窗提示确认才开始
+    /// （一步一小窗手动飞行：开飞行→开隧道建连持有→
+    /// 关飞行只验存活不新探、不重开 Wi-Fi、状态变化
+    /// 自动续任务）；Wi-Fi 直接走不弹窗。p12 tab 保持
+    /// 自己的引擎/控制台。
     func startIDSignInstall(_ picked: URL) {
+        startDesktopSignInstall(
+            picked, route: .appleID,
+            keepExtensionsOverride: nil, action: "ID 签名安装")
+    }
+
+    func startP12SignInstall(_ picked: URL) {
+        startDesktopSignInstall(
+            picked, route: .customCertificate,
+            keepExtensionsOverride: true,
+            action: "p12 一键签名安装")
+    }
+
+    private func startDesktopSignInstall(
+        _ picked: URL, route: SigningRoute,
+        keepExtensionsOverride: Bool?, action: String
+    ) {
         lastIDSignIPA = picked
+        lastSignRoute = route
         Task { @MainActor in
             guard await LCCellularGuide.shared.prepareIfNeeded(
-                action: "ID 签名安装") else {
-                idSignMessage = "已取消 ID 签名安装（蜂窝模式引导未完成）。"
+                action: action) else {
+                idSignMessage = "已取消\(action)（蜂窝模式引导未完成）。"
                 return
             }
             LCGnoixSessionBridge.syncFromHostSign()
@@ -559,7 +583,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 gnoixModal = .signingConsole(appName: appName)
             }
             let res = await autoSign.installExternalIPA(
-                url: picked, signingRouteOverride: .appleID)
+                url: picked,
+                keepExtensionsOverride: keepExtensionsOverride,
+                signingRouteOverride: route)
             if !res.success {
                 idSignMessage = res.message
             }
@@ -725,7 +751,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 Button("lc.appList.installFromIpa".loc, systemImage: "doc.badge.plus") {
                                     choosingIPA = true
                                 }
-                                // V42: 通过链接安装/打开链接不要，换 ID 签名安装。
+                                // V57 双入口：p12 一键（自动 p12 通道，
+                                // 不选扩展）+ ID 签名（ID 登录通道），不串。
+                                Button("p12 一键签名安装", systemImage: "bolt.badge.checkmark") {
+                                    if autoSign.hasCustomCertificate {
+                                        choosingP12SignIPA = true
+                                    } else {
+                                        idSignMessage = "还没导入 p12 证书。先到「证书」页导入 p12 与描述文件，再用 p12 一键签名安装；或用 ID 签名安装。"
+                                    }
+                                }
                                 Button("ID 签名安装", systemImage: "person.crop.circle.badge.checkmark") {
                                     if LCHostSignManager.shared.isLoggedIn {
                                         choosingIDSignIPA = true
@@ -776,12 +810,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             choosingIPA = false
         })
         .betterFileImporter(isPresented: $choosingIDSignIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
-            // V53 用户定：点 ID 签名选了安装包直接到控制台
-            // 窗口运行安装，不要安装方式选择窗。扩展保留
-            // 选择在 Gnoix 链内保留。
+            // V57: ID 签名选包直达控制台，ID 登录通道，
+            // 扩展保留选择照旧。
             startIDSignInstall(fileUrls[0])
         }, onDismiss: {
             choosingIDSignIPA = false
+        })
+        .betterFileImporter(isPresented: $choosingP12SignIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
+            // V57: p12 一键选包直达控制台，自动 p12 通道，
+            // 不选扩展（可保留扩展自动全保留）。
+            startP12SignInstall(fileUrls[0])
+        }, onDismiss: {
+            choosingP12SignIPA = false
         })
         .overlay {
             if gnoixModal != nil {
@@ -812,14 +852,19 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         }
         .background(EmptyView().cellularGuideSheet())
-        .alert("ID 签名安装", isPresented: Binding(
+        .alert("签名安装", isPresented: Binding(
             get: { idSignMessage != nil },
             set: { if !$0 { idSignMessage = nil } }
         )) {
             if let lastIDSignIPA {
                 Button("重试") {
                     idSignMessage = nil
-                    startIDSignInstall(lastIDSignIPA)
+                    // V57: 按上次入口的通道重试，不串。
+                    if lastSignRoute == .customCertificate {
+                        startP12SignInstall(lastIDSignIPA)
+                    } else {
+                        startIDSignInstall(lastIDSignIPA)
+                    }
                 }
             }
             Button("好", role: .cancel) { idSignMessage = nil }
