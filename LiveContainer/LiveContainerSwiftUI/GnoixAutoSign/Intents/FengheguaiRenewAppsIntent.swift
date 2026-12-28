@@ -95,8 +95,7 @@ public struct FengheguaiShortcutsProvider: AppShortcutsProvider {
                 "使用 \(.applicationName) 续签全部应用",
                 "\(.applicationName) 一键续签",
                 "续签 \(.applicationName) 已安装应用",
-                "一键续签全部应用 \(.applicationName)",
-                "缝合怪一键续签"
+                "一键续签全部应用 \(.applicationName)"
             ],
             shortTitle: "缝合怪一键续签",
             systemImageName: "arrow.triangle.2.circlepath"
