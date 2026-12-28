@@ -1826,7 +1826,7 @@ struct LCAutoRefreshSectionView: View {
                 }
                 Text("没 Wi-Fi 用流量刷（照三合一里 Side 的蜂窝刷新）：先联网预下载描述文件 → 自动跳「\(cellular.turnOffName)」关蜂窝 → 回来注入 → 自动跳「\(cellular.turnOnName)」开蜂窝 → 回来报结果。不用手动开飞行。回环 VPN（Surge/LocalDevVPN）保持开着。")
                     .font(.caption).foregroundColor(.secondary)
-                Text("两个快捷指令各两个动作：①设定蜂窝数据（开/关）②打开 URL \(LCCellularRefreshCoordinator.returnURLString)。旧指令第二个动作若是 sidestore:// 要改成这个，不然跳去 SideStore。名字和上面填的一致即可。")
+                Text("两个快捷指令各两个动作：①设定蜂窝数据（开/关）②打开 URL \(LCCellularRefreshCoordinator.returnURLString)（用 Launch App 动作填这个地址也行）。旧指令第二个动作若是 sidestore:// 要改成这个，不然跳去 SideStore。名字和上面填的一致即可。")
                     .font(.caption).foregroundColor(.secondary)
             }
             Text("流量快捷指令：快捷指令里搜「缝合怪流量刷新签名」添加（可放桌面），运行后走上面自动开关蜂窝序列。后台「一键续签」在流量下会明说没刷并提醒用这个，不会静默失败。")

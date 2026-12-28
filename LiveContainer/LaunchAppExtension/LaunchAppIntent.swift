@@ -108,6 +108,16 @@ struct LaunchAppIntent: AppIntent {
             return .result()
         }
         
+        // V72: 流量刷新开关蜂窝快捷指令的回跳动作若用的是
+        // 本 Launch App 动作（填 livecontainer://cellular-return），
+        // 旧版在这里抛 "Not a livecontainer launch URL!"，
+        // 指令断在第二步、缝合怪回不来、刷新不跳下一步。
+        // 回跳地址直接透传打开宿主，宿主 LCTabView 认领续跑。
+        if launchURL.host == "cellular-return" {
+            try await openURL(launchOptions: ["url": launchURL])
+            return .result()
+        }
+
         if launchURL.host != "livecontainer-launch" {
             throw LaunchAppExtensionError("Not a livecontainer launch URL!")
         }

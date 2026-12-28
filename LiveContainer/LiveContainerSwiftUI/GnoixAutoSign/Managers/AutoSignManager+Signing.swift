@@ -884,6 +884,50 @@ extension AutoSignManager {
         }
     }
     
+    /// V72: 扩展描述文件到期才续。旧版每次全刷都给所有
+    /// 扩展重新申请描述文件（占配额、看着像乱申请）；
+    /// 现在先看本机 appex 内嵌/沙盒缓存的扩展描述文件
+    /// 到期，剩 >2 天就跳过，快到期才申请注入。
+    private func extensionProfileDue(bundleID: String) -> Bool {
+        var expiries: [Date] = []
+        let cacheURL = Self.extensionPreFetchProfileURL(bundleID: bundleID)
+        if let data = try? Data(contentsOf: cacheURL),
+           let exp = SigningEngine.shared
+               .parseMobileProvision(data: data).expirationDate {
+            expiries.append(exp)
+        }
+        if let pluginsURL = Bundle.main.builtInPlugInsURL,
+           let items = try? FileManager.default.contentsOfDirectory(
+               at: pluginsURL, includingPropertiesForKeys: nil,
+               options: .skipsHiddenFiles) {
+            for item in items
+            where item.pathExtension.lowercased() == "appex" {
+                let plistURL = item.appendingPathComponent("Info.plist")
+                guard let plistData = try? Data(contentsOf: plistURL),
+                      let plist = try? PropertyListSerialization
+                          .propertyList(from: plistData, format: nil)
+                          as? [String: Any],
+                      let extID = plist["CFBundleIdentifier"] as? String,
+                      extID.caseInsensitiveCompare(bundleID)
+                          == .orderedSame,
+                      let data = try? Data(contentsOf: item
+                          .appendingPathComponent(
+                              "embedded.mobileprovision")),
+                      let exp = SigningEngine.shared
+                          .parseMobileProvision(data: data)
+                          .expirationDate else { continue }
+                expiries.append(exp)
+            }
+        }
+        guard let latest = expiries.max() else { return true }
+        let due = latest.timeIntervalSinceNow <= 2 * 86_400
+        if !due {
+            NSLog("[AutoSignManager] ✅ 扩展 %@ 描述文件剩 %.1f 天，未到期跳过申请",
+                  bundleID, latest.timeIntervalSinceNow / 86_400)
+        }
+        return due
+    }
+
     /// 同步续签多任务进程（Gnoix Process / LiveProcess）7 天描述文件。
     /// 改为 async/await 串行等待，避免快捷指令后台执行时 Task.detached 被系统提前挂起掐断。
     private func syncMultitaskProcessProfileIfNeeded(
@@ -910,6 +954,10 @@ extension AutoSignManager {
             NSLog("[AutoSignManager] ✅ %@ (%@) 与宿主共享主描述文件，跳过独立扩展描述文件拉取与配额占用", extDisplayName, extBundleID)
             return
         }
+
+        // V72: 扩展未到期不申请（注入步除外：预下载好的要注入）。
+        if phase != .injectOnly,
+           !extensionProfileDue(bundleID: extBundleID) { return }
 
         if !isGnoixHost {
             if !app.isExternal {
@@ -992,15 +1040,17 @@ extension AutoSignManager {
         pairing: PairingFile?,
         phase: RenewExecutionPhase = .full
     ) async {
-        let lowerBundleID = app.bundleID.lowercased()
-        let isGnoixHost = app.isHostApp
-            || lowerBundleID.contains("gnoix")
-            || app.bundleID == (Bundle.main.bundleIdentifier ?? "cn.oily.Gnoix")
-        guard isGnoixHost, let extBundleID = Self.shareExtensionBundleID() else { return }
+        // V72: 分享扩展只跟缝合怪宿主自己走；刷本机 Gnoix
+        // 时不顺带申请缝合怪的分享扩展描述文件。
+        guard app.isHostApp,
+              let extBundleID = Self.shareExtensionBundleID() else { return }
         if Self.extensionSharesHostProfile(bundleID: extBundleID) {
             NSLog("[AutoSignManager] ✅ 缝合怪 Share (%@) 与宿主共享主描述文件，跳过独立扩展描述文件拉取与配额占用", extBundleID)
             return
         }
+        // V72: 扩展未到期不申请（注入步除外）。
+        if phase != .injectOnly,
+           !extensionProfileDue(bundleID: extBundleID) { return }
         let teamTag = (currentEffectiveTeamID ?? "default").lowercased()
         let cacheURL = Self.extensionPreFetchProfileURL(bundleID: extBundleID)
 

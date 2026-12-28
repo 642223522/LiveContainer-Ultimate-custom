@@ -785,10 +785,18 @@ public final class AutoSignManager: ObservableObject {
         cleaned.append(hostApp)
         seenIDs.insert(hostBundleID)
         
-        // 2. 遍历其余应用：只保留通过本软件安装的应用，彻底排除外部及历史设备扫描接管的幽灵条目
+        // 2. 遍历其余应用。V72: 外部应用（如本机 Gnoix）
+        // 不删——旧版清洗把外部条目全删，刷新后本机列表里
+        // Gnoix 没了。外部条目原样保留、只去重，不占槽位
+        // 统计、不被本软件刷新改名。
         for app in self.sideloadedApps {
             if app.isHostApp || app.bundleID == hostBundleID { continue }
-            if app.isExternal { continue }
+            if app.isExternal {
+                if seenIDs.contains(app.bundleID) { continue }
+                seenIDs.insert(app.bundleID)
+                cleaned.append(app)
+                continue
+            }
             if app.localIPAPath == nil && app.signedCertSHA1 == nil && app.iconBase64 == nil { continue }
             
             var bID = app.bundleID

@@ -1738,11 +1738,15 @@ public final class AppleAuthService {
         // 拿到的永远是同一个 App ID，绝不会因为宿主 bundle id 变化而反复新建、吃掉每周配额。
         let teamSuffix = realTeamID.uppercased()
         let teamSuffixLower = realTeamID.lowercased()
-        let canonicalHostBundleID = "cn.oily.gnoix.\(teamSuffix)"
-        let hostFallbackBundleIDs: [String] = (1...3).map { "\(canonicalHostBundleID).bk\($0)" }
-        let hostCandidateBundleIDs: [String] = [canonicalHostBundleID] + hostFallbackBundleIDs
-        // 当前进程真实运行的 ID（可能是 siboot 大写、历史小写或全能签装上去的自定义 ID）
-        let currentHostBundleID = Bundle.main.bundleIdentifier ?? canonicalHostBundleID
+        // V72: 宿主固定 ID = 当前真实安装的宿主 Bundle ID
+        // （com.kdt.livecontainer.<TEAM>）。旧版写死
+        // cn.oily.gnoix.<TEAM>（Gnoix 原版的宿主 ID），刷新
+        // 缝合怪时串到本机 Gnoix 的 App ID 上，把 Gnoix 的
+        // 描述文件删了重申请、扩展也跟着全申请。绝不再串。
+        let currentHostBundleID = Bundle.main.bundleIdentifier
+            ?? "com.kdt.livecontainer.\(teamSuffix)"
+        let canonicalHostBundleID = currentHostBundleID
+        let hostCandidateBundleIDs: [String] = [canonicalHostBundleID]
 
         let hostFixedBundleID = canonicalHostBundleID
         let resolvedHostIDForExt: String = {
@@ -1772,10 +1776,10 @@ public final class AppleAuthService {
         // 第三方多任务宿主（如 LiveContainer: com.kdt.livecontainer.*）的扩展必须严格使用其自身父级前缀，
         // 绝不能错配成 Gnoix 的扩展描述文件，否则 iOS 会因扩展 BundleID 与描述文件不匹配直接报「不再可用」！
         let lowerInputID = trimmedInputBundleID.lowercased()
-        let isGnoixHostExtension = isLiveProcessExtension && (
-            lowerInputID.hasPrefix("\(cleanHostBaseID).")
-            || lowerInputID.hasPrefix("cn.oily.gnoix.")
-        )
+        // V72: 只认缝合怪自己宿主前缀的扩展；cn.oily.gnoix.*
+        // 是本机 Gnoix 的扩展，刷新时不碰它的描述文件。
+        let isGnoixHostExtension = isLiveProcessExtension
+            && lowerInputID.hasPrefix("\(cleanHostBaseID).")
         let expectedParentPrefix: String? = {
             guard isLiveProcessExtension else { return nil }
             let parts = trimmedInputBundleID.components(separatedBy: ".")
@@ -1840,11 +1844,8 @@ public final class AppleAuthService {
         }()
         
         var appBaseCandidates: [String] = [detectedAppID]
-        if isGnoixHostExtension {
-            appBaseCandidates.append("cn.oily.gnoix")
-            if !cleanHostBaseID.isEmpty && cleanHostBaseID != "cn.oily.gnoix" {
-                appBaseCandidates.append(cleanHostBaseID)
-            }
+        if isGnoixHostExtension, !cleanHostBaseID.isEmpty {
+            appBaseCandidates.append(cleanHostBaseID)
         }
         let uniqueAppBases = Array(Set(appBaseCandidates.map { $0.lowercased() }.filter { !$0.isEmpty }))
         
@@ -1868,17 +1869,10 @@ public final class AppleAuthService {
                     NSLog("[AppleAuthService] 🛡️ 宿主回落锁定当前 Bundle ID: %@", match.bundleIdentifier)
                     return match
                 }
-                if let match = list.first(where: { item in
-                    let b = item.bundleIdentifier.lowercased()
-                    return b.contains("cn.oily.gnoix")
-                        && !b.contains("gnoixprocess")
-                        && !b.contains("liveprocess")
-                        && !b.hasSuffix(".share")
-                        && !b.contains("shareextension")
-                }) {
-                    NSLog("[AppleAuthService] 🛡️ 宿主强制复用云端已有 App ID: %@", match.bundleIdentifier)
-                    return match
-                }
+                // V72: 删旧「含 cn.oily.gnoix 就强制复用」兜底
+                // ——那是本机 Gnoix 的 App ID，串过去会删它的
+                // 描述文件。宿主只认自己 Bundle ID，找不到就
+                // 按自己 ID 注册，不碰别人的。
             } else if isLiveProcessExtension {
                 // 🌟 多任务插件优先复用规则（用户明确指定）：
                 // bundle ID 分成三部分：应用ID，team ID，liveprocess / gnoixprocess
@@ -2617,6 +2611,10 @@ public final class AppleAuthService {
                     || (profile.entitlements[.extendedVirtualAddressing] as? NSNumber)?.boolValue == true
                 NSLog("[AppleAuthService] 🔍 重新签发的描述文件内存权限校验: increased-memory-limit=%@, extended-virtual-addressing=%@",
                       freshMem ? "true" : "false", freshExtVA ? "true" : "false")
+            } else {
+                // V72: 旧描述文件已注销、新拉不到时绝不把已删
+                // 的旧文件当成功返回注入，明说失败。
+                throw AuthError.apiError("旧描述文件已注销，但重新申请没拉到新的，稍后再刷新一次")
             }
         }
         
