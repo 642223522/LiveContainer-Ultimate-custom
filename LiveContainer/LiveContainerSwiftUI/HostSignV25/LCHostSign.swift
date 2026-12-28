@@ -5,6 +5,7 @@
 // V52：手动刷新与 ID 签名安装全走 Gnoix AutoSign 原链，
 // 咱们旧 ensure 桌面流水线已删；失败写 lastError。
 
+import BackgroundTasks
 import Combine
 import Foundation
 
@@ -535,6 +536,25 @@ final class LCHostSignManager: ObservableObject {
         }
     }
 
+    /// V70: 流量快捷指令入口（前台 Intent 调用）：与手动
+    /// 刷新同一条链——蜂窝先走三步引导小窗（确认→飞行→
+    /// 隧道识别→关飞行自动续），Wi-Fi 直接刷不弹窗；
+    /// 等整轮跑完把真实结果回给快捷指令，不静默失败。
+    func refreshViaShortcut() async -> (success: Bool, message: String) {
+        guard session != nil else {
+            return (false, "还没登录 Apple ID。打开缝合怪，点容器搜索栏右边的「登录」胶囊登录后再试。")
+        }
+        guard !busy, pipelineTask == nil else {
+            return (false, "已有刷新/签名任务在跑，等它跑完再试。")
+        }
+        guard await LCCellularGuide.shared.prepareIfNeeded(action: "快捷指令刷新签名") else {
+            return (false, "已取消流量刷新引导，本次没刷新。")
+        }
+        await refreshIfNeeded(force: true)
+        if let error = lastError { return (false, error) }
+        return (true, statusText ?? "刷新完成。")
+    }
+
     func refreshIfNeeded(force: Bool = false) async {
         guard let session, !busy, force || needsRefresh else { return }
         busy = true
@@ -616,5 +636,128 @@ final class LCHostSignManager: ObservableObject {
         if let data = try? JSONEncoder().encode(newSession) {
             LCKeychain.write(data, account: Self.sessionAccount)
         }
+    }
+}
+
+/// V70: 定时自动刷新（ID 页「快捷指令与自动刷新」开关+时间）。
+/// 系统后台任务到点附近唤起：Wi-Fi/隧道通就静默刷一轮
+/// （与后台一键续签同一条链、同一去重/证书口径）；蜂窝
+/// 下后台没法弹三步引导，绝不静默失败——发通知让用户点
+/// 「缝合怪流量刷新签名」快捷指令或进 ID 页手动刷。
+/// 说明：iOS 后台任务是系统择机唤起（earliestBeginDate
+/// 之后），不保证整点；要整点准时用快捷指令「自动化 →
+/// 特定时间 → 立即运行 → 缝合怪一键续签」（ID 页有步骤）。
+@MainActor
+final class LCAutoRefreshScheduler: ObservableObject {
+    static let shared = LCAutoRefreshScheduler()
+    static let taskID = "com.kdt.livecontainer.bgtask.autorefresh"
+
+    private static let enabledKey = "LCV70AutoRefresh.enabled"
+    private static let hourKey = "LCV70AutoRefresh.hour"
+    private static let minuteKey = "LCV70AutoRefresh.minute"
+    private static let lastRunKey = "LCV70AutoRefresh.lastRun"
+
+    @Published var enabled: Bool {
+        didSet {
+            UserDefaults.standard.set(enabled, forKey: Self.enabledKey)
+            if enabled { scheduleNext() } else {
+                BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskID)
+            }
+        }
+    }
+    @Published var hour: Int {
+        didSet { UserDefaults.standard.set(hour, forKey: Self.hourKey); if enabled { scheduleNext() } }
+    }
+    @Published var minute: Int {
+        didSet { UserDefaults.standard.set(minute, forKey: Self.minuteKey); if enabled { scheduleNext() } }
+    }
+    @Published private(set) var lastRun: Date?
+
+    private init() {
+        let d = UserDefaults.standard
+        enabled = d.bool(forKey: Self.enabledKey)
+        hour = d.object(forKey: Self.hourKey) as? Int ?? 6
+        minute = d.object(forKey: Self.minuteKey) as? Int ?? 30
+        lastRun = d.object(forKey: Self.lastRunKey) as? Date
+    }
+
+    /// AppDelegate 启动时调（didFinishLaunching 内注册，
+    /// 否则系统唤起时找不到 handler）。
+    func register() {
+        BGTaskScheduler.shared.register(
+            forTaskWithIdentifier: Self.taskID, using: nil
+        ) { task in
+            guard let refreshTask = task as? BGAppRefreshTask else {
+                task.setTaskCompleted(success: false); return
+            }
+            Task { @MainActor in
+                await LCAutoRefreshScheduler.shared.handle(refreshTask)
+            }
+        }
+        if enabled { scheduleNext() }
+    }
+
+    /// 下一个设定时刻（今天已过则明天）。
+    var nextFireDate: Date {
+        let cal = Calendar.current
+        let today = cal.date(bySettingHour: hour, minute: minute,
+                             second: 0, of: Date()) ?? Date()
+        return today > Date() ? today
+            : cal.date(byAdding: .day, value: 1, to: today) ?? today
+    }
+
+    func scheduleNext() {
+        BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.taskID)
+        let request = BGAppRefreshTaskRequest(identifier: Self.taskID)
+        request.earliestBeginDate = nextFireDate
+        do {
+            try BGTaskScheduler.shared.submit(request)
+            LCV22LogWrite("定时自动刷新已排：\(nextFireDate.formatted(date: .abbreviated, time: .shortened)) 后系统择机唤起",
+                          category: .signing)
+        } catch {
+            LCV22LogWrite("定时自动刷新排程失败：\(error.localizedDescription)",
+                          category: .signing, level: .warning)
+        }
+    }
+
+    private func handle(_ task: BGAppRefreshTask) async {
+        scheduleNext()  // 先排明天，本轮成败都不丢下一轮
+        let work = Task { @MainActor in await runOnce() }
+        task.expirationHandler = { work.cancel() }
+        let ok = await work.value
+        task.setTaskCompleted(success: ok)
+    }
+
+    /// 到点跑一轮。返回是否真刷成功（系统据此调后续唤起频率）。
+    @discardableResult
+    func runOnce() async -> Bool {
+        lastRun = Date()
+        UserDefaults.standard.set(lastRun, forKey: Self.lastRunKey)
+        guard LCHostSignManager.shared.isLoggedIn else {
+            ShortcutsRouteHandler.shared.sendLocalNotification(
+                title: "缝合怪定时刷新没跑",
+                body: "还没登录 Apple ID，打开缝合怪登录后再等下一轮。")
+            return false
+        }
+        // 蜂窝：后台弹不了三步引导小窗，明说不静默。
+        if CellularNetworkChecker.shared.isNoWiFi {
+            ShortcutsRouteHandler.shared.sendLocalNotification(
+                title: "缝合怪定时刷新等你确认",
+                body: "现在是流量，后台没法走飞行三步。点「缝合怪流量刷新签名」快捷指令，或连 Wi-Fi 后进 ID 页手动刷。")
+            LCV22LogWrite("定时自动刷新：蜂窝下不静默跑，已发通知等流量快捷指令",
+                          category: .signing, level: .warning)
+            return false
+        }
+        LCGnoixSessionBridge.syncFromHostSign()
+        let result = await AutoSignManager.shared
+            .renewAllManagedAppsInBackground(phase: .full)
+        LCV22LogWrite("定时自动刷新完成：success=\(result.success) renewed=\(result.renewedCount) \(result.message)",
+                      category: .signing,
+                      level: result.success ? .info : .warning)
+        if !result.success {
+            ShortcutsRouteHandler.shared.sendLocalNotification(
+                title: "缝合怪定时刷新失败", body: result.message)
+        }
+        return result.success
     }
 }

@@ -9,6 +9,9 @@ import Network
     func application(_ application: UIApplication, didFinishLaunchingWithOptions launchOptions: [UIApplication.LaunchOptionsKey: Any]? ) -> Bool {
         LCV22LogWrite("缝合怪启动 \(LCUtils.getVersionInfo())，可用内存 \(String(format: "%.2f", Double(LCUtils.availableMemoryBytes()) / 1_000_000_000.0)) GB", category: .general)
         application.shortcutItems = nil
+        // V70: 定时自动刷新后台任务注册（必须启动时注册，
+        // 系统到点唤起才找得到 handler）；开关关着只注册不排程。
+        MainActor.assumeIsolated { LCAutoRefreshScheduler.shared.register() }
         LCKeychain.purgeRemovedIDLoginResidueOnce()
         // V60: 启动证书自愈（全来源配对校验、回写全部
         // 存储、Team 不符明说），客人/插件签名不再静默坏。

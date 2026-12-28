@@ -144,6 +144,8 @@ struct LCHostSignView: View {
                     }
                 }
             }
+            // V70：快捷指令与定时自动刷新入口。
+            LCAutoRefreshSectionView()
             // V64：App Group 注入开关已删（用户定），ID 签名保留。
             // V45：免 JIT 模式块从设置页移入 ID 块，证书自动同步。
             LCJITLessSectionView()
@@ -1742,5 +1744,73 @@ struct LCRefreshHistoryView: View {
         .navigationTitle("刷新记录")
         .navigationBarTitleDisplayMode(.inline)
         .onAppear { records = LCRefreshHistory.load() }
+    }
+}
+
+/// V70: 快捷指令与定时自动刷新（ID 页一节）。
+/// 两个指令都在系统「快捷指令」App 里搜「缝合怪」添加：
+/// 一键续签=后台静默（Wi-Fi/自动化定时用）；流量刷新=
+/// 前台三步引导（没 Wi-Fi 手动用）。定时开关走系统后台
+/// 任务择机唤起；整点准时靠快捷指令自动化，步骤写明。
+struct LCAutoRefreshSectionView: View {
+    @ObservedObject private var scheduler = LCAutoRefreshScheduler.shared
+    @State private var trialNote: String?
+
+    private var timeBinding: Binding<Date> {
+        Binding(
+            get: {
+                Calendar.current.date(
+                    bySettingHour: scheduler.hour,
+                    minute: scheduler.minute, second: 0,
+                    of: Date()) ?? Date()
+            },
+            set: { date in
+                let c = Calendar.current.dateComponents(
+                    [.hour, .minute], from: date)
+                scheduler.hour = c.hour ?? 6
+                scheduler.minute = c.minute ?? 30
+            })
+    }
+
+    var body: some View {
+        Section {
+            Toggle("定时自动刷新", isOn: $scheduler.enabled)
+            if scheduler.enabled {
+                DatePicker("每天时间", selection: timeBinding,
+                           displayedComponents: .hourAndMinute)
+                Text("下次：\(scheduler.nextFireDate.formatted(date: .abbreviated, time: .shortened)) 后系统择机唤起（iOS 后台任务不保证整点）。Wi-Fi 下静默刷；流量下不硬跑，发通知提醒用流量快捷指令。")
+                    .font(.caption).foregroundColor(.secondary)
+                if let last = scheduler.lastRun {
+                    Text("上次触发：\(last.formatted(date: .abbreviated, time: .shortened))")
+                        .font(.caption).foregroundColor(.secondary)
+                }
+                Button {
+                    Task {
+                        let ok = await scheduler.runOnce()
+                        trialNote = ok ? "试跑完成，已刷新一轮。"
+                            : "试跑没刷成，看通知/日志里的真实原因。"
+                    }
+                } label: {
+                    Label("现在试跑一轮", systemImage: "play.circle")
+                }
+                if let trialNote {
+                    Text(trialNote).font(.caption)
+                        .foregroundColor(.secondary)
+                }
+            }
+            Button {
+                if let url = URL(string: "shortcuts://") {
+                    UIApplication.shared.open(url)
+                }
+            } label: {
+                Label("打开「快捷指令」添加", systemImage: "bolt.horizontal.circle")
+            }
+            Text("整点准时自动刷（推荐）：快捷指令 → 自动化 → + → 特定时间（选每天、立即运行）→ 添加操作搜「缝合怪一键续签」→ 完成。Wi-Fi 下后台静默刷，不用打开缝合怪。旧版建的续签指令已失效的，删掉按这个重加。")
+                .font(.caption).foregroundColor(.secondary)
+            Text("没 Wi-Fi 用流量刷：快捷指令里搜「缝合怪流量刷新签名」添加（可放桌面）。运行后打开缝合怪弹小窗：先确认 → 手动开飞行 → 隧道连上 → 关飞行自动续刷，失败停当前步可重试。后台「一键续签」在流量下会明说没刷并提醒用这个，不会静默失败。")
+                .font(.caption).foregroundColor(.secondary)
+        } header: {
+            Text("快捷指令与自动刷新")
+        }
     }
 }
