@@ -467,6 +467,11 @@ class AppInfoProvider {
     }
 
     public func showDock(force: Bool) {
+        // V79: 内置 LCSwitcher 接管多任务切换 UI，咱们 dock
+        // 不再显示（apps 注册表/windowHostingView 保留给它读）。
+        if ProcessInfo.processInfo.environment["LC_BUILTIN_LCSWITCHER"] == "1" {
+            return
+        }
         guard force || isDockEnabled() else { return }
         guard !isVisible, let hostingController = hostingController else { return }
         

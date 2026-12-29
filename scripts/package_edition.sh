@@ -24,9 +24,13 @@ rm -rf "$APP_DIR/Frameworks/OpenSSL.framework/Headers" "$APP_DIR/Frameworks/Open
 for fw in GnoixPluginKit Kingfisher ZIPFoundation OpenSSL IDevice; do
   test -f "$APP_DIR/Frameworks/$fw.framework/$fw" || { echo "missing Frameworks/$fw.framework"; exit 1; }
 done
+# V79: 内置多任务管理器 LCSwitcher.dylib（Vendor/，打包拷入 Frameworks，宿主 bootstrap dlopen）
+rm -f "$APP_DIR/Frameworks/LCSwitcher.dylib"
+cp "$(cd "$(dirname "$0")/.." && pwd)/Vendor/LCSwitcher.dylib" "$APP_DIR/Frameworks/LCSwitcher.dylib"
+test -f "$APP_DIR/Frameworks/LCSwitcher.dylib"
 rm -rf "$APP_DIR/Frameworks/SideStoreApp.framework" "$APP_DIR/Frameworks/StikDebugApp.framework" "$APP_DIR/BundledDDI" "$APP_DIR/Frameworks/LCAnimeTheme.dylib" "$APP_DIR/Frameworks/LCModHub.dylib"
 GIT_SHORT="$(git rev-parse --short HEAD 2>/dev/null || echo local)"
-VERSION_TAG="Release (3.8.16-v53/8db9124+${GIT_SHORT})"
+VERSION_TAG="Release (3.8.18+${GIT_SHORT})"
 /usr/libexec/PlistBuddy -c "Set :LCVersionInfo $VERSION_TAG" "$PLIST" 2>/dev/null || /usr/libexec/PlistBuddy -c "Add :LCVersionInfo string $VERSION_TAG" "$PLIST"
 mkdir -p "$(dirname "$OUTPUT_IPA")"
 ABS_OUT="$(cd "$(dirname "$OUTPUT_IPA")" && pwd)/$(basename "$OUTPUT_IPA")"

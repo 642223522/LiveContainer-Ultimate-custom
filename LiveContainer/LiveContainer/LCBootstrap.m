@@ -930,6 +930,20 @@ int LiveContainerMain(int argc, char *argv[]) {
     
     void *LiveContainerSwiftUIHandle = dlopen("@executable_path/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI", RTLD_LAZY);
     NSCAssert(LiveContainerSwiftUIHandle, @"%s", dlerror());
+
+    // V79: 内置多任务管理器 LCSwitcher.dylib（宿主进程，
+    // SwiftUI 框架加载后、main 前 dlopen；它运行时查
+    // MultitaskDockManager 等宿主类）。加载成功置 env，
+    // 咱们自己的 dock UI 不再显示（窗口托管/注册表保留），
+    // Tweaks 文件夹里同名副本跳过防双加载。失败不崩，
+    // 回退咱们 dock。
+    void *lcSwitcherHandle = dlopen("@executable_path/Frameworks/LCSwitcher.dylib", RTLD_LAZY | RTLD_GLOBAL);
+    if (lcSwitcherHandle) {
+        setenv("LC_BUILTIN_LCSWITCHER", "1", 1);
+        NSLog(@"[缝合怪] 内置 LCSwitcher 多任务管理器已加载");
+    } else {
+        NSLog(@"[缝合怪] LCSwitcher 加载失败，回退内置 dock: %s", dlerror());
+    }
     
     if(sideStoreExist) {
         void* sideStoreHandle = dlopen("@executable_path/Frameworks/SideStoreSupport.framework/SideStoreSupport", RTLD_LAZY);

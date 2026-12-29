@@ -123,6 +123,11 @@ static void TweakLoaderConstructor() {
             // skip loading myself
             continue;
         }
+        if ([name isEqualToString:@"LCSwitcher.dylib"] && getenv("LC_BUILTIN_LCSWITCHER")) {
+            // V79: 内置版已在宿主加载，Tweaks 里的副本跳过防双加载
+            NSLog(@"Skipping Tweaks/LCSwitcher.dylib (built-in already loaded)");
+            continue;
+        }
         if ([name hasSuffix:@".disabled"]) {
             NSLog(@"Skipping disabled global tweak %@", name);
             continue;
