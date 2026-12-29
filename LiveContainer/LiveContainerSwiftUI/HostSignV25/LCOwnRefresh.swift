@@ -394,7 +394,7 @@ enum LCOwnRefresh {
         return targets
     }
 
-    static func profilePlist(data: Data) -> [String: Any]? {
+    nonisolated static func profilePlist(data: Data) -> [String: Any]? {
         guard let start = data.range(of: Data("<?xml".utf8)),
               let end = data.range(of: Data("</plist>".utf8)),
               let object = try? PropertyListSerialization.propertyList(
@@ -403,13 +403,13 @@ enum LCOwnRefresh {
         return object as? [String: Any]
     }
 
-    static func profileAppID(data: Data) -> String? {
+    nonisolated static func profileAppID(data: Data) -> String? {
         guard let plist = profilePlist(data: data),
               let ent = plist["Entitlements"] as? [String: Any] else { return nil }
         return ent["application-identifier"] as? String
     }
 
-    static func profileExpiry(data: Data) -> Date? {
+    nonisolated static func profileExpiry(data: Data) -> Date? {
         profilePlist(data: data)?["ExpirationDate"] as? Date
     }
 

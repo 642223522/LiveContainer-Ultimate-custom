@@ -351,7 +351,7 @@ enum LCOwnInstall {
         return (signedURL, finalBundleID, cert.provisionExpiry)
     }
 
-    private static func profileAllowsPacketTunnel(_ data: Data) -> Bool {
+    nonisolated private static func profileAllowsPacketTunnel(_ data: Data) -> Bool {
         guard let plist = LCOwnRefresh.profilePlist(data: data),
               let entitlements = plist["Entitlements"] as? [String: Any]
         else { return false }
