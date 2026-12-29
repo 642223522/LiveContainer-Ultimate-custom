@@ -45,6 +45,16 @@ struct LCAnisetteHeaders {
     let values: [String: String]
 }
 
+/// V79: 登录试通的身份记录（identifier + 节点）。
+/// 此前成功身份只记在会话里，登出清会话后重登又从当前
+/// 随机/漂移身份试起、-29004 轮换几轮才碰上能用的。
+/// 独立落盘后重登先恢复它先试；被 -29004 拒掉即清除，
+/// 不再恢复被拒身份。只记身份与节点，不含任何票据/密码。
+struct LCProvenAnisetteIdentity: Codable, Equatable {
+    let identifier: String
+    let nodeURL: String
+}
+
 final class LCAnisetteV3 {
     static let shared = LCAnisetteV3()
 
@@ -113,7 +123,106 @@ final class LCAnisetteV3 {
 
     var deviceID: String { identifier.uuidString.lowercased() }  // 上游 Uuid::to_string 小写
 
-    private func adiKey(for node: LCAnisetteNode) -> String { "adi_pb.\(node.url)" }
+    private func adiKey(for node: LCAnisetteNode) -> String {
+        adiKey(forURL: node.url)
+    }
+
+    private func adiKey(forURL url: String) -> String { "adi_pb.\(url)" }
+
+    // MARK: - 试通身份记录（V79）
+
+    /// LCKeychain 落盘即三路镜像同既有（钥匙串+App Group+
+    /// 沙盒文件，绑 Team 主存同写），再加 defaults 副本：
+    /// 沙盒/镜像任一存活都能恢复记录并回写其余。
+    private static let provenAccount = "anisette.provenIdentity"
+    private static let provenDefaultsKey = "LCV25Anisette.provenIdentity"
+
+    private static func decodeProven(
+        _ data: Data) -> LCProvenAnisetteIdentity? {
+        guard let decoded = try? JSONDecoder().decode(
+                LCProvenAnisetteIdentity.self, from: data),
+              UUID(uuidString: decoded.identifier) != nil,
+              !decoded.nodeURL.isEmpty else { return nil }
+        return decoded
+    }
+
+    /// 试通身份记录；钥匙串镜像为准，defaults 副本兜底
+    /// 并回写镜像（同 identifier 的 V75 口径，defaults
+    /// 不反写覆盖镜像里的新记录）。
+    var provenIdentity: LCProvenAnisetteIdentity? {
+        if let data = LCKeychain.read(account: Self.provenAccount),
+           let decoded = Self.decodeProven(data) {
+            if UserDefaults.standard.data(
+                forKey: Self.provenDefaultsKey) != data {
+                UserDefaults.standard.set(
+                    data, forKey: Self.provenDefaultsKey)
+            }
+            return decoded
+        }
+        if let data = UserDefaults.standard.data(
+                forKey: Self.provenDefaultsKey),
+           let decoded = Self.decodeProven(data) {
+            LCKeychain.write(data, account: Self.provenAccount)
+            return decoded
+        }
+        return nil
+    }
+
+    /// 登录/换票成功后记录试通身份。日志只记节点名与
+    /// identifier 前 8 位，绝不记全文。
+    func recordProvenIdentity(identifier: String, nodeURL: String,
+                              nodeName: String) {
+        let record = LCProvenAnisetteIdentity(
+            identifier: identifier, nodeURL: nodeURL)
+        guard UUID(uuidString: identifier) != nil,
+              !nodeURL.isEmpty,
+              provenIdentity != record,
+              let data = try? JSONEncoder().encode(record) else { return }
+        LCKeychain.write(data, account: Self.provenAccount)
+        UserDefaults.standard.set(data, forKey: Self.provenDefaultsKey)
+        LCV22LogWrite(
+            "已记录试通身份：\(nodeName)（identifier \(identifier.prefix(8))…），重登先用它",
+            category: .signing)
+    }
+
+    func recordProvenIdentity(node: LCAnisetteNode) {
+        recordProvenIdentity(identifier: identifier.uuidString,
+                             nodeURL: node.url, nodeName: node.name)
+    }
+
+    /// 清除试通记录（被拒轮换/adi 已删/清身份时），
+    /// 镜像与 defaults 副本一并清，防残留复活被拒身份。
+    func clearProvenIdentity(nodeName: String? = nil) {
+        guard provenIdentity != nil else { return }
+        LCKeychain.delete(account: Self.provenAccount)
+        UserDefaults.standard.removeObject(
+            forKey: Self.provenDefaultsKey)
+        LCV22LogWrite(
+            "试通身份记录已清除\(nodeName.map { "（\($0)）" } ?? "")",
+            category: .signing, level: .warning)
+    }
+
+    /// 把当前 identifier 恢复到试通身份（不删任何
+    /// adi_pb）。试通节点的 adi_pb 不在了就不恢复：
+    /// adi 与 provisioning 时的 identifier 绑定，拿
+    /// 别的身份的 adi 配试通 identifier 只会撞
+    /// -45061/被拒，记录本身也已失效由调用方清除。
+    @discardableResult
+    func restoreProvenIdentity(
+        nodeName: String) -> LCProvenAnisetteIdentity? {
+        guard let proven = provenIdentity else { return nil }
+        guard hasStoredIdentity(forNodeURL: proven.nodeURL) else {
+            LCV22LogWrite(
+                "试通身份的 adi_pb 不在了（\(nodeName)），不恢复",
+                category: .signing, level: .warning)
+            return nil
+        }
+        restoreIdentifier(proven.identifier)
+        LCV22LogWrite(
+            "先用试通身份登录：\(nodeName)（identifier \(proven.identifier.prefix(8))…）",
+            category: .signing)
+        return proven
+    }
 
     // MARK: - 主入口
 
@@ -208,7 +317,11 @@ final class LCAnisetteV3 {
 
     /// 本机是否存有该节点的 adi_pb（不触发 provisioning）。
     func hasStoredIdentity(for node: LCAnisetteNode) -> Bool {
-        LCKeychain.read(account: adiKey(for: node)) != nil
+        hasStoredIdentity(forNodeURL: node.url)
+    }
+
+    func hasStoredIdentity(forNodeURL url: String) -> Bool {
+        LCKeychain.read(account: adiKey(forURL: url)) != nil
     }
 
     func storedAdi(for node: LCAnisetteNode) -> Data? {
@@ -274,6 +387,25 @@ final class LCAnisetteV3 {
     }
 
     func rotateIdentity(for node: LCAnisetteNode) {
+        // V79: 轮换掉的若是试通身份，清除记录，免得
+        // 下次重登又恢复这个已被 Apple 拒掉的身份；
+        // 试通节点就是本节点时 adi_pb 随轮换删除，
+        // 记录同样失效一并清（identifier 不同也一样，
+        // adi 没了记录再也恢复不了）。
+        if let proven = provenIdentity {
+            if proven.identifier.uppercased()
+                == identifier.uuidString.uppercased() {
+                LCV22LogWrite(
+                    "试通身份被拒轮换（\(node.name)，identifier \(proven.identifier.prefix(8))…），清除记录",
+                    category: .signing, level: .warning)
+                clearProvenIdentity(nodeName: node.name)
+            } else if proven.nodeURL == node.url {
+                LCV22LogWrite(
+                    "试通节点的 adi_pb 随轮换删除（\(node.name)），清除记录",
+                    category: .signing, level: .warning)
+                clearProvenIdentity(nodeName: node.name)
+            }
+        }
         LCKeychain.delete(account: adiKey(for: node))
         let fresh = UUID().uuidString
         UserDefaults.standard.set(fresh, forKey: "LCV25Anisette.identifier")
@@ -325,6 +457,7 @@ final class LCAnisetteV3 {
         }
         UserDefaults.standard.removeObject(forKey: "LCV25Anisette.identifier")
         LCKeychain.delete(account: "anisette.identifier")
+        clearProvenIdentity()
     }
 
     // MARK: - client_info

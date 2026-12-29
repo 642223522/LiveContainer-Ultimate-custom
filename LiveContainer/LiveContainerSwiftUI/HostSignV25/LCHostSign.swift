@@ -241,6 +241,14 @@ final class LCHostSignManager: ObservableObject {
         current.anisetteIdentifier =
             LCAnisetteV3.shared.identifier.uuidString
         persist(current)
+        // V79: 换票试通的节点+身份同步记为试通身份，
+        // 登出重登直接先用它，不再从随机身份试起。
+        LCAnisetteV3.shared.recordProvenIdentity(
+            identifier: current.anisetteIdentifier ?? "",
+            nodeURL: url,
+            nodeName: LCAnisetteNodePool.shared.allNodes
+                .first { $0.url == url }?.name
+                ?? URL(string: url)?.host ?? "未知节点")
         LCV22LogWrite("门户票据已在其它节点换通，会话节点已更新",
                       category: .signing)
     }
@@ -257,6 +265,15 @@ final class LCHostSignManager: ObservableObject {
         current.anisetteIdentifier =
             LCAnisetteV3.shared.identifier.uuidString
         persist(current)
+        // V79: 补记的绑定同样是换票试通的，记为试通
+        // 身份供登出重登先用。
+        let provenURL = current.anisetteNodeURL ?? nodeURL
+        LCAnisetteV3.shared.recordProvenIdentity(
+            identifier: current.anisetteIdentifier ?? "",
+            nodeURL: provenURL,
+            nodeName: LCAnisetteNodePool.shared.allNodes
+                .first { $0.url == provenURL }?.name
+                ?? URL(string: provenURL)?.host ?? "未知节点")
         LCV22LogWrite("登录身份绑定已补记（节点+identifier）",
                       category: .signing)
     }
@@ -281,7 +298,48 @@ final class LCHostSignManager: ObservableObject {
         // 错误。最多两台服务器各 20 个身份（上游口径），可取消。
         var exhaustedServers = 0
         var triedIdentities = 0
-        for node in pool.candidates() {
+        // V79: 有试通身份记录且其 adi_pb 还在，先恢复
+        // identifier、试通节点排第一，别每次从当前
+        // 随机/漂移身份试起。手动固定了别的节点时尊重
+        // 固定、不恢复；固定正好是试通节点才恢复。
+        // adi_pb 不在了记录已失效，清掉免得日后拿别的
+        // 身份的 adi 配试通 identifier。试通节点不在
+        // 自动候选（Android ADI/自定义已删）时不恢复、
+        // 记录保留，用户固定它时还能用。
+        var nodes = pool.candidates()
+        let anisetteV3 = LCAnisetteV3.shared
+        if let proven = anisetteV3.provenIdentity {
+            let provenNode = pool.allNodes
+                .first { $0.url == proven.nodeURL }
+            if !anisetteV3.hasStoredIdentity(
+                forNodeURL: proven.nodeURL) {
+                anisetteV3.clearProvenIdentity(
+                    nodeName: provenNode?.name)
+            } else if let pinned = pool.pinnedURL {
+                if pinned == proven.nodeURL {
+                    anisetteV3.restoreProvenIdentity(
+                        nodeName: provenNode?.name
+                            ?? URL(string: pinned)?.host
+                            ?? "未知节点")
+                } else {
+                    LCV22LogWrite(
+                        "已手动固定节点，尊重固定，本次不恢复试通身份",
+                        category: .signing)
+                }
+            } else if let provenNode, provenNode.autoEligible {
+                anisetteV3.restoreProvenIdentity(
+                    nodeName: provenNode.name)
+                // 显式登录试通节点恒第一：冷却中也排最前
+                // （节点真连不上只是换下一台，不轮身份）。
+                nodes.removeAll { $0.url == provenNode.url }
+                nodes.insert(provenNode, at: 0)
+            } else {
+                LCV22LogWrite(
+                    "试通节点不在自动候选，本次不恢复试通身份",
+                    category: .signing, level: .warning)
+            }
+        }
+        for node in nodes {
             if exhaustedServers >= 2 { break }
             var identity = 0
             var resynced = false
@@ -311,6 +369,10 @@ final class LCHostSignManager: ObservableObject {
                             hasStaleSessionPrompt = false
                             UserDefaults.standard.set(true, forKey: Self.seenKey)
                             pool.markGood(node)
+                            // V79: 成功身份独立记录，登出/
+                            // 轮换后重登先恢复它先试。
+                            LCAnisetteV3.shared
+                                .recordProvenIdentity(node: node)
                             LCV22LogWrite("ID 登录成功（\(node.name)，身份 \(identity)）",
                                           category: .signing)
                             // V44: 登录后自动确保证书（复用/生成）；
@@ -551,6 +613,10 @@ final class LCHostSignManager: ObservableObject {
                     srpProtocol: fresh.srpProtocol,
                     loginAccount: fresh.loginAccount)
                 self.persist(fresh)
+                // V79: 静默重登同样是登录试通，更新试通
+                // 身份记录（节点可能已切换）。
+                LCAnisetteV3.shared.recordProvenIdentity(
+                    node: anisette.node)
                 LCV22LogWrite("票据过期已静默重登换新票（派生钥匙，未存密码）",
                               category: .signing)
                 return fresh

@@ -162,8 +162,12 @@ final class LCAnisetteNodePool: ObservableObject {
     }
 
     /// 候选顺序：固定节点只试它（手动可选 Android，标清后果）；
-    /// 自动 = 上次成功 → 健康活的优先 → 其余按序，跳过冷却，
-    /// Android ADI 默认不选（Apple 拒票据 -80046）。
+    /// 自动 = 上次成功恒第一 → 健康活的优先 → 其余按序，
+    /// 跳过冷却，Android ADI 默认不选（Apple 拒票据 -80046）。
+    /// V79: 健康重排后 lastGood 仍第一（旧版 lastGood 没被
+    /// 健康检测覆盖时会被 alive 挤到后面）；唯一例外是
+    /// lastGood 冷却中且还有别的节点——保留现口径跳过它，
+    /// 全冷却时它照样第一。
     func candidates(ignoringPin: Bool = false) -> [LCAnisetteNode] {
         if !ignoringPin, let pinnedURL,
            let node = allNodes.first(where: { $0.url == pinnedURL }) {
@@ -176,10 +180,18 @@ final class LCAnisetteNodePool: ObservableObject {
         }
         let notCooling = ordered.filter { (cooldownUntil[$0.url] ?? .distantPast) <= now }
         let base = notCooling.isEmpty ? ordered : notCooling
-        // 健康检测过且活的排前（保持原相对序，上次成功仍第一）。
+        // 健康检测过且活的排前（保持原相对序）。
         let alive = base.filter { (health[$0.url] ?? nil) != nil }
         let rest = base.filter { (health[$0.url] ?? nil) == nil }
-        return alive + rest
+        var result = alive + rest
+        // lastGood 恒第一：只要它在 base 里（没冷却，或
+        // 全冷却），健康重排后仍挪回最前。
+        if let lastGoodURL,
+           let idx = result.firstIndex(where: { $0.url == lastGoodURL }),
+           idx != 0 {
+            result.insert(result.remove(at: idx), at: 0)
+        }
+        return result
     }
 
     func markGood(_ node: LCAnisetteNode) {
