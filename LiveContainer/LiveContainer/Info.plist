@@ -22,7 +22,7 @@
 		</dict>
 		<dict>
 			<key>CFBundleTypeName</key>
-			<string>Gnoix Plugin</string>
+			<string>缝合怪扩展</string>
 			<key>LSHandlerRank</key>
 			<string>Alternate</string>
 			<key>LSItemContentTypes</key>
@@ -47,7 +47,7 @@
 			<key>UTTypeIdentifier</key>
 			<string>com.kdt.livecontainer.gnoixplugin</string>
 			<key>UTTypeDescription</key>
-			<string>Gnoix Plugin</string>
+			<string>缝合怪扩展</string>
 			<key>UTTypeConformsTo</key>
 			<array>
 				<string>public.zip-archive</string>

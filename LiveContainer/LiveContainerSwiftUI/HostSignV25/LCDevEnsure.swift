@@ -1,5 +1,5 @@
 // LCDevEnsure.swift — 缝合怪 V52
-// 旧 ensure 编排已删（刷新/ID 签名安装全走 Gnoix AutoSign
+// 旧 ensure 编排已删（刷新/ID 签名安装全走自有链（V79）
 // 原链）；本文件只留证书身份类型、已签注册表与刷新记录。
 
 import Foundation

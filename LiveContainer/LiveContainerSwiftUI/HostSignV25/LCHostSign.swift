@@ -2,7 +2,7 @@
 // 宿主 ID 登录/刷新状态机。Anisette 走 LCAnisetteV3（proven V3 协议），
 // GSA 后端 LCGSAAuthBackend。红线：密码不落盘；票据只进 Keychain；
 // 登出清全部票据与已导入证书；签名身份走证书页导入的 p12。
-// V52：手动刷新与 ID 签名安装全走 Gnoix AutoSign 原链，
+// V52：手动刷新与 ID 签名安装全走自有链（V79），
 // 咱们旧 ensure 桌面流水线已删；失败写 lastError。
 
 import BackgroundTasks

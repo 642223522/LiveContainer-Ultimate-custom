@@ -611,7 +611,7 @@ static NSArray<NSString *> *GnoixCollectMachOFilesForVerify(NSString *appFolderP
     // 如此 iOS 内核 (AMFI) 在宿主 dlopen 切片时才能确认属于当前同一信任域与 Team ID
     NSString *effectiveBundleId = (bundleId && bundleId.length > 0) ? bundleId : NSBundle.mainBundle.bundleIdentifier;
     if (!effectiveBundleId || effectiveBundleId.length == 0) {
-        effectiveBundleId = @"cn.oily.Gnoix";
+        effectiveBundleId = @"com.kdt.livecontainer";
     }
     std::string strBundleId = [effectiveBundleId UTF8String];
     
@@ -992,7 +992,7 @@ static NSArray<NSString *> *GnoixCollectMachOFilesForVerify(NSString *appFolderP
     // 标准 3DES (NID_pbe_WithSHA1And3_Key_TripleDES_CBC) 及 SHA-1 MAC 进行重新封装
     PKCS12 *legacyP12 = PKCS12_create(
         (char *)outPassStr,
-        cert ? (char *)"Gnoix Apple Developer Certificate" : NULL,
+        cert ? (char *)"Fengheguai Apple Developer Certificate" : NULL,
         pkey,
         cert,
         ca,
