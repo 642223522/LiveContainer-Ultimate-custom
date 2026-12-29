@@ -940,6 +940,22 @@ int LiveContainerMain(int argc, char *argv[]) {
     void *lcSwitcherHandle = dlopen("@executable_path/Frameworks/LCSwitcher.dylib", RTLD_LAZY | RTLD_GLOBAL);
     if (lcSwitcherHandle) {
         setenv("LC_BUILTIN_LCSWITCHER", "1", 1);
+        // V79: 删液态边框——强制 edgeSwipe 样式，悬浮珠/
+        // 液态玻璃胶囊不显示，只留边缘手势（左右唤出由
+        // LCSwitcherEdgeSummoner 自加）。swizzle 所有响应
+        // applyBeadStyle: 的 LCSwitcher 类，参数恒改 edgeSwipe。
+        for (NSString *clsName in @[@"LCSwitcherOverlayController", @"LCSwitcherBeadView", @"LCSwitcherDrawerView"]) {
+            Class cls = NSClassFromString(clsName);
+            SEL sel = NSSelectorFromString(@"applyBeadStyle:");
+            if (!cls || ![cls instancesRespondToSelector:sel]) continue;
+            Method orig = class_getInstanceMethod(cls, sel);
+            IMP origIMP = method_getImplementation(orig);
+            IMP forced = imp_implementationWithBlock(^(id selfObj, id style) {
+                ((void (*)(id, SEL, id))origIMP)(selfObj, sel, @"edgeSwipe");
+            });
+            method_setImplementation(orig, forced);
+            NSLog(@"[缝合怪] LCSwitcher %@ 样式强制 edgeSwipe", clsName);
+        }
         NSLog(@"[缝合怪] 内置 LCSwitcher 多任务管理器已加载");
     } else {
         NSLog(@"[缝合怪] LCSwitcher 加载失败，回退内置 dock: %s", dlerror());

@@ -1258,3 +1258,134 @@ struct LoadingIconView: View {
         }
     }
 }
+
+// MARK: - V79 LCSwitcher 边缘手势（删液态边框/悬浮珠）
+// 内置 LCSwitcher 只留边缘手势：样式在 bootstrap 强制
+// edgeSwipe（液态玻璃胶囊/悬浮珠不显示），这里再自加左右
+// 两条隐形边缘条，任一侧向内滑都唤出抽屉。条宽 16pt、
+// 全高、透明，只吃边缘手势，其余区域透传。
+private final class LCSwitcherPassthroughView: UIView {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        for sub in subviews.reversed() where sub.frame.contains(point) {
+            return sub
+        }
+        return nil
+    }
+}
+
+final class LCSwitcherEdgeSummoner: NSObject {
+    static let shared = LCSwitcherEdgeSummoner()
+    private var window: UIWindow?
+    private var triggered = false
+
+    func install() {
+        guard ProcessInfo.processInfo.environment["LC_BUILTIN_LCSWITCHER"] == "1" else { return }
+        guard window == nil else { return }
+        DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
+            self?.installNow()
+        }
+    }
+
+    private func installNow() {
+        guard window == nil,
+              let scene = UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).first else {
+            // 场景还没好，稍后再试
+            DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
+                self?.installNow()
+            }
+            return
+        }
+        let win = UIWindow(windowScene: scene)
+        win.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue - 1)
+        win.backgroundColor = .clear
+        let root = UIViewController()
+        root.view = LCSwitcherPassthroughView(frame: win.bounds)
+        root.view.backgroundColor = .clear
+        win.rootViewController = root
+        win.isHidden = false
+        window = win
+
+        for isRight in [false, true] {
+            let strip = UIView()
+            strip.backgroundColor = .clear
+            strip.tag = isRight ? 2 : 1
+            strip.translatesAutoresizingMaskIntoConstraints = false
+            root.view.addSubview(strip)
+            NSLayoutConstraint.activate([
+                strip.widthAnchor.constraint(equalToConstant: 16),
+                strip.topAnchor.constraint(equalTo: root.view.topAnchor),
+                strip.bottomAnchor.constraint(equalTo: root.view.bottomAnchor),
+                isRight
+                    ? strip.trailingAnchor.constraint(equalTo: root.view.trailingAnchor)
+                    : strip.leadingAnchor.constraint(equalTo: root.view.leadingAnchor),
+            ])
+            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
+            pan.maximumNumberOfTouches = 1
+            strip.addGestureRecognizer(pan)
+        }
+        // 根视图只让两条边缘条命中，其余透传给下面窗口
+        root.view.isUserInteractionEnabled = true
+        enforceEdgeSwipeStyle()
+        NSLog("[缝合怪] LCSwitcher 左右边缘手势已安装（无液态边框）")
+    }
+
+    @objc private func handleEdgePan(_ gesture: UIPanGestureRecognizer) {
+        let isRight = gesture.view?.tag == 2
+        switch gesture.state {
+        case .began:
+            triggered = false
+        case .changed:
+            guard !triggered else { return }
+            let t = gesture.translation(in: gesture.view)
+            let inward = isRight ? -t.x : t.x
+            if inward > 28, abs(t.x) > abs(t.y) {
+                triggered = true
+                openDrawer()
+            }
+        default:
+            break
+        }
+    }
+
+    private func overlayController() -> NSObject? {
+        guard let cls = NSClassFromString("LCSwitcherOverlayController") else { return nil }
+        for name in ["shared", "sharedInstance", "sharedManager", "sharedTarget"] {
+            let sel = NSSelectorFromString(name)
+            if cls.responds(to: sel),
+               let obj = cls.perform(sel)?.takeUnretainedValue() as? NSObject {
+                return obj
+            }
+        }
+        return nil
+    }
+
+    private func enforceEdgeSwipeStyle() {
+        guard let overlay = overlayController() else { return }
+        let applySel = NSSelectorFromString("applyBeadStyle:")
+        if overlay.responds(to: applySel) {
+            _ = overlay.perform(applySel, with: "edgeSwipe")
+        }
+        if overlay.responds(to: NSSelectorFromString("beadView")),
+           let bead = overlay.value(forKey: "beadView") as? UIView {
+            bead.isHidden = true
+            bead.alpha = 0
+        }
+    }
+
+    private func openDrawer() {
+        enforceEdgeSwipeStyle()
+        guard let overlay = overlayController() else {
+            NSLog("[缝合怪] LCSwitcher overlay 未就绪，边缘手势无目标")
+            return
+        }
+        let sel = NSSelectorFromString("setDrawerOpen:animated:")
+        guard overlay.responds(to: sel),
+              let method = class_getInstanceMethod(type(of: overlay), sel) else {
+            NSLog("[缝合怪] LCSwitcher 无 setDrawerOpen:animated:")
+            return
+        }
+        typealias Fn = @convention(c) (AnyObject, Selector, Bool, Bool) -> Void
+        unsafeBitCast(method_getImplementation(method), to: Fn.self)(overlay, sel, true, true)
+    }
+}
