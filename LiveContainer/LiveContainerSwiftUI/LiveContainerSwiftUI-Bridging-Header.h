@@ -20,6 +20,7 @@
 // 缝合怪 V79: 自己的签名引擎桥（ZSign）
 #import "ZSign/ZSignBridge.h"
 
-#import "ViewAppIntent.h"
+// ViewAppIntent is generated Swift (ViewApp.intentdefinition);
+// official LC bridging header does not import a generated ObjC header.
 
 #endif /* LiveContainerSwiftUI_Bridging_Header_h_h */
