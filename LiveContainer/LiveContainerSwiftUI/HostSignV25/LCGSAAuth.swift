@@ -192,6 +192,29 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
         }
     }
 
+    /// V78: 派生钥匙静默重登。同身份同节点跑 SRP，
+    /// 服务器参数（salt/i/sp）与存下不一致说明改过
+    /// 密码，停用如实失败；再要 2FA 也失败不弹窗
+    /// （静默路径绝不偷偷发码）。
+    func reauthenticate(session: LCHostSession,
+                        anisette: LCAnisetteHeaders) async throws -> LCHostSession {
+        guard let account = session.loginAccount, !account.isEmpty,
+              let key = session.srpDerivedKey, key.count == 32 else {
+            throw LCHostSignError.server("没有静默重登材料，手动重新登录一次即可")
+        }
+        let result = try await performSRP(
+            account: account, password: "", anisette: anisette,
+            derivedKeyOverride: key,
+            expectedSalt: session.srpSalt,
+            expectedIterations: session.srpIterations,
+            expectedProtocol: session.srpProtocol)
+        guard !result.needsTwoFactor else {
+            throw LCHostSignError.server("静默重登被要求二次验证，手动重新登录一次")
+        }
+        try await verifyAppToken(session: result.session, anisette: anisette)
+        return result.session
+    }
+
     /// 登录收尾验票：apptokens 能换出 xcode.auth 才算真登录
     /// （照 Gnoix 长效票据/SideStore 登录后立即用票口径）。
     private func verifyAppToken(session: LCHostSession,
@@ -210,7 +233,11 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
     }
 
     private func performSRP(account: String, password: String,
-                            anisette: LCAnisetteHeaders) async throws -> SRPResult {
+                            anisette: LCAnisetteHeaders,
+                            derivedKeyOverride: Data? = nil,
+                            expectedSalt: Data? = nil,
+                            expectedIterations: Int? = nil,
+                            expectedProtocol: String? = nil) async throws -> SRPResult {
         let n = LCGSABigUInt.rfc5054_2048
 
         // a：32 字节随机，最高位与最低位置 1（奇数便于 SecKey RSA raw，见 LCGSAModPow）。
@@ -244,8 +271,14 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
             throw LCHostSignError.server("GSA init 返回的 B 模 N 为 0，拒绝继续")
         }
 
-        let derived = try derivePassword(password, salt: salt,
-                                         iterations: iterations, protocolName: protocolName)
+        if let expectedSalt, expectedSalt != salt
+            || (expectedIterations != nil && expectedIterations != iterations)
+            || (expectedProtocol != nil && expectedProtocol != protocolName) {
+            throw LCHostSignError.server("账号密码已变更，静默重登材料失效，手动重新登录一次")
+        }
+        let derived = try derivedKeyOverride
+            ?? derivePassword(password, salt: salt,
+                              iterations: iterations, protocolName: protocolName)
 
         // x = H(salt ‖ H(":" ‖ P))，用户名不进 x（corecrypto noUsernameInX）。
         let x = LCGSABigUInt(bigEndian: LCGSACrypto.sha256([
@@ -334,7 +367,12 @@ struct LCGSAAuthBackend: LCHostSignAuthBackend {
             session: LCHostSession(email: accountName ?? account, dsid: dsid,
                                    authToken: token, teamID: nil, certExpiry: nil,
                                    sessionKey: spdDict["sk"] as? Data,
-                                   sessionCookie: spdDict["c"] as? Data),
+                                   sessionCookie: spdDict["c"] as? Data,
+                                   srpDerivedKey: derived,
+                                   srpSalt: salt,
+                                   srpIterations: iterations,
+                                   srpProtocol: protocolName,
+                                   loginAccount: account),
             au: au, needsTwoFactor: needsTwoFactor)
     }
 
@@ -1412,6 +1450,19 @@ struct LCDeveloperPortal {
                 }
                 LCV22LogWrite("门户票据 -22411 已在其它节点换通",
                               category: .signing)
+                return token
+            }
+            // V78: 同身份同库全拒 = 票据真过期（几小时
+            // 寿命，别家靠存密码静默重登保住）。用派生
+            // 钥匙静默重登换新票再换一次；没材料/失败
+            // 才如实报 -22411，票据与身份原样保留。
+            if let fresh = await LCHostSignManager.shared
+                .reauthenticateIfPossible() {
+                let headers = try await LCAnisetteV3.shared
+                    .fetchHeaders(sessionNodeURL: fresh.anisetteNodeURL)
+                let token = try await LCDeveloperPortal(session: fresh)
+                    .appTokenOnce(anisette: headers)
+                storeAppToken(token)
                 return token
             }
             throw error

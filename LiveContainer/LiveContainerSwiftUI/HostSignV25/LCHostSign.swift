@@ -27,6 +27,21 @@ struct LCHostSession: Codable {
     /// 镜像不一致、覆盖安装换沙盒）就 ec=-22411 看着像
     /// 登录掉了。记进会话，门户换票前对不上就恢复它。
     var anisetteIdentifier: String? = nil
+    /// V78: 静默重登材料。别家（SideStore/Gnoix）靠存密码
+    /// 静默重登保登录；咱们不存密码，只存 SRP 派生钥匙
+    /// P=PBKDF2(密码,salt,i)（32 字节，存 Keychain 三路
+    /// 镜像同票据）。P 不是密码、反推不出密码，只能对本
+    /// 账号跑 GSA SRP 换新票据；salt/i/sp 一并记，服务器
+    /// 参数变了（改密码）就停用、如实要手动重登。
+    /// GsIdmsToken 本身几小时就过期（apptokens -22411），
+    /// 不静默重登登录必然掉——V74-V77 只保身份保不住票。
+    var srpDerivedKey: Data? = nil
+    var srpSalt: Data? = nil
+    var srpIterations: Int? = nil
+    var srpProtocol: String? = nil
+    /// 登录时输入的账号原样（email 字段可能是 acname，
+    /// SRP 的 u/M1 必须用输入原样）。
+    var loginAccount: String? = nil
 }
 
 enum LCHostSignError: LocalizedError {
@@ -81,12 +96,21 @@ protocol LCHostSignAuthBackend {
     func signIn(email: String, password: String,
                 anisette: LCAnisetteHeaders,
                 twoFactorPrompt: @escaping (LCTwoFactorPrompt) async -> LCTwoFactorResponse) async throws -> LCHostSession
+    /// V78: 用存下的 SRP 派生钥匙静默重登换新票据
+    /// （不存密码、不过 2FA 弹窗；服务器再要 2FA 就失败
+    /// 如实报，不硬闯）。
+    func reauthenticate(session: LCHostSession,
+                        anisette: LCAnisetteHeaders) async throws -> LCHostSession
 }
 
 /// 占位后端：合并前明确报错，不假装登录成功。
 struct LCUnwiredAuthBackend: LCHostSignAuthBackend {
     func signIn(email: String, password: String, anisette: LCAnisetteHeaders,
                 twoFactorPrompt: @escaping (LCTwoFactorPrompt) async -> LCTwoFactorResponse) async throws -> LCHostSession {
+        throw LCHostSignError.backendNotWired
+    }
+    func reauthenticate(session: LCHostSession,
+                        anisette: LCAnisetteHeaders) async throws -> LCHostSession {
         throw LCHostSignError.backendNotWired
     }
 }
@@ -374,14 +398,21 @@ final class LCHostSignManager: ObservableObject {
                 progress: { [weak self] stage in self?.statusText = stage })
             certLimitReached = false
             if newSession.teamID != team.id {
-                persist(LCHostSession(
-                    email: newSession.email, dsid: newSession.dsid,
-                    authToken: newSession.authToken, teamID: team.id,
-                    certExpiry: newSession.certExpiry,
-                    sessionKey: newSession.sessionKey,
-                    sessionCookie: newSession.sessionCookie,
-                    anisetteNodeURL: newSession.anisetteNodeURL,
-                    anisetteIdentifier: newSession.anisetteIdentifier))
+                var updated = newSession
+                updated = LCHostSession(
+                    email: updated.email, dsid: updated.dsid,
+                    authToken: updated.authToken, teamID: team.id,
+                    certExpiry: updated.certExpiry,
+                    sessionKey: updated.sessionKey,
+                    sessionCookie: updated.sessionCookie,
+                    anisetteNodeURL: updated.anisetteNodeURL,
+                    anisetteIdentifier: updated.anisetteIdentifier,
+                    srpDerivedKey: updated.srpDerivedKey,
+                    srpSalt: updated.srpSalt,
+                    srpIterations: updated.srpIterations,
+                    srpProtocol: updated.srpProtocol,
+                    loginAccount: updated.loginAccount)
+                persist(updated)
             }
             statusText = "登录成功，证书已就绪。"
         } catch LCHostSignError.certificateLimitReached {
@@ -494,6 +525,64 @@ final class LCHostSignManager: ObservableObject {
         twoFactorContinuation?.resume(returning: response)
         twoFactorContinuation = nil
         twoFactorPrompt = nil
+    }
+
+    /// V78: 票据过期（apptokens -22411）静默重登。
+    /// 同一身份同节点用派生钥匙跑 SRP 换新票据落盘+
+    /// 同步签名链；10 分钟内只试一次防风控/死循环；
+    /// 没存钥匙（旧版登录的）返回 nil，老老实实要重登
+    /// 一次，之后就有钥匙了。并发合并成一趟。
+    private var reauthTask: Task<LCHostSession?, Never>?
+    private var lastReauthAttempt: Date?
+    func reauthenticateIfPossible() async -> LCHostSession? {
+        // 节流先判：静默重登内部验票若再撞 -22411 会
+        // 回到这里，join 自己那趟任务就是死锁。
+        if let last = lastReauthAttempt,
+           Date().timeIntervalSince(last) < 600 { return nil }
+        if let reauthTask { return await reauthTask.value }
+        guard let current = session,
+              current.srpDerivedKey != nil,
+              !(current.loginAccount ?? "").isEmpty else { return nil }
+        lastReauthAttempt = Date()
+        let task = Task<LCHostSession?, Never> { [weak self] in
+            guard let self else { return nil }
+            defer { self.reauthTask = nil }
+            do {
+                let anisette = try await LCAnisetteV3.shared
+                    .fetchHeaders(sessionNodeURL: current.anisetteNodeURL)
+                var fresh = try await self.backend.reauthenticate(
+                    session: current, anisette: anisette)
+                fresh.anisetteNodeURL = anisette.node.url
+                fresh.anisetteIdentifier =
+                    LCAnisetteV3.shared.identifier.uuidString
+                // 团队/证书到期沿用旧会话，不推翻已确保证书。
+                fresh = LCHostSession(
+                    email: fresh.email, dsid: fresh.dsid,
+                    authToken: fresh.authToken,
+                    teamID: current.teamID ?? fresh.teamID,
+                    certExpiry: current.certExpiry,
+                    sessionKey: fresh.sessionKey,
+                    sessionCookie: fresh.sessionCookie,
+                    anisetteNodeURL: fresh.anisetteNodeURL,
+                    anisetteIdentifier: fresh.anisetteIdentifier,
+                    srpDerivedKey: fresh.srpDerivedKey,
+                    srpSalt: fresh.srpSalt,
+                    srpIterations: fresh.srpIterations,
+                    srpProtocol: fresh.srpProtocol,
+                    loginAccount: fresh.loginAccount)
+                self.persist(fresh)
+                LCGnoixSessionBridge.syncFromHostSign()
+                LCV22LogWrite("票据过期已静默重登换新票（派生钥匙，未存密码）",
+                              category: .signing)
+                return fresh
+            } catch {
+                LCV22LogWrite("静默重登失败（票据保留）：\(error.localizedDescription)",
+                              category: .signing, level: .warning)
+                return nil
+            }
+        }
+        reauthTask = task
+        return await task.value
     }
 
     /// 登出：只删会话票据。V50 修：证书 p12 与生成私钥必须保留
