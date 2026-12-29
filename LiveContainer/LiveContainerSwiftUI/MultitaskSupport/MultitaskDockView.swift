@@ -1360,8 +1360,11 @@ final class LCSwitcherEdgeSummoner: NSObject {
         guard let cls = NSClassFromString("LCSwitcherOverlayController") else { return nil }
         for name in ["shared", "sharedInstance", "sharedManager", "sharedTarget"] {
             let sel = NSSelectorFromString(name)
-            if cls.responds(to: sel),
-               let obj = cls.perform(sel)?.takeUnretainedValue() as? NSObject {
+            guard cls.responds(to: sel),
+                  let method = class_getClassMethod(cls, sel) else { continue }
+            typealias Fn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
+            if let obj = unsafeBitCast(method_getImplementation(method), to: Fn.self)(cls, sel)?
+                .takeUnretainedValue() as? NSObject {
                 return obj
             }
         }
