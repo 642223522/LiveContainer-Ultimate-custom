@@ -16,8 +16,10 @@ struct LCMultitaskSettingView: View {
     @AppStorage("LCSkipTerminatedScreen", store: LCUtils.appGroupUserDefault) var skipTerminatedScreen = false
     @AppStorage("LCRestartTerminatedApp", store: LCUtils.appGroupUserDefault) var restartTerminatedApp = false
     @AppStorage("LCMaxOneAppOnStage", store: LCUtils.appGroupUserDefault) var onlyOneAppOnStage = false
-    @AppStorage("LCDockWidth", store: LCUtils.appGroupUserDefault) var dockWidth: Double = 80
-    @AppStorage("LCHideCollapsedDock", store: LCUtils.appGroupUserDefault) var hideCollapsedDock: Bool = false
+    // V79: 快捷栏宽度/隐藏折叠 Dock 已删（LCSwitcher 边缘手势接管），换手势设置
+    @AppStorage("LCFHGEdgeGestureLeft", store: LCUtils.appGroupUserDefault) var edgeGestureLeft: Bool = true
+    @AppStorage("LCFHGEdgeGestureRight", store: LCUtils.appGroupUserDefault) var edgeGestureRight: Bool = true
+    @AppStorage("LCFHGEdgeGestureDistance", store: LCUtils.appGroupUserDefault) var edgeGestureDistance: Double = 28
     @AppStorage("LCRedirectURLToHost", store: LCUtils.appGroupUserDefault) var redirectURLToHost = false
     // V31: 三合一「后台与显示」保活恢复
     @ObservedObject private var keepAlive = LCBackgroundKeepAliveManager.shared
@@ -99,24 +101,31 @@ struct LCMultitaskSettingView: View {
             }
 
             Section {
+                Toggle(isOn: $edgeGestureLeft) {
+                    Text("左边缘手势唤出")
+                }
+                Toggle(isOn: $edgeGestureRight) {
+                    Text("右边缘手势唤出")
+                }
                 VStack(alignment: .leading, spacing: 12) {
                     HStack {
-                        Text("lc.settings.dockWidth".loc)
+                        Text("触发距离")
                             .foregroundColor(.primary)
                         Spacer()
-                        Text("\(Int(dockWidth))px")
+                        Text("\(Int(edgeGestureDistance))px")
                             .foregroundColor(.secondary)
                             .font(.caption)
                     }
-                    Slider(value: $dockWidth, in: 20...120) {
-                        Text("lc.settings.dockWidth".loc)
+                    Slider(value: $edgeGestureDistance, in: 16...60, step: 2) {
+                        Text("触发距离")
                     }
                     .tint(.accentColor)
                 }
                 .padding(.vertical, 4)
-                Toggle(isOn: $hideCollapsedDock) {
-                    Text("lc.settings.hideCollapsedDock".loc)
-                }
+            } header: {
+                Text("多任务手势")
+            } footer: {
+                Text("从屏幕左/右边缘向内滑唤出多任务抽屉，无悬浮按钮。")
             }
         }
         .navigationTitle("多任务与小窗")

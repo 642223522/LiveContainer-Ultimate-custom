@@ -1332,6 +1332,12 @@ final class LCSwitcherEdgeSummoner: NSObject {
 
     @objc private func handleEdgePan(_ gesture: UIPanGestureRecognizer) {
         let isRight = gesture.view?.tag == 2
+        // V79 手势设置：左右开关（默认开），关了该侧不唤出
+        let defaults = LCUtils.appGroupUserDefault
+        let enabledKey = isRight ? "LCFHGEdgeGestureRight" : "LCFHGEdgeGestureLeft"
+        if defaults.object(forKey: enabledKey) != nil, !defaults.bool(forKey: enabledKey) {
+            return
+        }
         switch gesture.state {
         case .began:
             triggered = false
@@ -1339,7 +1345,9 @@ final class LCSwitcherEdgeSummoner: NSObject {
             guard !triggered else { return }
             let t = gesture.translation(in: gesture.view)
             let inward = isRight ? -t.x : t.x
-            if inward > 28, abs(t.x) > abs(t.y) {
+            let stored = LCUtils.appGroupUserDefault.double(forKey: "LCFHGEdgeGestureDistance")
+            let threshold = stored > 0 ? stored : 28
+            if inward > threshold, abs(t.x) > abs(t.y) {
                 triggered = true
                 openDrawer()
             }
