@@ -1273,6 +1273,22 @@ private final class LCSwitcherPassthroughView: UIView {
     }
 }
 
+// V80: 透传必须做在 UIWindow 层。V79 只在根视图 hitTest
+// 返回 nil，UIWindow 自己的 hitTest 找不到子视图命中时会
+// 返回窗口本身——全屏透明窗把所有触摸全吃掉，进 app 点
+// 不了任何东西。窗口层 hitTest 只认两条边缘条，其余返回
+// nil，触摸才真正落到下面的主窗口。
+private final class LCSwitcherPassthroughWindow: UIWindow {
+    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
+        guard let root = rootViewController?.view else { return nil }
+        let p = convert(point, to: root)
+        for sub in root.subviews.reversed() where sub.frame.contains(p) {
+            return sub
+        }
+        return nil
+    }
+}
+
 final class LCSwitcherEdgeSummoner: NSObject {
     static let shared = LCSwitcherEdgeSummoner()
     private var window: UIWindow?
@@ -1296,7 +1312,7 @@ final class LCSwitcherEdgeSummoner: NSObject {
             }
             return
         }
-        let win = UIWindow(windowScene: scene)
+        let win = LCSwitcherPassthroughWindow(windowScene: scene)
         win.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue - 1)
         win.backgroundColor = .clear
         let root = UIViewController()
