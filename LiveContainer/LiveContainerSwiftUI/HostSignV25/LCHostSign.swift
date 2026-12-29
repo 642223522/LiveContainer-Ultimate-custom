@@ -22,6 +22,11 @@ struct LCHostSession: Codable {
     /// V53: 登录试通的 Anisette 节点。apptokens 换票必须同
     /// 节点同身份，换节点身份 apptokens 报 -22411 登录像掉了。
     var anisetteNodeURL: String? = nil
+    /// V75: 登录时的 Anisette identifier。apptokens 票据绑
+    /// 登录身份，identifier 漂移（沙盒 defaults 与钥匙串
+    /// 镜像不一致、覆盖安装换沙盒）就 ec=-22411 看着像
+    /// 登录掉了。记进会话，门户换票前对不上就恢复它。
+    var anisetteIdentifier: String? = nil
 }
 
 enum LCHostSignError: LocalizedError {
@@ -169,7 +174,8 @@ final class LCHostSignManager: ObservableObject {
                 authToken: ticket.idmsToken, teamID: nil,
                 certExpiry: nil, sessionKey: ticket.sessionKey,
                 sessionCookie: ticket.identityCookie,
-                anisetteNodeURL: nil)
+                anisetteNodeURL: ticket.anisetteNodeURL,
+                anisetteIdentifier: ticket.anisetteIdentifier)
             session = recovered
             if let data = try? JSONEncoder().encode(recovered) {
                 LCKeychain.write(data, account: Self.sessionAccount)
@@ -206,7 +212,8 @@ final class LCHostSignManager: ObservableObject {
                 authToken: ticket.idmsToken, teamID: nil,
                 certExpiry: nil, sessionKey: ticket.sessionKey,
                 sessionCookie: ticket.identityCookie,
-                anisetteNodeURL: nil)
+                anisetteNodeURL: ticket.anisetteNodeURL,
+                anisetteIdentifier: ticket.anisetteIdentifier)
             session = recovered
             if let data = try? JSONEncoder().encode(recovered) {
                 LCKeychain.write(data, account: Self.sessionAccount)
@@ -215,6 +222,38 @@ final class LCHostSignManager: ObservableObject {
             LCV22LogWrite("登录会话已从长效票据恢复，免重登",
                           category: .signing)
         }
+    }
+
+    /// V75: 门户换票在别的节点成功（原节点身份被拒
+    /// -22411）→ 把会话节点更新到能用的节点并落盘，
+    /// 下次直接走它，不再每回先撞 -22411。
+    func adoptRecoveredAnisetteNode(_ url: String, dsid: String) {
+        guard var current = session, current.dsid == dsid,
+              current.anisetteNodeURL != url else { return }
+        current.anisetteNodeURL = url
+        current.anisetteIdentifier =
+            LCAnisetteV3.shared.identifier.uuidString
+        persist(current)
+        LCGnoixSessionBridge.syncFromHostSign()
+        LCV22LogWrite("门户票据已在其它节点换通，会话节点已更新",
+                      category: .signing)
+    }
+
+    /// V75: 旧会话没记登录身份（V74 及以前登录的）→
+    /// 门户换票成功时把当前节点+身份补记进会话落盘，
+    /// 之后漂移能恢复，不用等下次重登才有绑定。
+    func backfillAnisetteBinding(nodeURL: String, dsid: String) {
+        guard var current = session, current.dsid == dsid,
+              current.anisetteIdentifier == nil else { return }
+        if current.anisetteNodeURL == nil {
+            current.anisetteNodeURL = nodeURL
+        }
+        current.anisetteIdentifier =
+            LCAnisetteV3.shared.identifier.uuidString
+        persist(current)
+        LCGnoixSessionBridge.syncFromHostSign()
+        LCV22LogWrite("登录身份绑定已补记（节点+identifier）",
+                      category: .signing)
     }
 
     func acceptStaleSession() {
@@ -261,6 +300,8 @@ final class LCHostSignManager: ObservableObject {
                                     await self?.presentTwoFactorPrompt(prompt) ?? .abort
                                 })
                             newSession.anisetteNodeURL = node.url
+                            newSession.anisetteIdentifier =
+                                LCAnisetteV3.shared.identifier.uuidString
                             persist(newSession)
                             LCGnoixSessionBridge.syncFromHostSign()
                             hasStaleSessionPrompt = false
@@ -339,7 +380,8 @@ final class LCHostSignManager: ObservableObject {
                     certExpiry: newSession.certExpiry,
                     sessionKey: newSession.sessionKey,
                     sessionCookie: newSession.sessionCookie,
-                    anisetteNodeURL: newSession.anisetteNodeURL))
+                    anisetteNodeURL: newSession.anisetteNodeURL,
+                    anisetteIdentifier: newSession.anisetteIdentifier))
             }
             statusText = "登录成功，证书已就绪。"
         } catch LCHostSignError.certificateLimitReached {

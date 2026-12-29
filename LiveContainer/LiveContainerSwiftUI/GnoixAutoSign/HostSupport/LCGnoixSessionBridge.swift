@@ -19,7 +19,9 @@ enum LCGnoixSessionBridge {
             appleID: session.email, dsid: session.dsid,
             idmsToken: session.authToken,
             sessionKey: session.sessionKey,
-            identityCookie: session.sessionCookie)
+            identityCookie: session.sessionCookie,
+            anisetteNodeURL: session.anisetteNodeURL,
+            anisetteIdentifier: session.anisetteIdentifier)
         if manager.config.appleID != session.email {
             manager.config.appleID = session.email
         }

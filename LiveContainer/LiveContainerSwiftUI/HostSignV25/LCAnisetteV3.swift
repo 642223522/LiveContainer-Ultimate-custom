@@ -66,19 +66,22 @@ final class LCAnisetteV3 {
         // V56: identifier 只存沙盒 defaults 时，沙盒丢失/
         // 换 bundle 会换身份、adi.pb 对不上。同步镜像进
         // LCKeychain 三路，任一存活恢复同一身份并回写。
-        if let raw = UserDefaults.standard.string(forKey: key),
-           let uuid = UUID(uuidString: raw) {
-            if LCKeychain.read(account: "anisette.identifier")
-                != Data(raw.utf8) {
-                LCKeychain.write(Data(raw.utf8),
-                                 account: "anisette.identifier")
-            }
-            return uuid
-        }
+        // V75: 钥匙串三路镜像（带戳择新）为准，沙盒 defaults
+        // 只是副本。旧版 defaults 优先还会反写镜像：覆盖安装
+        // 换沙盒后 defaults 里是旧身份、镜像里是登录身份时，
+        // 身份被旧值覆盖，apptokens ec=-22411 登录像掉了。
         if let mirrored = LCKeychain.read(account: "anisette.identifier"),
            let raw = String(data: mirrored, encoding: .utf8),
            let uuid = UUID(uuidString: raw) {
-            UserDefaults.standard.set(raw, forKey: key)
+            if UserDefaults.standard.string(forKey: key) != raw {
+                UserDefaults.standard.set(raw, forKey: key)
+            }
+            return uuid
+        }
+        if let raw = UserDefaults.standard.string(forKey: key),
+           let uuid = UUID(uuidString: raw) {
+            LCKeychain.write(Data(raw.utf8),
+                             account: "anisette.identifier")
             return uuid
         }
         let uuid = UUID()
@@ -154,6 +157,10 @@ final class LCAnisetteV3 {
         do {
             values = try await getHeaders(node: node)
         } catch LCAnisetteError.needsProvisioning {
+            // V75: 重激活 = 新身份，旧登录票据可能 -22411；
+            // 门户侧有跨节点恢复，这里只留痕不静默。
+            LCV22LogWrite("Anisette 节点 \(node.name) 身份未激活，重激活一次",
+                          category: .signing, level: .warning)
             LCKeychain.delete(account: adiKey(for: node))
             try await provision(node: node, info: info)
             values = try await getHeaders(node: node)
@@ -166,6 +173,19 @@ final class LCAnisetteV3 {
     /// -29004 身份被拒后换新身份（照 SideInstaller refuse_identity）：
     /// 丢弃该节点 adi.pb 并换 identifier，下次 fetch 重新 provisioning
     /// 出新身份。试通的身份保留复用（不轮换）。
+    /// V75: 恢复登录时的 identifier（会话里记的）。当前
+    /// 身份与登录身份不一致时门户换票必 -22411；adi.pb
+    /// 按节点还在镜像里，恢复 identifier 后同节点取头
+    /// 即回到登录身份。不删任何 adi.pb。
+    func restoreIdentifier(_ raw: String) {
+        guard UUID(uuidString: raw) != nil,
+              identifier.uuidString != raw else { return }
+        UserDefaults.standard.set(raw, forKey: "LCV25Anisette.identifier")
+        LCKeychain.write(Data(raw.utf8), account: "anisette.identifier")
+        LCV22LogWrite("Anisette 身份已恢复到登录时身份（防 -22411）",
+                      category: .signing, level: .warning)
+    }
+
     func rotateIdentity(for node: LCAnisetteNode) {
         LCKeychain.delete(account: adiKey(for: node))
         let fresh = UUID().uuidString

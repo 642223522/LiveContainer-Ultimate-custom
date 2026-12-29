@@ -67,6 +67,10 @@ public final class AppleAuthService {
         let updatedAt: TimeInterval
         let boundMachineID: String?
         let boundAnisetteMode: String?
+        /// V75: 登录节点+身份，host.session 丢失从票据
+        /// 恢复时带回，不再 nil 节点乱选导致 -22411。
+        let boundAnisetteNodeURL: String?
+        let boundAnisetteIdentifier: String?
     }
 
     private enum SilentRefreshOutcome {
@@ -136,7 +140,9 @@ public final class AppleAuthService {
         skB64: String,
         cB64: String,
         boundMachineID: String? = nil,
-        boundAnisetteMode: String? = nil
+        boundAnisetteMode: String? = nil,
+        boundAnisetteNodeURL: String? = nil,
+        boundAnisetteIdentifier: String? = nil
     ) {
         let ticket = PersistedGrandSlamTicket(
             appleID: appleID,
@@ -147,7 +153,9 @@ public final class AppleAuthService {
             identityCookieB64: cB64,
             updatedAt: Date().timeIntervalSince1970,
             boundMachineID: boundMachineID,
-            boundAnisetteMode: boundAnisetteMode
+            boundAnisetteMode: boundAnisetteMode,
+            boundAnisetteNodeURL: boundAnisetteNodeURL,
+            boundAnisetteIdentifier: boundAnisetteIdentifier
         )
         if let data = try? JSONEncoder().encode(ticket) {
             do {
@@ -423,7 +431,9 @@ public final class AppleAuthService {
     /// （免密、免 2FA）；只回票据字段，不落日志。
     public func persistedHostSessionTicket()
         -> (appleID: String, dsid: String, idmsToken: String,
-            sessionKey: Data?, identityCookie: Data?)? {
+            sessionKey: Data?, identityCookie: Data?,
+            anisetteNodeURL: String?,
+            anisetteIdentifier: String?)? {
         let disk = loadGrandSlamTicketFromDisk()
         let appleID = (disk?.appleID.isEmpty == false ? disk?.appleID : nil)
             ?? SecureStore.value(for: appleIDKey) ?? ""
@@ -442,7 +452,9 @@ public final class AppleAuthService {
             ?? SecureStore.value(for: identityCookieB64Key) ?? ""
         return (appleID, dsid, idms,
                 Data(base64Encoded: skB64),
-                Data(base64Encoded: cB64))
+                Data(base64Encoded: cB64),
+                disk?.boundAnisetteNodeURL,
+                disk?.boundAnisetteIdentifier)
     }
 
     /// V53 缝合怪宿主登录接入：咱们 ID 页登录拿到的
@@ -454,7 +466,9 @@ public final class AppleAuthService {
     public func adoptHostSession(appleID: String, dsid: String,
                                  idmsToken: String,
                                  sessionKey: Data?,
-                                 identityCookie: Data?) -> Bool {
+                                 identityCookie: Data?,
+                                 anisetteNodeURL: String? = nil,
+                                 anisetteIdentifier: String? = nil) -> Bool {
         SecureStore.set(idmsToken, for: sessionTokenKey)
         SecureStore.set(idmsToken, for: idmsTokenKey)
         SecureStore.set(dsid, for: dsidKey)
@@ -471,7 +485,9 @@ public final class AppleAuthService {
                 idmsToken: idmsToken,
                 skB64: sessionKey.base64EncodedString(),
                 cB64: identityCookie.base64EncodedString(),
-                boundMachineID: nil, boundAnisetteMode: nil)
+                boundMachineID: nil, boundAnisetteMode: nil,
+                boundAnisetteNodeURL: anisetteNodeURL,
+                boundAnisetteIdentifier: anisetteIdentifier)
         }
         SigningBackendRegistry.shared.current.saveDeveloperSession(
             token: idmsToken, dsid: dsid, appleID: appleID)
@@ -579,7 +595,9 @@ public final class AppleAuthService {
                 skB64: skB64,
                 cB64: cB64,
                 boundMachineID: freshAni.machineID,
-                boundAnisetteMode: currentMode.rawValue
+                boundAnisetteMode: currentMode.rawValue,
+                boundAnisetteNodeURL: diskTicket?.boundAnisetteNodeURL,
+                boundAnisetteIdentifier: diskTicket?.boundAnisetteIdentifier
             )
             Self.sessionCacheLock.withLock {
                 Self.sessionAnisetteCache = CachedSessionAnisette(data: freshAni.copy() as! ALTAnisetteData, mode: currentMode, serverURL: anisetteServerURL, timestamp: Date())

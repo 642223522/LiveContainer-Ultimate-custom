@@ -1334,9 +1334,28 @@ struct LCDeveloperPortal {
 
     private func appToken(anisette: LCAnisetteHeaders) async throws -> String {
         if let cached = cachedAppToken() { return cached }
+        // V75: 当前身份与登录身份不一致先恢复登录身份再
+        // 取头换票（票据绑登录身份，漂移即 -22411）。
+        var anisette = anisette
+        if let bound = session.anisetteIdentifier, !bound.isEmpty,
+           LCAnisetteV3.shared.identifier.uuidString != bound {
+            LCAnisetteV3.shared.restoreIdentifier(bound)
+            if let refetched = try? await LCAnisetteV3.shared
+                .fetchHeaders(sessionNodeURL: session.anisetteNodeURL) {
+                anisette = refetched
+            }
+        }
         do {
             let token = try await appTokenOnce(anisette: anisette)
             storeAppToken(token)
+            if session.anisetteIdentifier == nil {
+                let dsid = session.dsid
+                let url = anisette.node.url
+                await MainActor.run {
+                    LCHostSignManager.shared
+                        .backfillAnisetteBinding(nodeURL: url, dsid: dsid)
+                }
+            }
             return token
         } catch let error as LCHostSignError {
             // V53: -22411 先同节点刷新 Anisette 头重试一次，
@@ -1346,10 +1365,43 @@ struct LCDeveloperPortal {
             }
             LCV22LogWrite("门户票据 -22411，同节点刷新头重试一次",
                           category: .signing, level: .warning)
-            let fresh = try await LCAnisetteV3.shared.fetchHeaders(for: anisette.node)
-            let token = try await appTokenOnce(anisette: fresh)
-            storeAppToken(token)
-            return token
+            do {
+                let fresh = try await LCAnisetteV3.shared.fetchHeaders(for: anisette.node)
+                let token = try await appTokenOnce(anisette: fresh)
+                storeAppToken(token)
+                return token
+            } catch let retryError as LCHostSignError {
+                guard case .server(let retryMsg) = retryError,
+                      retryMsg.contains("-22411") else {
+                    throw retryError
+                }
+            }
+            // V75: 同节点仍 -22411（该节点身份已被苹果拒/
+            // 重激活换了身份）→ 逐个试其它公共节点同
+            // identifier 取头换票，换通就把会话节点更新
+            // 落盘。票据还在就不逼用户退出重登；全拒才
+            // 如实报 -22411，会话保留不登出。
+            let pool = await LCAnisetteNodePool.shared
+            var tried = 0
+            for node in await pool.candidates()
+            where node.url != anisette.node.url && tried < 6 {
+                tried += 1
+                guard let headers = try? await LCAnisetteV3.shared
+                    .fetchHeaders(for: node),
+                      let token = try? await appTokenOnce(anisette: headers)
+                else { continue }
+                storeAppToken(token)
+                let dsid = session.dsid
+                let url = node.url
+                await MainActor.run {
+                    LCHostSignManager.shared
+                        .adoptRecoveredAnisetteNode(url, dsid: dsid)
+                }
+                LCV22LogWrite("门户票据 -22411 已在其它节点换通",
+                              category: .signing)
+                return token
+            }
+            throw error
         }
     }
 
