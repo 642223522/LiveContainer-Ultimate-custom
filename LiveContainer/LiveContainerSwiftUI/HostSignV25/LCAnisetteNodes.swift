@@ -164,8 +164,9 @@ final class LCAnisetteNodePool: ObservableObject {
     /// 候选顺序：固定节点只试它（手动可选 Android，标清后果）；
     /// 自动 = 上次成功 → 健康活的优先 → 其余按序，跳过冷却，
     /// Android ADI 默认不选（Apple 拒票据 -80046）。
-    func candidates() -> [LCAnisetteNode] {
-        if let pinnedURL, let node = allNodes.first(where: { $0.url == pinnedURL }) {
+    func candidates(ignoringPin: Bool = false) -> [LCAnisetteNode] {
+        if !ignoringPin, let pinnedURL,
+           let node = allNodes.first(where: { $0.url == pinnedURL }) {
             return [node]
         }
         let now = Date()

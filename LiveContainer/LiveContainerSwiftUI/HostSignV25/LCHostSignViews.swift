@@ -624,7 +624,16 @@ final class LCDevPortalModel: ObservableObject {
         }
         guard !busy || force else { return }
         busy = true; error = nil; notice = nil
-        defer { busy = false; hasLoaded = true; lastLoadedAt = Date() }
+        // V76: 失败不写缓存时间。旧版 defer 无条件记
+        // lastLoadedAt，没网点进来失败一次，10 分钟内
+        // 再进页 loadIfNeeded 直接跳过、一直显示失败，
+        // 有网了也不重试。团队拉到才算加载成功记时间；
+        // 失败清掉，下次进页立刻重拉。
+        var succeeded = false
+        defer {
+            busy = false; hasLoaded = true
+            lastLoadedAt = succeeded ? Date() : nil
+        }
         let anisette: LCAnisetteHeaders
         do {
             anisette = try await LCAnisetteV3.shared.fetchHeaders(sessionNodeURL: portal.session.anisetteNodeURL)
@@ -634,6 +643,7 @@ final class LCDevPortalModel: ObservableObject {
         }
         do {
             teams = try await portal.listTeams(anisette: anisette)
+            succeeded = true
         } catch {
             if !Self.isCancellation(error) { self.error = "团队列表加载失败：\(error.localizedDescription)" }
             return

@@ -136,6 +136,12 @@ final class LCAnisetteV3 {
     /// V53: 按登录会话记录的节点取头（apptokens 同节点同
     /// 身份，防 -22411）；节点不在池里按自定义节点构造；
     /// 无记录才走自动选活。
+    /// V76: 登录节点超时/连不上不再直接报错卡死门户
+    /// （真机 StikStore 2 client_info 超时、门户列表全空）。
+    /// 同 identifier 逐个换其它公共节点取头（最多 6 个，
+    /// 忽略手动固定——固定节点死了也要能切）；换通的节点
+    /// 由门户换票成功后 adopt 落盘，下次直接走它。换票
+    /// 若 -22411 仍有 V75 跨节点恢复兜底。取消不切换。
     func fetchHeaders(sessionNodeURL: String?) async throws -> LCAnisetteHeaders {
         guard let sessionNodeURL, !sessionNodeURL.isEmpty else {
             return try await fetchHeaders()
@@ -144,7 +150,43 @@ final class LCAnisetteV3 {
         let node = await pool.allNodes.first { $0.url == sessionNodeURL }
             ?? LCAnisetteNode(name: sessionNodeURL, url: sessionNodeURL,
                               isCustom: true)
-        return try await fetchHeaders(for: node)
+        do {
+            return try await fetchHeaders(for: node)
+        } catch {
+            if error is CancellationError { throw error }
+            let ns = error as NSError
+            if ns.domain == NSURLErrorDomain,
+               ns.code == NSURLErrorCancelled { throw error }
+            // V76: 本机没网不是节点坏：不标冷却、不逐个
+            // 白试其它节点，直接如实报；有网后立刻能重试，
+            // 不被 10 分钟冷却拖着一直失败。
+            if ns.domain == NSURLErrorDomain,
+               ns.code == NSURLErrorNotConnectedToInternet
+                || ns.code == NSURLErrorDataNotAllowed {
+                throw error
+            }
+            await pool.markBad(node)
+            LCV22LogWrite("登录节点 \(node.name) 取头失败（\(error.localizedDescription)），换其它节点",
+                          category: .signing, level: .warning)
+            var lastError: Error = error
+            var tried = 0
+            for fallback in await pool.candidates(ignoringPin: true)
+            where fallback.url != node.url && tried < 6 {
+                tried += 1
+                do {
+                    let headers = try await fetchHeaders(for: fallback)
+                    LCV22LogWrite("Anisette 已切换到 \(fallback.name) 取头",
+                                  category: .signing)
+                    return headers
+                } catch {
+                    if error is CancellationError { throw error }
+                    lastError = error
+                    await pool.markBad(fallback)
+                }
+            }
+            throw LCAnisetteError.server(
+                "登录节点 \(node.name) 取头失败，换 \(tried) 个节点也没拿到头：\(lastError.localizedDescription)")
+        }
     }
 
     /// 指定节点取头（登录身份重试按服务器逐个走）。

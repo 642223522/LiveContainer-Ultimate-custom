@@ -1348,7 +1348,17 @@ struct LCDeveloperPortal {
         do {
             let token = try await appTokenOnce(anisette: anisette)
             storeAppToken(token)
-            if session.anisetteIdentifier == nil {
+            if anisette.node.url != session.anisetteNodeURL {
+                // V76: 登录节点超时切到别的节点且换票成功 →
+                // 会话节点更新落盘，下次直接走活节点，
+                // 不再每回先等登录节点超时。
+                let dsid = session.dsid
+                let url = anisette.node.url
+                await MainActor.run {
+                    LCHostSignManager.shared
+                        .adoptRecoveredAnisetteNode(url, dsid: dsid)
+                }
+            } else if session.anisetteIdentifier == nil {
                 let dsid = session.dsid
                 let url = anisette.node.url
                 await MainActor.run {
