@@ -96,7 +96,7 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
-                if (store != .Unknown && store != .ADP) || LCUtils.isAppGroupAltStoreLike() {
+                if let gid = LCSharedUtils.appGroupID(), gid != "Unknown" {
                     Section{
                         NavigationLink {
                             LCMultiLCManagementView()
@@ -123,6 +123,14 @@ struct LCSettingsView: View {
                 }
                 
                 Section {
+                    // LC 3.8.18: customizable startup tab.
+                    Picker(selection: $sharedModel.startupTab) {
+                        Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill").tag(LCTabIdentifier.apps)
+                        Label(LCV23T("证书","證書","Certificates"), systemImage: "checkmark.seal.fill").tag(LCTabIdentifier.certSign)
+                        Label("lc.tabView.settings".loc, systemImage: "gearshape.fill").tag(LCTabIdentifier.settings)
+                    } label: {
+                        Label(LCV23T("默认启动页","預設啟動頁","Default Launch Tab"), systemImage: "rectangle.on.rectangle")
+                    }
                     NavigationLink { LCV22LanguageView() } label: { Label(LCV23T("语言设置","語言設定","Language"), systemImage: "globe") }
                     NavigationLink { LCV22WallpaperSettingsView() } label: { Label(LCV23T("容器壁纸","容器桌布","Container Wallpaper"), systemImage: "photo") }
                     NavigationLink { LCV22GitHubSettingsView() } label: { Label(LCV23T("GitHub 令牌与额度","GitHub 權杖與額度","GitHub Token & Quota"), systemImage: "key.fill") }

@@ -33,16 +33,19 @@ struct LCTabView: View {
                 .tabItem {
                     Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill")
                 }
+                .badge(sharedModel.tabBadges[.apps].map { Text(verbatim: $0) })
                 .tag(LCTabIdentifier.apps)
             LCCertSignView()
                 .tabItem {
                     Label("证书", systemImage: "checkmark.seal.fill")
                 }
+                .badge(sharedModel.tabBadges[.certSign].map { Text(verbatim: $0) })
                 .tag(LCTabIdentifier.certSign)
             LCSettingsView()
                 .tabItem {
                     Label("lc.tabView.settings".loc, systemImage: "gearshape.fill")
                 }
+                .badge(sharedModel.tabBadges[.settings].map { Text(verbatim: $0) })
                 .tag(LCTabIdentifier.settings)
         }
         // V39: 照 Gnoix ContentView 全局挂载正在播放承载：

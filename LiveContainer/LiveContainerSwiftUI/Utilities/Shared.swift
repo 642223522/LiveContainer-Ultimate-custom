@@ -53,7 +53,32 @@ struct LCPath {
 }
 
 class SharedModel: ObservableObject {
-    @Published var selectedTab: LCTabIdentifier = .apps
+    // LC 3.8.18: customizable startup tab (44d071f), adapted
+    // to 缝合怪 fixed 容器/证书/设置 tabs.
+    @Published var startupTab: LCTabIdentifier = SharedModel.loadStartupTab() {
+        didSet {
+            UserDefaults.standard.set(startupTab.storageKey, forKey: "LCStartupTab")
+        }
+    }
+    @Published var selectedTab: LCTabIdentifier = SharedModel.loadStartupTab()
+    // LC 3.8.18: per-tab badge (527ea7e), session only.
+    @Published var tabBadges: [LCTabIdentifier: String] = [:]
+
+    static func loadStartupTab() -> LCTabIdentifier {
+        switch UserDefaults.standard.string(forKey: "LCStartupTab") {
+        case "certSign": return .certSign
+        case "settings": return .settings
+        default: return .apps
+        }
+    }
+
+    @discardableResult
+    func setBadge(_ text: String?, forTab tab: LCTabIdentifier) -> Bool {
+        if tabBadges[tab] != text {
+            tabBadges[tab] = text
+        }
+        return true
+    }
     @Published var deepLink: URL?
     
     @Published var isHiddenAppUnlocked = false
@@ -313,6 +338,16 @@ public enum LCTabIdentifier: Hashable {
     case certSign
     case tweaks
     case settings
+
+    var storageKey: String {
+        switch self {
+        case .sources: return "sources"
+        case .apps: return "apps"
+        case .certSign: return "certSign"
+        case .tweaks: return "tweaks"
+        case .settings: return "settings"
+        }
+    }
 }
 
 

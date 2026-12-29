@@ -25,21 +25,24 @@ extension LCUtils {
             return
         }
         let fm = FileManager.default
+        var isFolder :ObjCBool = false
         // a disabled folder is renamed to .disabled; skip it, it gets signed again once re-enabled
-        if !fm.fileExists(atPath: tweakFolderUrl.path) {
+        if !fm.fileExists(atPath: tweakFolderUrl.path, isDirectory: &isFolder) {
             let disabledUrl = tweakFolderUrl.deletingLastPathComponent().appendingPathComponent(tweakFolderUrl.lastPathComponent + ".disabled")
-            if fm.fileExists(atPath: disabledUrl.path) {
+            if fm.fileExists(atPath: disabledUrl.path, isDirectory: &isFolder) {
                 return
             }
-        }
-        var isFolder :ObjCBool = false
-        if(fm.fileExists(atPath: tweakFolderUrl.path, isDirectory: &isFolder) && !isFolder.boolValue) {
-            return
         }
         
         // check if re-sign is needed
         // if signature is invalid, we need to re-sign. dylib and framework's main binary are supported
-        let fileURLs = try fm.contentsOfDirectory(at: tweakFolderUrl, includingPropertiesForKeys: nil)
+        // LC 3.8.18: a single tweak file/framework URL is signed directly.
+        let fileURLs : [URL]
+        if isFolder.boolValue && !tweakFolderUrl.lastPathComponent.hasSuffix(".framework") {
+            fileURLs = try fm.contentsOfDirectory(at: tweakFolderUrl, includingPropertiesForKeys: nil)
+        } else {
+            fileURLs = [tweakFolderUrl]
+        }
 
         var filesToSign: [URL] = []
         

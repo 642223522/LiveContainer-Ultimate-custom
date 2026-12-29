@@ -498,21 +498,22 @@ struct LCTweakFolderView : View {
                 tweakItems.removeAll { $0.fileUrl == toPath }
                 tweakItems.append(LCTweakItem(fileUrl: toPath, isFolder: isFolder.boolValue, isFramework: isFramework, isTweak: isTweak, isEnabled: true))
                 LCV22LogWrite("补丁/模块已导入：\(name)", category: .core)
+                // LC 3.8.18: sign tweak when added.
+                if LCSharedUtils.certificatePassword() != nil {
+                    isTweakSigning = true
+                    try await LCUtils.signTweaks(tweakFolderUrl: toPath, force: true) { _ in }
+                    isTweakSigning = false
+                    LCV22LogWrite("补丁/模块导入后签名完成：\(name)", category: .core)
+                }
             }
             reloadItems()
             if !skipped.isEmpty {
                 errorInfo = "只支持 .dylib / .framework，已跳过：\(skipped.joined(separator: ", "))"
                 errorShow = true
             }
-            // Sign now when a certificate is present; otherwise
-            // LCAppModel.signApp signs tweaks before guest launch
-            // (same signTweaks path) once a cert exists.
-            if LCSharedUtils.certificatePassword() != nil {
-                isTweakSigning = true
-                defer { isTweakSigning = false }
-                try await LCUtils.signTweaks(tweakFolderUrl: self.baseUrl, force: false) { _ in }
-                LCV22LogWrite("补丁/模块导入后签名完成", category: .core)
-            } else {
+            // No certificate yet: LCAppModel.signApp signs tweaks
+            // before guest launch (same signTweaks path).
+            if LCSharedUtils.certificatePassword() == nil {
                 LCV22LogWrite("补丁/模块已导入，无证书暂未签名（客人启动时签）", category: .core)
             }
         } catch {

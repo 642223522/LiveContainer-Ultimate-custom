@@ -1609,31 +1609,6 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
     
-    func changeAppVisibility(app: LCAppModel) {
-        DispatchQueue.main.async {
-            if app.appInfo.isHidden {
-                sharedModel.apps.removeAll { now in
-                    return app == now
-                }
-                if !sharedModel.hiddenApps.contains(app) {
-                    sharedModel.hiddenApps.append(app)
-                }
-                UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
-                    .removeObjects(in: app.appInfo.urlSchemes() as! [Any])
-            } else {
-                sharedModel.hiddenApps.removeAll { now in
-                    return app == now
-                }
-                if !sharedModel.apps.contains(app) {
-                    sharedModel.apps.append(app)
-                }
-                UserDefaults.lcShared().mutableArrayValue(forKey: "LCGuestURLSchemes")
-                    .addObjects(from: app.appInfo.urlSchemes() as! [Any])
-            }
-            
-        }
-    }
-    
     func launchAppWithBundleId(bundleId : String, container : String?, urlStr: String? = nil, forceJIT: Bool? = nil) async {
         if bundleId == "" {
             return
@@ -1837,8 +1812,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         }
     }
 
-    func showRunWhenMultitaskAlert() async -> Bool? {
-        return await runWhenMultitaskAlert.open()
+    func showRunWhenMultitaskAlert() async -> Bool {
+        return await runWhenMultitaskAlert.open() ?? false
     }
     
     func installMdm(data: Data) {

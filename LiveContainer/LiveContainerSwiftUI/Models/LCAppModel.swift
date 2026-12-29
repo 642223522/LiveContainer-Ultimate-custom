@@ -2,11 +2,10 @@ import Foundation
 
 protocol LCAppModelDelegate {
     func closeNavigationView()
-    func changeAppVisibility(app : LCAppModel)
     func jitLaunch(appName: String, classicMode: UInt) async
     func jitLaunch(withScript script: String, appName: String, classicMode: UInt) async
     func jitLaunch(withPID pid: Int, withScript script: String?, appName: String) async
-    func showRunWhenMultitaskAlert() async -> Bool?
+    func showRunWhenMultitaskAlert() async -> Bool
 }
 
 class LCAppModel: ObservableObject, Hashable {
@@ -328,7 +327,7 @@ class LCAppModel: ObservableObject, Hashable {
                 }
             }
             
-            guard let ans = await delegate?.showRunWhenMultitaskAlert(), ans else {
+            guard await delegate?.showRunWhenMultitaskAlert() == true else {
                 return
             }
         }
@@ -495,45 +494,44 @@ class LCAppModel: ObservableObject, Hashable {
         }
     }
 
+    // LC 3.8.18: lock/hide rework — hiding locks first,
+    // unhiding/unlocking authenticates, visibility syncs
+    // through SharedModel instead of the delegate.
+    @MainActor
     func setLocked(newLockState: Bool) async {
-        // if locked state in appinfo already match with the new state, we just the change
-        if appInfo.isLocked == newLockState {
-            return
-        }
-        
-        if newLockState {
-            appInfo.isLocked = true
-        } else {
-            // authenticate before cancelling locked state
-            do {
-                let result = try await LCUtils.authenticateUser()
-                if !result {
-                    uiIsLocked = true
-                    return
-                }
-            } catch {
-                uiIsLocked = true
-                return
-            }
-            
-            // auth pass, we need to cancel app's lock and hidden state
-            appInfo.isLocked = false
+        guard appInfo.isLocked != newLockState else { return }
+        if !newLockState {
+            guard (try? await LCUtils.authenticateUser()) == true else { return }
             if appInfo.isHidden {
-                await toggleHidden()
+                applyVisibility(hidden: false)
             }
         }
+        appInfo.isLocked = newLockState
+        uiIsLocked = newLockState
     }
-    
-    func toggleHidden() async {
-        delegate?.closeNavigationView()
-        if appInfo.isHidden {
-            appInfo.isHidden = false
-            uiIsHidden = false
+
+    @MainActor
+    func setHidden(_ hidden: Bool) async {
+        guard appInfo.isHidden != hidden else { return }
+        if hidden {
+            await setLocked(newLockState: true)
         } else {
-            appInfo.isHidden = true
-            uiIsHidden = true
+            guard (try? await LCUtils.authenticateUser()) == true else { return }
         }
-        delegate?.changeAppVisibility(app: self)
+        applyVisibility(hidden: hidden)
+    }
+
+    @MainActor
+    func toggleHidden() async {
+        await setHidden(!appInfo.isHidden)
+    }
+
+    @MainActor
+    private func applyVisibility(hidden: Bool) {
+        delegate?.closeNavigationView()
+        appInfo.isHidden = hidden
+        uiIsHidden = hidden
+        DataManager.shared.model.updateVisibility(of: self)
     }
     
     func loadSupportedLanguages() throws {
@@ -587,6 +585,8 @@ class LCAppModel: ObservableObject, Hashable {
         toAppInfo.spoofSDKVersion = fromApp.appInfo.spoofSDKVersion
         toAppInfo.doSymlinkInbox = fromApp.appInfo.doSymlinkInbox
 
+        toAppInfo.remark = fromApp.appInfo.remark
+        toAppInfo.selected32BitEmulator = fromApp.appInfo.selected32BitEmulator
         toAppInfo.selectedLanguage = fromApp.appInfo.selectedLanguage
 
         toAppInfo.orientationLock = fromApp.appInfo.orientationLock
