@@ -1376,7 +1376,7 @@ struct LCDeveloperPortal {
             LCV22LogWrite("门户票据 -22411，同节点刷新头重试一次",
                           category: .signing, level: .warning)
             do {
-                let fresh = try await LCAnisetteV3.shared.fetchHeaders(for: anisette.node)
+                let fresh = try await LCAnisetteV3.shared.fetchHeaders(for: anisette.node, allowProvisioning: false)
                 let token = try await appTokenOnce(anisette: fresh)
                 storeAppToken(token)
                 return token
@@ -1386,18 +1386,21 @@ struct LCDeveloperPortal {
                     throw retryError
                 }
             }
-            // V75: 同节点仍 -22411（该节点身份已被苹果拒/
-            // 重激活换了身份）→ 逐个试其它公共节点同
-            // identifier 取头换票，换通就把会话节点更新
-            // 落盘。票据还在就不逼用户退出重登；全拒才
-            // 如实报 -22411，会话保留不登出。
+            // V77: 同节点仍 -22411 只试同 ADI 库且已有
+            // adi_pb 的节点（同一套身份，isideload 槽位
+            // 口径）；跨库试错/重新 provisioning 会换
+            // 机器把票据彻底弄丢，旧版正是这样。全拒
+            // 如实报，会话与票据原样保留不登出。
             let pool = await LCAnisetteNodePool.shared
             var tried = 0
+            let loginAdi = LCAnisetteV3.shared.storedAdi(for: anisette.node)
             for node in await pool.candidates()
-            where node.url != anisette.node.url && tried < 6 {
+            where node.url != anisette.node.url && tried < 6
+                && node.library == anisette.node.library {
                 tried += 1
                 guard let headers = try? await LCAnisetteV3.shared
-                    .fetchHeaders(for: node),
+                    .fetchHeaders(for: node, allowProvisioning: false,
+                                  adiOverride: loginAdi),
                       let token = try? await appTokenOnce(anisette: headers)
                 else { continue }
                 storeAppToken(token)

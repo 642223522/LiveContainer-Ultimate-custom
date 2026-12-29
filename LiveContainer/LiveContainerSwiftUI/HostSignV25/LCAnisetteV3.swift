@@ -151,7 +151,8 @@ final class LCAnisetteV3 {
             ?? LCAnisetteNode(name: sessionNodeURL, url: sessionNodeURL,
                               isCustom: true)
         do {
-            return try await fetchHeaders(for: node)
+            return try await fetchHeaders(for: node,
+                                          allowProvisioning: false)
         } catch {
             if error is CancellationError { throw error }
             let ns = error as NSError
@@ -170,11 +171,27 @@ final class LCAnisetteV3 {
                           category: .signing, level: .warning)
             var lastError: Error = error
             var tried = 0
+            // V77: 别家（isideload/SideInstaller）按 ADI 库
+            // 分槽保存整套身份（identifier+adi_pb），票据只
+            // 对发给它的那套身份有效；跨库节点拒该身份
+            // （-45061/too large）。旧版网不好一次就跨库
+            // 切换、还在新节点重新 provisioning 同一
+            // identifier，等于换机器，票据从此 -22411。
+            // 门户路径只许切同库且已有 adi_pb 的节点，
+            // 绝不 provisioning、绝不删 adi_pb；没有就
+            // 如实失败、票据原样保留等原节点恢复。
+            // 同库节点共用同一套身份：把登录节点的 adi_pb
+            // 原样拿到同库节点取头（isideload 实测同库
+            // 头一致），不 provisioning、不换机器。
+            let loginAdi = LCKeychain.read(account: adiKey(for: node))
             for fallback in await pool.candidates(ignoringPin: true)
-            where fallback.url != node.url && tried < 6 {
+            where fallback.url != node.url && tried < 6
+                && fallback.library == node.library {
                 tried += 1
                 do {
-                    let headers = try await fetchHeaders(for: fallback)
+                    let headers = try await fetchHeaders(
+                        for: fallback, allowProvisioning: false,
+                        adiOverride: loginAdi)
                     LCV22LogWrite("Anisette 已切换到 \(fallback.name) 取头",
                                   category: .signing)
                     return headers
@@ -185,24 +202,52 @@ final class LCAnisetteV3 {
                 }
             }
             throw LCAnisetteError.server(
-                "登录节点 \(node.name) 取头失败，换 \(tried) 个节点也没拿到头：\(lastError.localizedDescription)")
+                "登录节点 \(node.name) 取头失败，同库已有身份节点换 \(tried) 个也没拿到头（票据保留，未换身份）：\(lastError.localizedDescription)")
         }
     }
 
+    /// 本机是否存有该节点的 adi_pb（不触发 provisioning）。
+    func hasStoredIdentity(for node: LCAnisetteNode) -> Bool {
+        LCKeychain.read(account: adiKey(for: node)) != nil
+    }
+
+    func storedAdi(for node: LCAnisetteNode) -> Data? {
+        LCKeychain.read(account: adiKey(for: node))
+    }
+
     /// 指定节点取头（登录身份重试按服务器逐个走）。
-    func fetchHeaders(for node: LCAnisetteNode) async throws -> LCAnisetteHeaders {
+    /// V77: allowProvisioning 只给完整登录流程；
+    /// 门户/换票路径传 false——失败只失败，绝不
+    /// 重新 provisioning 换机器弄丢已发票据。
+    func fetchHeaders(for node: LCAnisetteNode,
+                      allowProvisioning: Bool = true,
+                      adiOverride: Data? = nil)
+        async throws -> LCAnisetteHeaders {
         let info = try await clientInfo(node: node)
-        if LCKeychain.read(account: adiKey(for: node)) == nil {
+        if adiOverride == nil,
+           LCKeychain.read(account: adiKey(for: node)) == nil {
+            guard allowProvisioning else {
+                throw LCAnisetteError.needsProvisioning
+            }
             try await provision(node: node, info: info)
         }
         let values: [String: String]
         do {
-            values = try await getHeaders(node: node)
+            values = try await getHeaders(node: node, adiOverride: adiOverride)
         } catch LCAnisetteError.needsProvisioning {
-            // V75: 重激活 = 新身份，旧登录票据可能 -22411；
-            // 门户侧有跨节点恢复，这里只留痕不静默。
-            LCV22LogWrite("Anisette 节点 \(node.name) 身份未激活，重激活一次",
+            // V77: -45061/too large 多半是跨 ADI 库拿错
+            // 身份，不是身份真失效。非登录路径绝不删
+            // adi_pb 重激活（那正是失败一次丢票据）；
+            // 只有完整登录才重激活，且旧 adi 先备份
+            // 到 .bak，登录失败还能恢复原身份票据。
+            guard allowProvisioning else {
+                throw LCAnisetteError.needsProvisioning
+            }
+            LCV22LogWrite("Anisette 节点 \(node.name) 身份未激活，备份后重激活一次",
                           category: .signing, level: .warning)
+            if let old = LCKeychain.read(account: adiKey(for: node)) {
+                LCKeychain.write(old, account: adiKey(for: node) + ".bak")
+            }
             LCKeychain.delete(account: adiKey(for: node))
             try await provision(node: node, info: info)
             values = try await getHeaders(node: node)
@@ -352,8 +397,11 @@ final class LCAnisetteV3 {
 
     // MARK: - get_headers
 
-    private func getHeaders(node: LCAnisetteNode) async throws -> [String: String] {
-        guard let adi = LCKeychain.read(account: adiKey(for: node)) else {
+    private func getHeaders(node: LCAnisetteNode,
+                            adiOverride: Data? = nil)
+        async throws -> [String: String] {
+        guard let adi = adiOverride
+            ?? LCKeychain.read(account: adiKey(for: node)) else {
             throw LCAnisetteError.needsProvisioning
         }
         guard let url = URL(string: node.url + "/v3/get_headers") else {

@@ -562,8 +562,7 @@ public final class AppleAuthService {
                expectedMID != freshAni.machineID {
                 let expectedPrefix = String(expectedMID.prefix(8))
                 let actualPrefix = String(freshAni.machineID.prefix(8))
-                NSLog("[AppleAuthService] ⚠️ 长效票据绑定的 MachineID (%@…) 与当前设备指纹 (%@…) 不一致，已清理失效票据以防反复 -22411", expectedPrefix, actualPrefix)
-                invalidateGrandSlamTicket()
+                NSLog("[AppleAuthService] ⚠️ 长效票据绑定的 MachineID (%@…) 与当前设备指纹 (%@…) 不一致，保留票据不清理（V77：失败不丢票）", expectedPrefix, actualPrefix)
                 return .machineIDMismatch(expectedPrefix: expectedPrefix, actualPrefix: actualPrefix)
             }
             let newToken: String = try await withCheckedThrowingContinuation { continuation in
@@ -615,8 +614,7 @@ public final class AppleAuthService {
                     NSLog("[AppleAuthService] ⚠️ 宿主同步票据 apptokens 被拒 (-22411)，保留票据等宿主重同步: %@", msg)
                     return .transientError(msg)
                 }
-                NSLog("[AppleAuthService] ⚠️ 长效票据被苹果拒绝 (-22411，通常因设备指纹变更或票据失效)，已清理失效票据止损: %@", msg)
-                invalidateGrandSlamTicket()
+                NSLog("[AppleAuthService] ⚠️ 长效票据被苹果拒绝 (-22411)，保留票据不清理（V77：一次失败不丢票，等原身份节点恢复）: %@", msg)
                 return .rejectedByApple(code: -22411, message: msg)
             }
             NSLog("[AppleAuthService] ⚠️ 长效票据免密刷新遇到临时异常 (%@)，保留票据以便稍后重试", msg)
