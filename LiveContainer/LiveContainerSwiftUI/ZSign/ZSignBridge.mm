@@ -515,7 +515,7 @@ static NSArray<NSString *> *GnoixCollectMachOFilesForVerify(NSString *appFolderP
             [path containsString:@"_CodeSignature"] || [lastComp hasSuffix:@".dSYM"]) {
             continue;
         }
-        if (LCOwnIsMachOFile(path] && !GnoixMachOIsObjectFile(path)) {
+        if (LCOwnIsMachOFile(path) && !GnoixMachOIsObjectFile(path)) {
             [paths addObject:path];
         }
     }
@@ -654,7 +654,7 @@ static NSArray<NSString *> *GnoixCollectMachOFilesForVerify(NSString *appFolderP
         if ([lastComp hasSuffix:@".bak"] || [lastComp hasSuffix:@".orig"] || [lastComp containsString:@"troll-fools"] || [path containsString:@"_CodeSignature"] || [lastComp hasSuffix:@".dSYM"]) {
             continue;
         }
-        if (LCOwnIsMachOFile(path]) {
+        if (LCOwnIsMachOFile(path)) {
             // MH_OBJECT 目标文件不是可加载镜像：跳过签名且不计失败，避免一个散装 .o 拖垮整包签名
             if (GnoixMachOIsObjectFile(path)) {
                 objectFileCount++;
@@ -669,7 +669,7 @@ static NSArray<NSString *> *GnoixCollectMachOFilesForVerify(NSString *appFolderP
     // 无 Info.plist 的普通目录 (如插件目录) 维持"零 Mach-O 才触发"的旧语义
     if (hasInfoPlist) {
         BOOL mainExecValid = (mainExecPath && [[NSFileManager defaultManager] fileExistsAtPath:mainExecPath]
-                              && LCOwnIsMachOFile(mainExecPath] && !GnoixMachOIsObjectFile(mainExecPath));
+                              && LCOwnIsMachOFile(mainExecPath) && !GnoixMachOIsObjectFile(mainExecPath));
         if (!mainExecValid) {
             if (error) {
                 *error = [NSError errorWithDomain:@"ZSignError" code:5 userInfo:@{NSLocalizedDescriptionKey: @"未找到应用主可执行文件，或主程序不是有效的 Mach-O 二进制"}];
