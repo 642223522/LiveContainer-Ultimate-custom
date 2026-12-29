@@ -35,6 +35,7 @@ struct LCHostSignCapsule: View {
             .foregroundColor(Color(UIColor.label))
         }
         .buttonStyle(.plain)
+        .onAppear { sign.reloadSessionIfNeeded() }
         .accessibilityLabel(sign.isLoggedIn ? "签名剩余天数，点进 ID 页" : "登录 Apple ID")
         // V44: 证书满且不在 ID 页（容器页签名安装触发）时自动
         // 推 ID 页，ID 页再推证书页选吊销。

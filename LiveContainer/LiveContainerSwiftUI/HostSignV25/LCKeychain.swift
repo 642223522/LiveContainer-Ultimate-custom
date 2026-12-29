@@ -419,40 +419,4 @@ enum LCKeychain {
             try? FileManager.default.removeItem(at: url)
         }
     }
-
-    /// ID 登录已整块删除（用户定：先删，JIT 修好再弄）。升级后首次启动
-    /// 清掉旧登录残留：会话票据、每节点 adi.pb 及相关 UserDefaults，
-    /// 不留可被自动登录的票据。配对凭证（pairing.*）不在清理范围。
-    static func purgeRemovedIDLoginResidueOnce() {
-        let flagKey = "LCIDLoginRemoved.purgedV1"
-        guard !UserDefaults.standard.bool(forKey: flagKey) else { return }
-
-        delete(account: "host.session")
-        deleteAll(accountPrefix: "adi_pb.")
-        // adi.pb 按节点存，account 形如 adi_pb.<节点URL>，枚举本 service 下全部条目按前缀删。
-        let query: [String: Any] = [
-            kSecClass as String: kSecClassGenericPassword,
-            kSecAttrService as String: service,
-            kSecReturnAttributes as String: true,
-            kSecMatchLimit as String: kSecMatchLimitAll,
-        ]
-        var items: CFTypeRef?
-        if SecItemCopyMatching(query as CFDictionary, &items) == errSecSuccess,
-           let entries = items as? [[String: Any]] {
-            for entry in entries {
-                if let account = entry[kSecAttrAccount as String] as? String,
-                   account.hasPrefix("adi_pb.") {
-                    delete(account: account)
-                }
-            }
-        }
-
-        for key in ["LCV25HostSign.seenInstall", "LCV25HostSign.threshold",
-                    "LCV25Anisette.identifier", "LCV25Anisette.customNodes",
-                    "LCV25Anisette.pinnedURL", "LCV25Anisette.lastGoodURL",
-                    "LCV25RemoteServer.anisetteURL", "LCV25RemoteServer.refreshURL"] {
-            UserDefaults.standard.removeObject(forKey: key)
-        }
-        UserDefaults.standard.set(true, forKey: flagKey)
-    }
 }

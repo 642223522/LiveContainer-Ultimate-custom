@@ -419,6 +419,32 @@ public final class AppleAuthService {
             && (Data(base64Encoded: cB64)?.isEmpty == false)
     }
 
+    /// V74: host.session 丢失时从长效票据恢复宿主会话
+    /// （免密、免 2FA）；只回票据字段，不落日志。
+    public func persistedHostSessionTicket()
+        -> (appleID: String, dsid: String, idmsToken: String,
+            sessionKey: Data?, identityCookie: Data?)? {
+        let disk = loadGrandSlamTicketFromDisk()
+        let appleID = (disk?.appleID.isEmpty == false ? disk?.appleID : nil)
+            ?? SecureStore.value(for: appleIDKey) ?? ""
+        let dsid = (disk?.dsid.isEmpty == false ? disk?.dsid : nil)
+            ?? getStoredDSID() ?? ""
+        let idms = (disk?.idmsToken.isEmpty == false ? disk?.idmsToken : nil)
+            ?? SecureStore.value(for: idmsTokenKey) ?? ""
+        guard !appleID.isEmpty, !dsid.isEmpty, !idms.isEmpty else {
+            return nil
+        }
+        let skB64 = (disk?.sessionKeyB64.isEmpty == false
+            ? disk?.sessionKeyB64 : nil)
+            ?? SecureStore.value(for: sessionKeyB64Key) ?? ""
+        let cB64 = (disk?.identityCookieB64.isEmpty == false
+            ? disk?.identityCookieB64 : nil)
+            ?? SecureStore.value(for: identityCookieB64Key) ?? ""
+        return (appleID, dsid, idms,
+                Data(base64Encoded: skB64),
+                Data(base64Encoded: cB64))
+    }
+
     /// V53 缝合怪宿主登录接入：咱们 ID 页登录拿到的
     /// GsIdmsToken+sk+c 直接登记为长效票据（Vault+SecureStore
     /// 双写），Gnoix 签名/续签链免二次登录。boundMachineID

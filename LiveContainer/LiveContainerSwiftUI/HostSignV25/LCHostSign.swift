@@ -157,18 +157,65 @@ final class LCHostSignManager: ObservableObject {
         if let data = LCKeychain.read(account: Self.sessionAccount),
            let decoded = try? JSONDecoder().decode(LCHostSession.self, from: data) {
             session = decoded
-            // 本次安装第一次见到旧票据 → 提示，而不是默默已登录。
-            // seen 只在用户作出选择后落盘（accept/signOut/signIn 成功），
-            // 否则提示还没选就杀进程，下次启动会默默已登录。
-            if !UserDefaults.standard.bool(forKey: Self.seenKey) {
-                hasStaleSessionPrompt = true
+            // V74: 登录留住——覆盖安装/换签名后旧票据直接继续用，
+            // 不再弹残留票据选择（误点清除就是登出）。
+            UserDefaults.standard.set(true, forKey: Self.seenKey)
+        } else if let ticket = AppleAuthService.shared
+            .persistedHostSessionTicket() {
+            // V74: host.session 没了但长效票据还在（双写的一路
+            // 存活）→ 重建宿主会话并回写三路镜像，免重登。
+            let recovered = LCHostSession(
+                email: ticket.appleID, dsid: ticket.dsid,
+                authToken: ticket.idmsToken, teamID: nil,
+                certExpiry: nil, sessionKey: ticket.sessionKey,
+                sessionCookie: ticket.identityCookie,
+                anisetteNodeURL: nil)
+            session = recovered
+            if let data = try? JSONEncoder().encode(recovered) {
+                LCKeychain.write(data, account: Self.sessionAccount)
             }
+            UserDefaults.standard.set(true, forKey: Self.seenKey)
+            LCV22LogWrite("登录会话已从长效票据恢复，免重登",
+                          category: .signing)
         } else {
             UserDefaults.standard.set(true, forKey: Self.seenKey)
         }
     }
 
     var isLoggedIn: Bool { session != nil }
+
+    /// V74: 登录不是真掉、是会话没拉出来——init 只拉一次，
+    /// 后台/锁屏时钥匙串与沙盒镜像读不到就把 nil 缓存到底，
+    /// 前台看着像登出（票据其实还在，退出重登直接激活）。
+    /// 胶囊/ID 页出现时重试拉取：host.session 三路镜像优先，
+    /// 没有再从长效票据重建回写。
+    func reloadSessionIfNeeded() {
+        guard session == nil, !busy else { return }
+        if let data = LCKeychain.read(account: Self.sessionAccount),
+           let decoded = try? JSONDecoder().decode(
+               LCHostSession.self, from: data) {
+            session = decoded
+            UserDefaults.standard.set(true, forKey: Self.seenKey)
+            LCV22LogWrite("登录会话重试拉取成功", category: .signing)
+            return
+        }
+        if let ticket = AppleAuthService.shared
+            .persistedHostSessionTicket() {
+            let recovered = LCHostSession(
+                email: ticket.appleID, dsid: ticket.dsid,
+                authToken: ticket.idmsToken, teamID: nil,
+                certExpiry: nil, sessionKey: ticket.sessionKey,
+                sessionCookie: ticket.identityCookie,
+                anisetteNodeURL: nil)
+            session = recovered
+            if let data = try? JSONEncoder().encode(recovered) {
+                LCKeychain.write(data, account: Self.sessionAccount)
+            }
+            UserDefaults.standard.set(true, forKey: Self.seenKey)
+            LCV22LogWrite("登录会话已从长效票据恢复，免重登",
+                          category: .signing)
+        }
+    }
 
     func acceptStaleSession() {
         hasStaleSessionPrompt = false

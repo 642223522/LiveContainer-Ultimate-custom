@@ -8,7 +8,7 @@
 #import "../../LiveContainer/Localization.h"
 #import "utils.h"
 
-@interface DecoratedAppSceneViewController()
+@interface DecoratedAppSceneViewController() <UIGestureRecognizerDelegate>
 @property(nonatomic) NSArray* activatedVerticalConstraints;
 @property(nonatomic) NSString* dataUUID;
 @property(nonatomic) int pid;
@@ -98,6 +98,8 @@
     [self updateTitleLabel];
     UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(maximizeWindow)];
     doubleTap.numberOfTapsRequired = 2;
+    doubleTap.delegate = self;
+    doubleTap.cancelsTouchesInView = NO;
     [self.navigationBar addGestureRecognizer:doubleTap];
     // Custom v12: running registry (virtual mode); pid filled in on init.
     [LCRunningGuestRegistry.shared registerGuestWithDataUUID:dataUUID pid:existingSceneVC ? _appSceneVC.pid : 0];
@@ -155,6 +157,8 @@
     [self updateTitleLabel];
     UITapGestureRecognizer *doubleTap = [[UITapGestureRecognizer alloc] initWithTarget:self action:@selector(maximizeWindow)];
     doubleTap.numberOfTapsRequired = 2;
+    doubleTap.delegate = self;
+    doubleTap.cancelsTouchesInView = NO;
     [self.navigationBar addGestureRecognizer:doubleTap];
     return self;
 }
@@ -162,6 +166,18 @@
 // The VC whose view fills the window: guest scene or extension content.
 - (UIViewController *)hostedVC {
     return _contentVC ?: _appSceneVC;
+}
+
+// V74: title-bar drag/double-tap must never swallow the three
+// window buttons (fullscreen extension window buttons were dead).
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+       shouldReceiveTouch:(UITouch *)touch {
+    UIView *view = touch.view;
+    while (view && view != self.navigationBar) {
+        if ([view isKindOfClass:UIButton.class]) return NO;
+        view = view.superview;
+    }
+    return YES;
 }
 
 - (void)setupDecoratedView {
@@ -211,6 +227,8 @@
     [fixedPositionContentView addSubview:self.contentView];
     
     UIPanGestureRecognizer *moveGesture = [[UIPanGestureRecognizer alloc] initWithTarget:self action:@selector(moveWindow:)];
+    moveGesture.delegate = self;
+    moveGesture.cancelsTouchesInView = NO;
     moveGesture.minimumNumberOfTouches = 1;
     moveGesture.maximumNumberOfTouches = 1;
     [self.navigationBar addGestureRecognizer:moveGesture];
@@ -366,6 +384,9 @@
     // addObject:nil crashed guest launch. Bail until built;
     // setupTitleBar calls layoutTitleBar again once they exist.
     if (!self.menuButton || !self.closeButton) return;
+    // V74: hosted content must never cover the title bar/buttons.
+    [self.view bringSubviewToFront:self.navigationBar];
+    if (self.resizeHandle) [self.view bringSubviewToFront:self.resizeHandle];
     CGFloat width = self.view.bounds.size.width;
     CGFloat headerH = 38;
     if (width <= 0) return;
@@ -732,6 +753,16 @@
         updateSettingsBlock = ^(UIMutableApplicationSceneSettings *settings) {
             [self updateWindowedFrameWithSettings:settings];
         };
+        if (self.isExtensionWindow) {
+            // V74 root cause: isMaximized stayed YES until the
+            // animation completed, and viewDidLayoutSubviews kept
+            // forcing the fullscreen frame back — restore never
+            // shrank. Clear it first; bar stays visible on top.
+            self.isMaximized = NO;
+            self.navigationBar.hidden = NO;
+            self.navigationBar.alpha = 1;
+            [self.view bringSubviewToFront:self.navigationBar];
+        }
         CGRect maxFrame = UIEdgeInsetsInsetRect(self.view.window.frame, self.view.window.safeAreaInsets);
         CGRect newFrame = CGRectMake(self.originalFrame.origin.x * maxFrame.size.width, self.originalFrame.origin.y * maxFrame.size.height, self.originalFrame.size.width, self.originalFrame.size.height);
         [UIView animateWithDuration:0.3 delay:0 options:UIViewAnimationOptionCurveEaseInOut animations:^{
@@ -772,6 +803,12 @@
             
             [self.view layoutIfNeeded];
         } completion:^(BOOL finished) {
+            if (self.isExtensionWindow) {
+                self.navigationBar.hidden = NO;
+                self.navigationBar.alpha = 1;
+                [self.view bringSubviewToFront:self.navigationBar];
+                [self layoutTitleBar];
+            }
             UIImage *restoreImage = [UIImage systemImageNamed:@"arrow.down.right.and.arrow.up.left.circle.fill"];
             restoreImage = [restoreImage imageWithConfiguration:[UIImageSymbolConfiguration configurationWithPointSize:15.0 weight:UIImageSymbolWeightSemibold]];
             [self.maximizeButton setImage:restoreImage forState:UIControlStateNormal];
@@ -938,7 +975,7 @@
     [self.view layoutIfNeeded];
     [UIView animateWithDuration:0.3 animations:^{
         BOOL bottomWindowBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
-        BOOL hideWindowBar = MultitaskDockManager.shared.isCollapsed && self.isMaximized;
+        BOOL hideWindowBar = !self.isExtensionWindow && MultitaskDockManager.shared.isCollapsed && self.isMaximized;
         CGFloat navBarHeight = hideWindowBar ? 0 : 38;
         self.navigationBar.alpha = hideWindowBar ? 0 : 1;
         self.navigationBar.hidden = hideWindowBar;
