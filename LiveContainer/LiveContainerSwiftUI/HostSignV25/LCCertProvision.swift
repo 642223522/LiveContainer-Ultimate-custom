@@ -272,7 +272,7 @@ enum LCCertProvisioner {
             .flatMap { String(data: $0, encoding: .utf8) })
         addPass(LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword"))
         addPass(UserDefaults.standard.string(forKey: "LCCertificatePassword"))
-        addPass(GnoixContainerManager.loadJITLessCertificatePassword())
+        addPass(LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePassword"))
         addPass("")
         var sources: [(String, Data, [String])] = []
         var seen = Set<Data>()
@@ -285,11 +285,13 @@ enum LCCertProvisioner {
         addSource("宿主证书", LCKeychain.read(account: "host.certificate.p12"))
         addSource("App Group", LCUtils.appGroupUserDefault.data(forKey: "LCCertificateData"))
         addSource("主存储", UserDefaults.standard.data(forKey: "LCCertificateData"))
-        if let prev = GnoixContainerManager.loadPreviousCertificate(),
-           prev.p12Data.count >= 500, prev.p12Data.first == 0x30,
-           !seen.contains(prev.p12Data) {
-            seen.insert(prev.p12Data)
-            sources.append(("备份槽", prev.p12Data, [prev.password] + passwords))
+        if let prevData = LCUtils.appGroupUserDefault.data(forKey: "LCCertificateDataPrev"),
+           prevData.count >= 500, prevData.first == 0x30,
+           !seen.contains(prevData) {
+            seen.insert(prevData)
+            let prevPassword = LCUtils.appGroupUserDefault.string(
+                forKey: "LCCertificatePasswordPrev") ?? ""
+            sources.append(("备份槽", prevData, [prevPassword] + passwords))
         }
         return sources
     }
@@ -421,10 +423,8 @@ enum LCCertProvisioner {
         addData("主存储", UserDefaults.standard.data(forKey: "LCCertificateData"))
         addData("宿主证书", LCKeychain.read(account: "host.certificate.p12"))
         addData("备份槽", LCUtils.appGroupUserDefault.data(forKey: "LCCertificateDataPrev"))
-        if let prev = GnoixContainerManager.loadPreviousCertificate() {
-            addPass(prev.password)
-            addData("备份槽2", prev.p12Data)
-        }
+        addPass(LCUtils.appGroupUserDefault.string(forKey: "LCCertificatePasswordPrev"))
+        addData("备份槽2", LCUtils.appGroupUserDefault.data(forKey: "LCCertificateDataPrev"))
         var valid: [(source: String, data: Data, password: String, team: String)] = []
         var deadPairs: [(source: String, data: Data, password: String, team: String)] = []
         for (name, data) in datas {

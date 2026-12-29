@@ -17,21 +17,8 @@
 #include "MultitaskSupport/VirtualWindowsHostView.h"
 #include "../LiveContainer/FoundationPrivate.h"
 #include "GnoixJIT/SideFFITypes.h" // 缝合怪 V30: Gnoix JIT FFI 类型
-// 缝合怪 V52: Gnoix AutoSign 整搬（AGPL-3.0，签名至主屏幕原链）
-#import "GnoixAutoSign/AltSign/ALTAppleAPI.h"
-#import "GnoixAutoSign/AltSign/ALTAppleAPI+Authentication.h"
-#import "GnoixAutoSign/AltSign/ALTAnisetteData.h"
-#import "GnoixAutoSign/AltSign/ALTAccount.h"
-#import "GnoixAutoSign/AltSign/ALTAppleAPISession.h"
-#import "GnoixAutoSign/AltSign/ALTTeam.h"
-#import "GnoixAutoSign/AltSign/ALTDevice.h"
-#import "GnoixAutoSign/AltSign/ALTAppID.h"
-#import "GnoixAutoSign/AltSign/ALTAppGroup.h"
-#import "GnoixAutoSign/AltSign/ALTProvisioningProfile.h"
-#import "GnoixAutoSign/AltSign/ALTCertificate.h"
-#import "GnoixAutoSign/AltSign/NSError+ALTErrors.h"
-#import "GnoixAutoSign/ZSign/ZSignBridge.h"
-#import "GnoixAutoSign/Services/GnoixOpenSSLConnection.h"
+// 缝合怪 V79: 自己的签名引擎桥（ZSign）
+#import "ZSign/ZSignBridge.h"
 
 #import "ViewAppIntent.h"
 

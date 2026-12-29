@@ -189,17 +189,8 @@ final class LCHostSignManager: ObservableObject {
             // V74: 登录留住——覆盖安装/换签名后旧票据直接继续用，
             // 不再弹残留票据选择（误点清除就是登出）。
             UserDefaults.standard.set(true, forKey: Self.seenKey)
-        } else if let ticket = AppleAuthService.shared
-            .persistedHostSessionTicket() {
-            // V74: host.session 没了但长效票据还在（双写的一路
-            // 存活）→ 重建宿主会话并回写三路镜像，免重登。
-            let recovered = LCHostSession(
-                email: ticket.appleID, dsid: ticket.dsid,
-                authToken: ticket.idmsToken, teamID: nil,
-                certExpiry: nil, sessionKey: ticket.sessionKey,
-                sessionCookie: ticket.identityCookie,
-                anisetteNodeURL: ticket.anisetteNodeURL,
-                anisetteIdentifier: ticket.anisetteIdentifier)
+        } else if let recovered = LCOwnTicketStore.persistedSession() {
+            // V74/V79: 长效票据恢复会话，派生钥匙一并恢复。
             session = recovered
             if let data = try? JSONEncoder().encode(recovered) {
                 LCKeychain.write(data, account: Self.sessionAccount)
@@ -229,15 +220,7 @@ final class LCHostSignManager: ObservableObject {
             LCV22LogWrite("登录会话重试拉取成功", category: .signing)
             return
         }
-        if let ticket = AppleAuthService.shared
-            .persistedHostSessionTicket() {
-            let recovered = LCHostSession(
-                email: ticket.appleID, dsid: ticket.dsid,
-                authToken: ticket.idmsToken, teamID: nil,
-                certExpiry: nil, sessionKey: ticket.sessionKey,
-                sessionCookie: ticket.identityCookie,
-                anisetteNodeURL: ticket.anisetteNodeURL,
-                anisetteIdentifier: ticket.anisetteIdentifier)
+        if let recovered = LCOwnTicketStore.persistedSession() {
             session = recovered
             if let data = try? JSONEncoder().encode(recovered) {
                 LCKeychain.write(data, account: Self.sessionAccount)
@@ -258,7 +241,6 @@ final class LCHostSignManager: ObservableObject {
         current.anisetteIdentifier =
             LCAnisetteV3.shared.identifier.uuidString
         persist(current)
-        LCGnoixSessionBridge.syncFromHostSign()
         LCV22LogWrite("门户票据已在其它节点换通，会话节点已更新",
                       category: .signing)
     }
@@ -275,7 +257,6 @@ final class LCHostSignManager: ObservableObject {
         current.anisetteIdentifier =
             LCAnisetteV3.shared.identifier.uuidString
         persist(current)
-        LCGnoixSessionBridge.syncFromHostSign()
         LCV22LogWrite("登录身份绑定已补记（节点+identifier）",
                       category: .signing)
     }
@@ -327,7 +308,6 @@ final class LCHostSignManager: ObservableObject {
                             newSession.anisetteIdentifier =
                                 LCAnisetteV3.shared.identifier.uuidString
                             persist(newSession)
-                            LCGnoixSessionBridge.syncFromHostSign()
                             hasStaleSessionPrompt = false
                             UserDefaults.standard.set(true, forKey: Self.seenKey)
                             pool.markGood(node)
@@ -571,7 +551,6 @@ final class LCHostSignManager: ObservableObject {
                     srpProtocol: fresh.srpProtocol,
                     loginAccount: fresh.loginAccount)
                 self.persist(fresh)
-                LCGnoixSessionBridge.syncFromHostSign()
                 LCV22LogWrite("票据过期已静默重登换新票（派生钥匙，未存密码）",
                               category: .signing)
                 return fresh
@@ -595,9 +574,7 @@ final class LCHostSignManager: ObservableObject {
         // 清，只清票据：试通身份 adi.pb、证书与生成私钥保留
         // （既有口径）。此前只清宿主会话，签名链还留着已登出
         // 账号的票据能继续刷新。
-        AppleAuthService.shared.logout()
-        AutoSignManager.shared.isLoggedInApple = false
-        UserDefaults.standard.set(false, forKey: "gnoix_is_logged_in_apple")
+        LCOwnTicketStore.clear()
         certLimitReached = false
         // V49 用户定：登出不清试通身份（adi.pb 保留），重登先用
         // 保存的身份，身份真失效（-29004）才轮换。只清票据。
@@ -753,21 +730,11 @@ final class LCHostSignManager: ObservableObject {
         statusText = "正在刷新签名（流量）…"
         defer { busy = false; pipelineStage = nil }
         let coordinator = LCCellularRefreshCoordinator.shared
-        LCGnoixSessionBridge.syncFromHostSign()
-        let stageSub = AutoSignManager.shared.$statusMessage
-            .dropFirst()
-            .receive(on: DispatchQueue.main)
-            .sink { [weak self] message in
-                guard let self, self.busy, !message.isEmpty else { return }
-                self.pipelineStage = message
-            }
-        defer { stageSub.cancel() }
-
         // ① 联网预下载（蜂窝还开着，不碰隧道）。
         pipelineStage = "流量刷新第 1 步：联网预下载描述文件…"
-        let pre = await AutoSignManager.shared
-            .renewAllManagedAppsInBackground(
-                phase: .preFetchOnly, isManual: true, manualForce: true)
+        let pre = await LCOwnRefresh.renewAll(phase: .preFetchOnly) { [weak self] in
+            self?.pipelineStage = $0
+        }
         guard pre.success else {
             coordinator.clearPendingPhase()
             lastError = "刷新失败（预下载）：\(pre.message)"
@@ -814,7 +781,6 @@ final class LCHostSignManager: ObservableObject {
             lastError = nil
             statusText = "正在刷新签名（流量）…"
             defer { busy = false; pipelineStage = nil }
-            LCGnoixSessionBridge.syncFromHostSign()
             pipelineStage = "已回跳，趁蜂窝关着注入描述文件…"
             let inject = await injectPrefetchedProfiles()
             pipelineStage = "注入\(inject.success ? "完成" : "没成")，自动跳快捷指令「\(coordinator.turnOnName)」开蜂窝…"
@@ -827,9 +793,9 @@ final class LCHostSignManager: ObservableObject {
     private func injectPrefetchedProfiles() async
         -> (success: Bool, message: String, renewedCount: Int) {
         pipelineStage = "已回跳，趁蜂窝关着注入描述文件…"
-        return await AutoSignManager.shared
-            .renewAllManagedAppsInBackground(
-                phase: .injectOnly, isManual: true, manualForce: true)
+        return await LCOwnRefresh.renewAll(phase: .injectOnly) { [weak self] in
+            self?.pipelineStage = $0
+        }
     }
 
     private func finishCellularRefresh(
@@ -870,33 +836,9 @@ final class LCHostSignManager: ObservableObject {
         pipelineStage = "正在同步登录会话…"
         defer { busy = false; pipelineStage = nil }
         do {
-            // V52: 刷新照 Gnoix 原方法（renewAllManagedAppsInBackground），
-            // 咱们旧 ensure 流水线已删。会话/配对先同步进 Gnoix 存储。
-            LCGnoixSessionBridge.syncFromHostSign()
-            // V56: 刷新链真实阶段（拉取团队/证书、申请描述
-            // 文件、注入换文件等 statusMessage）实时进小窗，
-            // 不再只有一句「正在刷新签名…」。
-            // V69: dropFirst 跳过订阅时立刻吐出的上次残留
-            // statusMessage，免小窗先跳旧文案再跳本轮阶段。
-            let stageSub = AutoSignManager.shared.$statusMessage
-                .dropFirst()
-                .receive(on: DispatchQueue.main)
-                .sink { [weak self] message in
-                    guard let self, self.busy else { return }
-                    let text = message
-                        .replacingOccurrences(
-                            of: "快捷指令正在后台为宿主应用《缝合怪》执行[全部已安装应用续签]...",
-                            with: "正在刷新缝合怪签名…")
-                        .replacingOccurrences(
-                            of: "快捷指令正在后台执行[全部已安装应用续签]...",
-                            with: "正在刷新签名…")
-                    if !text.isEmpty, text != self.pipelineStage {
-                        self.pipelineStage = text
-                    }
-                }
-            defer { stageSub.cancel() }
-            let result = await AutoSignManager.shared.renewAllManagedAppsInBackground(
-                phase: .full, isManual: true, manualForce: true)
+            let result = await LCOwnRefresh.renewAll(phase: .full) { [weak self] in
+                self?.pipelineStage = $0
+            }
             if result.success && result.renewedCount > 0 {
                 reloadLocalSignedApps()
                 let expiryText = currentSigningExpiry.map {
@@ -908,7 +850,7 @@ final class LCHostSignManager: ObservableObject {
                     appName: "缝合怪",
                     bundleID: Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer",
                     newExpiry: currentSigningExpiry)
-                LCV22LogWrite("ID 手动刷新完成（缝合怪 续签 \(result.renewedCount) 个）",
+                LCV22LogWrite("ID 手动刷新完成（续签 \(result.renewedCount) 个）",
                               category: .signing)
             } else if result.success {
                 statusText = result.message
@@ -940,6 +882,7 @@ final class LCHostSignManager: ObservableObject {
         if let data = try? JSONEncoder().encode(newSession) {
             LCKeychain.write(data, account: Self.sessionAccount)
         }
+        LCOwnTicketStore.save(session: newSession)
     }
 }
 
@@ -1038,28 +981,26 @@ final class LCAutoRefreshScheduler: ObservableObject {
         lastRun = Date()
         UserDefaults.standard.set(lastRun, forKey: Self.lastRunKey)
         guard LCHostSignManager.shared.isLoggedIn else {
-            ShortcutsRouteHandler.shared.sendLocalNotification(
+            LCOwnNotify.send(
                 title: "缝合怪定时刷新没跑",
                 body: "还没登录 Apple ID，打开缝合怪登录后再等下一轮。")
             return false
         }
         // 蜂窝：后台跳不了开关蜂窝快捷指令，明说不静默。
         if CellularNetworkChecker.shared.isNoWiFi {
-            ShortcutsRouteHandler.shared.sendLocalNotification(
+            LCOwnNotify.send(
                 title: "缝合怪定时刷新等你确认",
                 body: "现在是流量，后台没法自动开关蜂窝。点「缝合怪流量刷新签名」快捷指令，或连 Wi-Fi 后进 ID 页手动刷。")
             LCV22LogWrite("定时自动刷新：蜂窝下不静默跑，已发通知等流量快捷指令",
                           category: .signing, level: .warning)
             return false
         }
-        LCGnoixSessionBridge.syncFromHostSign()
-        let result = await AutoSignManager.shared
-            .renewAllManagedAppsInBackground(phase: .full)
+        let result = await LCOwnRefresh.renewAll(phase: .full) { _ in }
         LCV22LogWrite("定时自动刷新完成：success=\(result.success) renewed=\(result.renewedCount) \(result.message)",
                       category: .signing,
                       level: result.success ? .info : .warning)
         if !result.success {
-            ShortcutsRouteHandler.shared.sendLocalNotification(
+            LCOwnNotify.send(
                 title: "缝合怪定时刷新失败", body: result.message)
         }
         return result.success

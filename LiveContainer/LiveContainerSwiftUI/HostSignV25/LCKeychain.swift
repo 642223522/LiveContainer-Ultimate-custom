@@ -1,6 +1,6 @@
 // LCKeychain.swift — 缝合怪 V62
 // 用户定用绑 Team 存法（市面都绑 Team）：SecureStore
-// （宿主私有 access group）+ GnoixVault（KEK 存
+// （宿主私有 access group）+ LCVault（KEK 存
 // SecureStore）为主存。V59 真机废的根因是迁移后删旧
 // 镜像、KEK 随换 Team 丢失无处恢复；V62 迁移绝不删旧
 // 镜像：写主存回读验证通过才算切换，旧三路镜像
@@ -172,8 +172,8 @@ enum LCKeychain {
         indexAdd(account)
         guard let raw = envelopeData(data, at: t) else { return false }
         do {
-            try GnoixVault.shared.store(purpose: purpose(account), data: raw)
-            if GnoixVault.shared.read(purpose: purpose(account)) == raw {
+            try LCVault.shared.store(purpose: purpose(account), data: raw)
+            if LCVault.shared.read(purpose: purpose(account)) == raw {
                 return true
             }
             NSLog("[LCKeychain] Vault 回读不一致 account=%@，落 SecureStore 兜底", account)
@@ -197,7 +197,7 @@ enum LCKeychain {
     /// V59/V60 裸值记录按 t=0 读（旧镜像带戳更新时择新）。
     private static func readBound(
         _ account: String) -> (data: Data, t: TimeInterval)? {
-        if let raw = GnoixVault.shared.read(purpose: purpose(account)),
+        if let raw = LCVault.shared.read(purpose: purpose(account)),
            let decoded = decodeMirror(raw) {
             return (decoded.data, decoded.t ?? 0)
         }
@@ -352,7 +352,7 @@ enum LCKeychain {
     /// 会把已删条目（登出会话/清掉的私钥/死证书）复活。
     /// 迁移/救援路径绝不调用本函数。
     private static func deleteV59Residue(account: String) {
-        GnoixVault.shared.remove(purpose: "hostsign." + account)
+        LCVault.shared.remove(purpose: "hostsign." + account)
         SecureStore.removeValue(for: "hostsign.fallback." + account)
         var index = UserDefaults.standard
             .stringArray(forKey: "LCVaultAccountIndex") ?? []

@@ -8,10 +8,7 @@
 #include "Global.xcconfig"
 
 PRODUCT_BUNDLE_IDENTIFIER = $(LIVECONTAINER_BUNDLE_IDENTIFIER)
-HEADER_SEARCH_PATHS = $(inherited) "$(SRCROOT)/LiveContainerSwiftUI/GnoixAutoSign/**"
-FRAMEWORK_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../Vendor" "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64"
+HEADER_SEARCH_PATHS = $(inherited) "$(SRCROOT)/LiveContainerSwiftUI/ZSign"
+FRAMEWORK_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../Vendor"
 HEADER_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../Vendor/OpenSSL.framework/Headers"
-LIBRARY_SEARCH_PATHS = $(inherited) "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64"
-OTHER_LDFLAGS = $(inherited) -framework OpenSSL -l apple_auth
-SWIFT_INCLUDE_PATHS = $(inherited) "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64/Headers"
-OTHER_SWIFT_FLAGS = $(inherited) -I "$(SRCROOT)/../Vendor/apple_auth.xcframework/ios-arm64/Headers"
+OTHER_LDFLAGS = $(inherited) -framework OpenSSL

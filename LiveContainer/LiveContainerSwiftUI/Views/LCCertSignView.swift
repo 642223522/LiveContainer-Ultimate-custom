@@ -177,9 +177,7 @@ enum LCCertSignKeychain {
             ids.append(cert.id)
             writeIndex(ids)
         }
-        // V65: 证书 tab 增删后清一键通道缓存，别缓存着旧的
-        // 「没导入」。
-        SigningEngine.shared.invalidateCertCache()
+        // V79: p12 一键直读证书 tab 同源存储，无镜像缓存。
         return keychainOK
             || LCKeychain.read(account: mirrorAccount(cert.id)) == data
     }
@@ -193,10 +191,6 @@ enum LCCertSignKeychain {
         SecItemDelete(query as CFDictionary)
         LCKeychain.delete(account: mirrorAccount(id))
         writeIndex(mirroredIDs().filter { $0 != id })
-        SigningEngine.shared.invalidateCertCache()
-        if loadAll().isEmpty {
-            SigningEngine.shared.removeCustomCertificate()
-        }
     }
 }
 
@@ -794,9 +788,7 @@ final class LCCertSignModel: ObservableObject {
     @Published var outputs: [LCCertSignOutput] = []
     @Published var stage: String? = nil
     @Published var resultMessage: String? = nil
-    // 缝合怪 V56: 装桌面控制台小窗状态（与 ID 签名共用
-    // SigningConsoleCard，状态走 AutoSignManager 控制台字段）。
-    @Published var consoleModal: CustomModalType? = nil
+    // V79: 装桌面共用自己的控制台小窗。
     private var pendingConsoleOutput: LCCertSignOutput? = nil
     /// 控制台「导出已签名 IPA」回调用（导出仍走「应用」原分享路径）。
     var pendingConsoleOutputForExport: LCCertSignOutput? { pendingConsoleOutput }
@@ -1244,19 +1236,16 @@ final class LCCertSignModel: ObservableObject {
         // 打开它，只弹多余的第二个窗）；p12 安装链
         // 本身零改动，下面 startInstall 照旧。
         resultMessage = nil
-        let manager = AutoSignManager.shared
+        let manager = LCOwnConsole.shared
         let name = output.appName.isEmpty
             ? output.fileName : output.appName
-        manager.currentSigningAppName = name
-        manager.signingLogs = []
-        manager.isProcessing = false
-        manager.signingCompletedSuccessfully = true
-        manager.progress = 1.0
+        manager.begin(appName: name)
         manager.lastSignedPackageURL = url
-        manager.logSigning(">>> 已签名包 OTA 直装写入桌面：\(output.bundleID)，系统弹窗点安装")
-        withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-            consoleModal = .signingConsole(appName: name)
-        }
+        manager.lastSignedApp = LCLastSignedApp(
+            bundleID: output.bundleID, appName: name,
+            version: output.version)
+        manager.succeed(message: "已发起 OTA 安装，系统弹窗点安装")
+        manager.log(">>> 已签名包 OTA 直装写入桌面：\(output.bundleID)")
         LCOtaInstaller.shared.startInstall(
             ipaURL: url,
             bundleID: output.bundleID,
@@ -1445,19 +1434,13 @@ struct LCCertSignView: View {
         .overlay {
             // 缝合怪 V56: 装桌面控制台小窗（唯一宿主，挂
             // NavigationView 外层盖住导航栏，与容器页控制台一致）
-            if model.consoleModal != nil {
-                ModernModalHostView(
-                    activeModal: $model.consoleModal,
-                    onInstallToSpringboard: { model.triggerPendingConsoleInstall() },
-                    onExportSignedIPA: { _ in
-                        if let output = model.pendingConsoleOutputForExport {
-                            model.shareOutput(output)
-                        }
+            LCOwnConsoleHostView(
+                onInstallToSpringboard: { model.triggerPendingConsoleInstall() },
+                onExportSignedIPA: { _ in
+                    if let output = model.pendingConsoleOutputForExport {
+                        model.shareOutput(output)
                     }
-                )
-                .zIndex(996)
-                .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
+                })
         }
     }
 
@@ -2275,10 +2258,7 @@ struct LCCertSignSettingsView: View {
             errorMessage = "存入钥匙串失败"
             return
         }
-        // 同步一份到现底自定义证书存储，ID 签名页的 p12 通道
-        // 也能用这张证书（失败不挡证书页本身）。
-        _ = try? SigningEngine.shared.saveCustomCertificate(
-            p12Data: p12Data, password: password, provisionData: provisionData)
+        // V79: p12 一键直读证书 tab 同源存储，不再镜像同步。
         model.reloadCertificates()
         self.p12Data = nil
         self.provisionData = nil

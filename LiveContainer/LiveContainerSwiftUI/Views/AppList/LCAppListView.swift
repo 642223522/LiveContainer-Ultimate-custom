@@ -52,10 +52,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State var choosingP12SignIPA = false
     @State var idSignMessage: String? = nil
     @State var lastIDSignIPA: URL? = nil
-    @State var lastSignRoute: SigningRoute = .appleID
-    // V52: ID 签名安装全走 Gnoix AutoSign 原链（居中弹窗+签名控制台）。
-    @ObservedObject private var autoSign = AutoSignManager.shared
-    @State var gnoixModal: CustomModalType? = nil
+    @State var lastSignRoute: LCSigningRoute = .appleID
+    // V79: 自己的签名控制台（居中小黑窗，动画照旧）。
+    @ObservedObject private var ownConsole = LCOwnConsole.shared
     @State var errorShow = false
     @State var errorInfo = ""
     
@@ -564,7 +563,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     }
 
     private func startDesktopSignInstall(
-        _ picked: URL, route: SigningRoute,
+        _ picked: URL, route: LCSigningRoute,
         keepExtensionsOverride: Bool?, action: String
     ) {
         lastIDSignIPA = picked
@@ -596,18 +595,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     }
                 }
             }
-            LCGnoixSessionBridge.syncFromHostSign()
-            autoSign.pendingInstallSigningRoute = nil
-            let appName = (try? IPAParserService.shared
-                .inspectIPA(at: picked))?.appName
-                ?? picked.lastPathComponent
-            withAnimation(.spring(response: 0.35, dampingFraction: 0.8)) {
-                gnoixModal = .signingConsole(appName: appName)
-            }
-            let res = await autoSign.installExternalIPA(
-                url: picked,
-                keepExtensionsOverride: keepExtensionsOverride,
-                signingRouteOverride: route)
+            let res = await LCOwnInstall.install(
+                ipaURL: picked, route: route,
+                keepExtensionsOverride: keepExtensionsOverride)
             if !res.success {
                 idSignMessage = res.message
             }
@@ -620,8 +610,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// 等多久都不丢文件），再进对应入口，前置检查与
     /// 容器「+」菜单一致。
     @MainActor
-    func handleSharedSignInstall(urlStr: String, route: SigningRoute) async {
-        if route == .customCertificate, !autoSign.hasCustomCertificate {
+    func handleSharedSignInstall(urlStr: String, route: LCSigningRoute) async {
+        if route == .customCertificate, LCCertSignKeychain.loadAll().isEmpty {
             idSignMessage = "还没导入 p12 证书。先到「证书」页导入 p12 与描述文件，再用 p12 一键签名安装；或用 ID 签名安装。"
             return
         }
@@ -677,8 +667,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     /// 过流量引导，Wi-Fi 直接走。
     func retryIDSignDesktopInstall() {
         Task { @MainActor in
-            guard let url = autoSign.lastSignedPackageURL,
-                  let bundleID = autoSign.lastSignedApp?.bundleID,
+            guard let url = ownConsole.lastSignedPackageURL,
+                  let bundleID = ownConsole.lastSignedApp?.bundleID,
                   !bundleID.isEmpty else {
                 idSignMessage = "还没有已签名的安装包，先完成一次 ID 签名安装。"
                 return
@@ -687,7 +677,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             if lastSignRoute == .appleID {
                 guard await LCCellularGuide.shared.prepareIfNeeded(
                     action: "写入桌面") else {
-                    autoSign.logSigning("已取消写入桌面（蜂窝模式引导未完成）")
+                    ownConsole.log("已取消写入桌面（蜂窝模式引导未完成）")
                     return
                 }
             }
@@ -695,46 +685,46 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             if lastSignRoute == .customCertificate {
                 LCOtaInstaller.shared.startInstall(
                     ipaURL: url, bundleID: bundleID,
-                    appName: autoSign.lastSignedApp?.appName ?? bundleID,
-                    version: autoSign.lastSignedApp?.version ?? "1.0")
-                autoSign.isProcessing = false
-                autoSign.signingCompletedSuccessfully = true
-                autoSign.progress = 1.0
-                autoSign.statusMessage = "已发起 OTA 安装，系统弹窗点安装"
-                autoSign.logSigning("✔ OTA 直装已发起：\(bundleID)")
+                    appName: ownConsole.lastSignedApp?.appName ?? bundleID,
+                    version: ownConsole.lastSignedApp?.version ?? "1.0")
+                ownConsole.isProcessing = false
+                ownConsole.signingCompletedSuccessfully = true
+                ownConsole.progress = 1.0
+                ownConsole.statusMessage = "已发起 OTA 安装，系统弹窗点安装"
+                ownConsole.log("✔ OTA 直装已发起：\(bundleID)")
                 return
             }
-            guard let pairing = autoSign.pairingFile,
+            guard let pairing = LCGnoixJITBridge.currentPairingFile(),
                   pairing.hasValidCredentials else {
-                autoSign.logSigning("❌ 还没有配对文件。先到 ID 签名页完成配对，再回来装桌面。")
+                ownConsole.log("❌ 还没有配对文件。先到 ID 签名页完成配对，再回来装桌面。")
                 idSignMessage = "还没有配对文件。先到 ID 签名页完成配对，再回来装桌面。"
                 return
             }
-            autoSign.isProcessing = true
-            autoSign.progress = 0.7
-            autoSign.statusMessage = "正在通过配对通道安装到桌面…"
-            autoSign.logSigning("正在通过配对通道写入桌面…")
+            ownConsole.isProcessing = true
+            ownConsole.progress = 0.7
+            ownConsole.statusMessage = "正在通过配对通道安装到桌面…"
+            ownConsole.log("正在通过配对通道写入桌面…")
             do {
                 try await SideRemoteInstallerService.shared.installIPA(
                     packageURL: url, bundleID: bundleID,
                     pairingFile: pairing
                 ) { status, progress in
                     Task { @MainActor in
-                        autoSign.statusMessage = status
-                        autoSign.progress = 0.7 + progress * 0.3
+                        ownConsole.statusMessage = status
+                        ownConsole.progress = 0.7 + progress * 0.3
                     }
                 }
-                autoSign.isProcessing = false
-                autoSign.signingCompletedSuccessfully = true
-                autoSign.progress = 1.0
-                autoSign.statusMessage = "已安装到桌面"
-                autoSign.logSigning("✔ 已安装到桌面：\(bundleID)")
+                ownConsole.isProcessing = false
+                ownConsole.signingCompletedSuccessfully = true
+                ownConsole.progress = 1.0
+                ownConsole.statusMessage = "已安装到桌面"
+                ownConsole.log("✔ 已安装到桌面：\(bundleID)")
             } catch {
-                autoSign.isProcessing = false
-                autoSign.signingCompletedSuccessfully = false
-                autoSign.progress = 0
-                autoSign.statusMessage = "安装到桌面失败"
-                autoSign.logSigning(
+                ownConsole.isProcessing = false
+                ownConsole.signingCompletedSuccessfully = false
+                ownConsole.progress = 0
+                ownConsole.statusMessage = "安装到桌面失败"
+                ownConsole.log(
                     "❌ 安装到桌面失败：\(error.localizedDescription)（需要回环 VPN/隧道在线）")
             }
         }
@@ -850,7 +840,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                 // V57 双入口：p12 一键（自动 p12 通道，
                                 // 不选扩展）+ ID 签名（ID 登录通道），不串。
                                 Button("p12 一键签名安装", systemImage: "bolt.badge.checkmark") {
-                                    if autoSign.hasCustomCertificate {
+                                    if !LCCertSignKeychain.loadAll().isEmpty {
                                         choosingP12SignIPA = true
                                     } else {
                                         idSignMessage = "还没导入 p12 证书。先到「证书」页导入 p12 与描述文件，再用 p12 一键签名安装；或用 ID 签名安装。"
@@ -920,18 +910,13 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             choosingP12SignIPA = false
         })
         .overlay {
-            if gnoixModal != nil {
-                ModernModalHostView(
-                    activeModal: $gnoixModal,
-                    onInstallToSpringboard: {
-                        retryIDSignDesktopInstall()
-                    },
-                    onExportSignedIPA: { url in
-                        LCExportPresenter.export(urls: [url]) { _ in }
-                    })
-                    .zIndex(996)
-                    .transition(.opacity.combined(with: .scale(scale: 0.94)))
-            }
+            LCOwnConsoleHostView(
+                onInstallToSpringboard: {
+                    retryIDSignDesktopInstall()
+                },
+                onExportSignedIPA: { url in
+                    LCExportPresenter.export(urls: [url]) { _ in }
+                })
         }
         .onReceive(NotificationCenter.default.publisher(
             for: NSNotification.Name("LCIDSignInstallIPA"))) { note in
@@ -947,31 +932,15 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // 只留「好」）；票据/网络类临时失败才给重试
             // 一次，失败后清标志只报真实错误，不再循环。
             // 绝不吊销之前的证书。
-            if autoSign.showingCertReuseDecision {
-                if autoSign.pendingCertReuseInfo?.canRetryReuse == true {
-                    Button("复用已有证书并重试") {
-                        idSignMessage = nil
-                        Task { @MainActor in
-                            if await LCHostSignManager.shared
-                                .reuseExistingCertificate() {
-                                autoSign.retryAfterCertReuseResolution()
-                            } else {
-                                autoSign.finishCertReuseDecisionAfterFailure()
-                                lastIDSignIPA = nil
-                                idSignMessage = LCHostSignManager.shared.lastError
-                                    ?? "复用已有证书失败"
-                            }
-                        }
-                    }
-                }
-                Button("取消", role: .cancel) {
+            if ownConsole.certLimitReached {
+                Button("去证书页处理") {
                     idSignMessage = nil
-                    autoSign.cancelCertReuseDecision()
+                    ownConsole.certLimitReached = false
+                    sharedModel.selectedTab = .certSign
                 }
             } else if let lastIDSignIPA {
                 Button("重试") {
                     idSignMessage = nil
-                    // V57: 按上次入口的通道重试，不串。
                     if lastSignRoute == .customCertificate {
                         startP12SignInstall(lastIDSignIPA)
                     } else {
