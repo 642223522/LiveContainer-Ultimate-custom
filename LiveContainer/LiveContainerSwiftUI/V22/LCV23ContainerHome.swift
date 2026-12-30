@@ -132,9 +132,9 @@ struct LCV23AppGridCell: View {
                 }
                 if model.isAppRunning {
                     RoundedRectangle(cornerRadius: 14)
-                        .stroke(Color.green, lineWidth: 2)
+                        .stroke(Color.yellow, lineWidth: 2)
                         .frame(width: 62, height: 62)
-                        .shadow(color: Color.green.opacity(0.7), radius: 5)
+                        .shadow(color: Color.yellow.opacity(0.7), radius: 5)
                     Circle()
                         .fill(Color.green)
                         .frame(width: 11, height: 11)
@@ -198,9 +198,9 @@ struct LCV23AppListCard: View {
                 }
                 if model.isAppRunning {
                     RoundedRectangle(cornerRadius: 12)
-                        .stroke(Color.green, lineWidth: 2)
+                        .stroke(Color.yellow, lineWidth: 2)
                         .frame(width: 54, height: 54)
-                        .shadow(color: Color.green.opacity(0.7), radius: 5)
+                        .shadow(color: Color.yellow.opacity(0.7), radius: 5)
                     Circle()
                         .fill(Color.green)
                         .frame(width: 11, height: 11)

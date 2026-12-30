@@ -161,8 +161,8 @@ class LCAppModel: ObservableObject, Hashable {
     }
 
     /// V95: 容器界面显示名——备注名优先，清空恢复原名。
-    /// 只给容器界面用，启动/JIT/多任务仍认原名 displayName，
-    /// 改备注不影响客人启动与窗口匹配。
+    /// 容器界面与运行中窗口标题用它；JIT attach 仍认原名
+    /// displayName，改备注不影响客人启动。
     public var containerDisplayName: String {
         let remark = uiRemark.trimmingCharacters(
             in: .whitespacesAndNewlines)
@@ -388,7 +388,7 @@ class LCAppModel: ObservableObject, Hashable {
             LCV22LogWrite("JIT 启动 \(appInfo.displayName())：脚本 \(resolvedJIT.name)，script-data \(resolvedJIT.base64.count) 字符", category: .jit)
             if multitask, #available(iOS 17.4, *) {
                 try await withCheckedThrowingContinuation { (continuation: CheckedContinuation<Void, Error>) in
-                    LCUtils.launchMultitaskGuestApp(appInfo.displayName()) { pidNumber, error in
+                    LCUtils.launchMultitaskGuestApp(containerDisplayName) { pidNumber, error in
                         if let error {
                             continuation.resume(throwing: error)
                             return
@@ -407,7 +407,7 @@ class LCAppModel: ObservableObject, Hashable {
                 await delegate?.jitLaunch(withScript: resolvedJIT.base64, appName: self.appInfo.displayName(), classicMode: classicMode)
             }
         } else if multitask, #available(iOS 16.0, *) {
-            try await LCUtils.launchMultitaskGuestApp(appInfo.displayName())
+            try await LCUtils.launchMultitaskGuestApp(containerDisplayName)
         } else {
             if #available(iOS 26.0, *), FileManager.default.fileExists(atPath: "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE") {
                 let fileContents = "\(appInfo.bundlePath()!)/Frameworks/MetalANGLE.framework/MetalANGLE".data(using: .utf8)
