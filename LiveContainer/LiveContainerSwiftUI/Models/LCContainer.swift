@@ -180,6 +180,66 @@ class LCContainer : ObservableObject, Hashable {
     }
 }
 
+
+/// V94: 多开真隔离。钥匙串组以前只在同一个应用条目内
+/// 分配，同一个软件单独装多份（多开）时各份互不知道，
+/// 会撞到同一组共用钥匙串，登录就串了。分配和修复都
+/// 按 Bundle ID 全局扫描所有容器，保证同软件每份容器
+/// 一组、互不共用。
+enum LCKeychainGroupAllocator {
+    struct Entry {
+        let folder: String
+        let appID: String
+        let group: Int
+    }
+
+    static func scan() -> [Entry] {
+        var out: [Entry] = []
+        for base in [LCPath.dataPath, LCPath.lcGroupDataPath] {
+            guard let subs = try? FileManager.default
+                .contentsOfDirectory(at: base, includingPropertiesForKeys: nil)
+            else { continue }
+            for sub in subs {
+                let plist = sub.appendingPathComponent("LCContainerInfo.plist")
+                guard let dict = NSDictionary(contentsOf: plist) as? [String: Any],
+                      let appID = dict["appIdentifier"] as? String
+                else { continue }
+                out.append(Entry(folder: sub.lastPathComponent,
+                                 appID: appID,
+                                 group: dict["keychainGroupId"] as? Int ?? -1))
+            }
+        }
+        return out
+    }
+
+    /// 同 Bundle ID 全局没被占用的组；占满返回 nil。
+    static func freeGroup(bundleID: String, excludingFolder: String? = nil) -> Int? {
+        let used = Set(scan()
+            .filter { $0.appID == bundleID && $0.folder != excludingFolder }
+            .map { $0.group })
+        return (0..<SharedModel.keychainAccessGroupCount)
+            .first { !used.contains($0) }
+    }
+
+    /// 容器组缺失（-1）或与同软件其它容器撞组时，换一个
+    /// 全局空组并写回。撞组时先启动的那份换组（旧共用
+    /// 登录留在另一份），之后每份各登各的、真隔离。
+    static func ensureUnique(container: LCContainer, bundleID: String) {
+        let current = container.keychainGroupId
+        let clash = scan().contains {
+            $0.appID == bundleID
+                && $0.folder != container.folderName
+                && $0.group == current
+        }
+        if current >= 0 && !clash { return }
+        guard let free = freeGroup(bundleID: bundleID,
+                                   excludingFolder: container.folderName)
+        else { return }
+        container.makeLCContainerInfoPlist(appIdentifier: bundleID,
+                                           keychainGroupId: free)
+    }
+}
+
 extension LCAppInfo {
     var containers : [LCContainer] {
         get {
@@ -202,7 +262,7 @@ extension LCAppInfo {
             return dictArr.map{ dict in
                 let ans = LCContainer(infoDict: dict, isShared: isShared)
                 if upgrade {
-                    ans.makeLCContainerInfoPlist(appIdentifier: bundleIdentifier()!, keychainGroupId: 0)
+                    ans.makeLCContainerInfoPlist(appIdentifier: bundleIdentifier()!, keychainGroupId: LCKeychainGroupAllocator.freeGroup(bundleID: bundleIdentifier()!, excludingFolder: ans.folderName) ?? 0)
                 }
                 return ans
             }

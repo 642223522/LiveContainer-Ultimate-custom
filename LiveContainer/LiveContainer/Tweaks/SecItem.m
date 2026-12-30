@@ -24,15 +24,77 @@ OSStatus (*orig_SecKeyGeneratePair)(CFDictionaryRef query, SecKeyRef *publicKey,
 #pragma clang diagnostic pop
 NSString* accessGroup = nil;
 NSString* containerId = nil;
+// V94: 多开真隔离兜底。签名里没有 shared 访问组权限时，
+// 以前直接放弃钩子，所有多开共用宿主默认钥匙串组，
+// 登录全串成一个。现在不放弃：条目按容器命名空间
+// （alis=容器 + service/account/server 加容器前缀），
+// 没权限也各份隔离。
+static BOOL useAccessGroup = YES;
+static BOOL namespaceItems = NO;
+static NSString* namespacePrefix = nil;
+
+static void applyIsolation(NSMutableDictionary* dict, BOOL isKey) {
+    if(useAccessGroup) {
+        dict[(__bridge id)kSecAttrAccessGroup] = accessGroup;
+        return;
+    }
+    if(!namespaceItems) {
+        return;
+    }
+    [dict removeObjectForKey:(__bridge id)kSecAttrAccessGroup];
+    if(isKey) {
+        id label = dict[(__bridge id)kSecAttrLabel];
+        if([label isKindOfClass:NSString.class] &&
+           ![label hasPrefix:namespacePrefix]) {
+            dict[(__bridge id)kSecAttrLabel] =
+                [namespacePrefix stringByAppendingString:label];
+        }
+        return;
+    }
+    dict[@"alis"] = containerId;
+    for(id key in @[(__bridge id)kSecAttrService,
+                    (__bridge id)kSecAttrAccount,
+                    (__bridge id)kSecAttrServer]) {
+        id value = dict[key];
+        if([value isKindOfClass:NSString.class] &&
+           ![value hasPrefix:namespacePrefix]) {
+            dict[key] = [namespacePrefix stringByAppendingString:value];
+        }
+    }
+}
+
+static id stripNamespace(id obj) {
+    if([obj isKindOfClass:NSDictionary.class]) {
+        NSMutableDictionary* copy = ((NSDictionary*)obj).mutableCopy;
+        for(id key in @[(__bridge id)kSecAttrService,
+                        (__bridge id)kSecAttrAccount,
+                        (__bridge id)kSecAttrServer]) {
+            id value = copy[key];
+            if([value isKindOfClass:NSString.class] &&
+               [value hasPrefix:namespacePrefix]) {
+                copy[key] = [value substringFromIndex:namespacePrefix.length];
+            }
+        }
+        return copy;
+    }
+    if([obj isKindOfClass:NSArray.class]) {
+        NSMutableArray* copy = [NSMutableArray array];
+        for(id item in (NSArray*)obj) {
+            [copy addObject:stripNamespace(item)];
+        }
+        return copy;
+    }
+    return obj;
+}
 
 OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
     NSMutableDictionary *attributesCopy = ((__bridge NSDictionary *)attributes).mutableCopy;
-    attributesCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
+    applyIsolation(attributesCopy, NO);
     // for keychain deletion in LCUI
     attributesCopy[@"alis"] = containerId;
-    
+
     OSStatus status = orig_SecItemAdd((__bridge CFDictionaryRef)attributesCopy, result);
-    if(status == errSecParam) {
+    if(status == errSecParam && useAccessGroup) {
         return orig_SecItemAdd(attributes, result);
     }
     
@@ -41,26 +103,33 @@ OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
 
 OSStatus new_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
-    queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
+    applyIsolation(queryCopy, NO);
     OSStatus status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)queryCopy, result);
-    if(status == errSecParam) {
+    if(status == errSecParam && useAccessGroup) {
         // if this search don't support kSecAttrAccessGroup, we just use the original search
         return orig_SecItemCopyMatching(query, result);
     }
-    
+    if(status == errSecSuccess && namespaceItems && result && *result) {
+        id stripped = stripNamespace((__bridge id)*result);
+        if(stripped != (__bridge id)*result) {
+            CFRelease(*result);
+            *result = (__bridge_retained CFTypeRef)stripped;
+        }
+    }
+
     return status;
 }
 
 OSStatus new_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate) {
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
-    queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
-    
+    applyIsolation(queryCopy, NO);
+
     NSMutableDictionary *attrCopy = ((__bridge NSDictionary *)attributesToUpdate).mutableCopy;
-    attrCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
+    applyIsolation(attrCopy, NO);
 
     OSStatus status = orig_SecItemUpdate((__bridge CFDictionaryRef)queryCopy, (__bridge CFDictionaryRef)attrCopy);
 
-    if(status == errSecParam) {
+    if(status == errSecParam && useAccessGroup) {
         return orig_SecItemUpdate(query, attributesToUpdate);
     }
     
@@ -69,9 +138,9 @@ OSStatus new_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUp
 
 OSStatus new_SecItemDelete(CFDictionaryRef query){
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
-    queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
+    applyIsolation(queryCopy, NO);
     OSStatus status = orig_SecItemDelete((__bridge CFDictionaryRef)queryCopy);
-    if(status == errSecParam) {
+    if(status == errSecParam && useAccessGroup) {
         return orig_SecItemDelete(query);
     }
     
@@ -80,9 +149,9 @@ OSStatus new_SecItemDelete(CFDictionaryRef query){
 
 SecKeyRef new_SecKeyCreateRandomKey(CFDictionaryRef parameters, CFErrorRef *error) {
     NSMutableDictionary *paramsCopy = ((__bridge NSDictionary *)parameters).mutableCopy;
-    paramsCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
+    applyIsolation(paramsCopy, YES);
     SecKeyRef key = orig_SecKeyCreateRandomKey((__bridge CFDictionaryRef)paramsCopy, error);
-    if(!key && error && *error) {
+    if(!key && error && *error && useAccessGroup) {
         CFRelease(*error);
         *error = NULL;
         key = orig_SecKeyCreateRandomKey(parameters, error);
@@ -93,9 +162,9 @@ SecKeyRef new_SecKeyCreateRandomKey(CFDictionaryRef parameters, CFErrorRef *erro
 
 SecKeyRef new_SecKeyCreateWithData(CFDataRef keyData, CFDictionaryRef parameters, CFErrorRef *error) {
     NSMutableDictionary *paramsCopy = ((__bridge NSDictionary *)parameters).mutableCopy;
-    paramsCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
+    applyIsolation(paramsCopy, YES);
     SecKeyRef key = orig_SecKeyCreateWithData(keyData, (__bridge CFDictionaryRef)paramsCopy, error);
-    if(!key && error && *error) {
+    if(!key && error && *error && useAccessGroup) {
         CFRelease(*error);
         *error = NULL;
         key = orig_SecKeyCreateWithData(keyData, parameters, error);
@@ -106,9 +175,9 @@ SecKeyRef new_SecKeyCreateWithData(CFDataRef keyData, CFDictionaryRef parameters
 
 OSStatus new_SecKeyGeneratePair(CFDictionaryRef parameters, SecKeyRef *publicKey, SecKeyRef *privateKey) {
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)parameters).mutableCopy;
-    queryCopy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
+    applyIsolation(queryCopy, YES);
     OSStatus status = orig_SecKeyGeneratePair((__bridge CFDictionaryRef)queryCopy, publicKey, privateKey);
-    if(status == errSecParam) {
+    if(status == errSecParam && useAccessGroup) {
         return orig_SecKeyGeneratePair(parameters, publicKey, privateKey);
     }
     
@@ -120,6 +189,16 @@ void SecItemGuestHooksInit(void)  {
     containerId = [NSString stringWithUTF8String:getenv("HOME")].lastPathComponent;
     NSDictionary* infoDict = [NSUserDefaults guestContainerInfo];
     int keychainGroupId = [infoDict[@"keychainGroupId"] intValue];
+    if(!infoDict[@"keychainGroupId"] || keychainGroupId < 0) {
+        // V94: 组缺失以前落到 0/-1，所有多开共用一组。
+        // 按容器文件夹名稳定派生一组（宿主启动前也会修）。
+        uint32_t hash = 2166136261u;
+        for(NSUInteger i = 0; i < containerId.length; i++) {
+            hash ^= [containerId characterAtIndex:i];
+            hash *= 16777619u;
+        }
+        keychainGroupId = 1 + (int)(hash % 127);
+    }
     NSString* groupId = [LCSharedUtils teamIdentifier];
     if(keychainGroupId == 0) {
         accessGroup = [NSString stringWithFormat:@"%@.com.kdt.livecontainer.shared", groupId];
@@ -138,8 +217,12 @@ void SecItemGuestHooksInit(void)  {
     
     OSStatus status = SecItemCopyMatching((__bridge CFDictionaryRef)query, NULL);
     if(status == errSecMissingEntitlement) {
-        NSLog(@"[LC] failed to access keychain access group %@", accessGroup);
-        return;
+        // V94: 不放弃钩子。没组权限就按容器命名空间隔离，
+        // 多开不串号（旧共用条目读不到，各份重登一次）。
+        NSLog(@"[LC] keychain access group %@ unavailable, namespace isolation for container %@", accessGroup, containerId);
+        useAccessGroup = NO;
+        namespaceItems = YES;
+        namespacePrefix = [NSString stringWithFormat:@"LCISO:%@:", containerId];
     }
     
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemAdd, new_SecItemAdd, nil);

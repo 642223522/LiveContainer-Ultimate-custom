@@ -529,14 +529,8 @@ struct LCAppSettingsView: View {
         sharedModel.appDataFolderNames.append(newName)
         let newContainer = LCContainer(folderName: newName, name: displayName, isShared: model.uiIsShared)
         // assign keychain group
-        var keychainGroupSet : Set<Int> = Set(minimumCapacity: 3)
-        for i in 0..<SharedModel.keychainAccessGroupCount {
-            keychainGroupSet.insert(i)
-        }
-        for container in model.uiContainers {
-            keychainGroupSet.remove(container.keychainGroupId)
-        }
-        guard let freeKeyChainGroup = keychainGroupSet.randomElement() else {
+        // V94: 按 Bundle ID 全局分配，多开各份不撞组。
+        guard let freeKeyChainGroup = LCKeychainGroupAllocator.freeGroup(bundleID: appInfo.bundleIdentifier()!) else {
             errorInfo = "lc.container.notEnoughKeychainGroup".loc
             errorShow = true
             return
@@ -594,14 +588,8 @@ struct LCAppSettingsView: View {
                 // it's an empty folder, we assign a new keychain group to it.
                 container = LCContainer(infoDict: ["folderName": url.lastPathComponent, "name": url.lastPathComponent, "bookmarkData": bookmark], isShared: false)
                 // assign keychain group
-                var keychainGroupSet : Set<Int> = Set(minimumCapacity: 3)
-                for i in 0..<SharedModel.keychainAccessGroupCount {
-                    keychainGroupSet.insert(i)
-                }
-                for container in model.uiContainers {
-                    keychainGroupSet.remove(container.keychainGroupId)
-                }
-                guard let freeKeyChainGroup = keychainGroupSet.randomElement() else {
+                // V94: 按 Bundle ID 全局分配，多开各份不撞组。
+                guard let freeKeyChainGroup = LCKeychainGroupAllocator.freeGroup(bundleID: appInfo.bundleIdentifier()!) else {
                     errorInfo = "lc.container.notEnoughKeychainGroup".loc
                     errorShow = true
                     return
@@ -839,6 +827,8 @@ extension LCAppSettingsView : LCContainerViewDelegate {
     }
     
     func saveContainer(container: LCContainer) {
+        // V94: 先修组再写，别把 -1（所有多开共用）写回去。
+        LCKeychainGroupAllocator.ensureUnique(container: container, bundleID: appInfo.bundleIdentifier()!)
         container.makeLCContainerInfoPlist(appIdentifier: appInfo.bundleIdentifier()!, keychainGroupId: container.keychainGroupId)
         appInfo.containers = model.uiContainers
         model.objectWillChange.send()
@@ -879,14 +869,8 @@ extension LCAppSettingsView : LCSelectContainerViewDelegate {
             newContainer.loadName()
             if newContainer.keychainGroupId == -1 {
                 // assign keychain group for old containers
-                var keychainGroupSet : Set<Int> = Set(minimumCapacity: SharedModel.keychainAccessGroupCount)
-                for i in 0..<SharedModel.keychainAccessGroupCount {
-                    keychainGroupSet.insert(i)
-                }
-                for container in model.uiContainers {
-                    keychainGroupSet.remove(container.keychainGroupId)
-                }
-                guard let freeKeyChainGroup = keychainGroupSet.randomElement() else {
+                // V94: 按 Bundle ID 全局分配，多开各份不撞组。
+                guard let freeKeyChainGroup = LCKeychainGroupAllocator.freeGroup(bundleID: appInfo.bundleIdentifier()!) else {
                     errorInfo = "lc.container.notEnoughKeychainGroup".loc
                     errorShow = true
                     return

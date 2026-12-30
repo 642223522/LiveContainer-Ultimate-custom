@@ -243,7 +243,7 @@ class LCAppModel: ObservableObject, Hashable {
                 uiSelectedContainer = newContainer;
             }
             appInfo.containers = uiContainers;
-            newContainer.makeLCContainerInfoPlist(appIdentifier: appInfo.bundleIdentifier()!, keychainGroupId: Int.random(in: 0..<SharedModel.keychainAccessGroupCount))
+            newContainer.makeLCContainerInfoPlist(appIdentifier: appInfo.bundleIdentifier()!, keychainGroupId: LCKeychainGroupAllocator.freeGroup(bundleID: appInfo.bundleIdentifier()!, excludingFolder: newName) ?? 0)
             appInfo.dataUUID = newName
             uiDefaultDataFolder = newName
         }
@@ -251,6 +251,17 @@ class LCAppModel: ObservableObject, Hashable {
             uiSelectedContainer = uiContainers.first { $0.folderName == containerFolderName } ?? uiSelectedContainer
         }
         let currentDataFolder = containerFolderName ?? uiSelectedContainer?.folderName
+        // V94: 启动前修钥匙串组——缺失或与同软件其它多开
+        // 撞组就换全局空组，每份单独隔离。
+        if let currentDataFolder, let bundleID = appInfo.bundleIdentifier() {
+            if let target = uiContainers.first(where: { $0.folderName == currentDataFolder }) {
+                LCKeychainGroupAllocator.ensureUnique(container: target, bundleID: bundleID)
+            } else {
+                let target = LCContainer(folderName: currentDataFolder, name: currentDataFolder, isShared: uiIsShared)
+                target.loadName()
+                LCKeychainGroupAllocator.ensureUnique(container: target, bundleID: bundleID)
+            }
+        }
         
         let classicMode = appInfo.defaultClassicMode
         let multitask = classicMode == 0 ? (multitask ?? shouldLaunchInMultitaskMode) : false
