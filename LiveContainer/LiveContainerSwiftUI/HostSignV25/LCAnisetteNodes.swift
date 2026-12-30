@@ -13,10 +13,16 @@ struct LCAnisetteNode: Identifiable, Codable, Equatable {
     /// 登录票据（-80046），默认不选、只能手动固定；ani.sidestore.io
     /// 家族即此类（此前 503 根源），标清不当默认。
     var library: String = "mac"
-    var autoEligible: Bool { library != "android" }
-    enum CodingKeys: String, CodingKey { case name, url, isCustom, library }
-    init(name: String, url: String, isCustom: Bool, library: String = "mac") {
-        self.name = name; self.url = url; self.isCustom = isCustom; self.library = library
+    /// V89: 国内直连（不用开 VPN 就能连上）。直连节点即使
+    /// 是 Android ADI 也进自动候选排最后兜底：不开 VPN 时
+    /// Mac 节点全超时，自动落到直连节点，不用手动固定。
+    var direct: Bool = false
+    var autoEligible: Bool { library != "android" || direct }
+    enum CodingKeys: String, CodingKey { case name, url, isCustom, library, direct }
+    init(name: String, url: String, isCustom: Bool, library: String = "mac",
+         direct: Bool = false) {
+        self.name = name; self.url = url; self.isCustom = isCustom
+        self.library = library; self.direct = direct
     }
     init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
@@ -24,33 +30,43 @@ struct LCAnisetteNode: Identifiable, Codable, Equatable {
         url = try c.decode(String.self, forKey: .url)
         isCustom = try c.decode(Bool.self, forKey: .isCustom)
         library = try c.decodeIfPresent(String.self, forKey: .library) ?? "custom"
+        direct = try c.decodeIfPresent(Bool.self, forKey: .direct) ?? false
     }
     var libraryLabel: String {
+        let base: String
         switch library {
-        case "mac": return "Mac ADI"
-        case "newerMac": return "Mac ADI（新）"
-        case "windows": return "Windows ADI"
-        case "pool": return "lillq 池"
-        case "android": return "Android ADI · 默认不选"
-        default: return "自定义"
+        case "mac": base = "Mac ADI"
+        case "newerMac": base = "Mac ADI（新）"
+        case "windows": base = "Windows ADI"
+        case "pool": base = "lillq 池"
+        case "android": base = direct ? "Android ADI · 自动兜底" : "Android ADI · 默认不选"
+        default: base = "自定义"
         }
+        return direct ? "国内直连 · \(base)" : base
     }
 
     /// 公开清单全收（V40）：servers.sidestore.io/servers.json 22 个
     /// （2026-12-27 拉取）+ SideInstaller extras（iLoader/iLoader 2/
     /// StikStore×2，jkcoxson/lillq 与清单重合去重）= 26 个。
+    /// V89 加内置直连：StikStore 原站 ani.stikstore.app（Mac ADI，
+    /// 2026-12-30 实测 client_info 活，国内教程推荐）+ SteX
+    /// ani.xu30.top 标国内直连进自动兜底（服务器在国内、不用
+    /// 开 VPN 直连，公开实测登录成功）= 27 个。
     /// 顺序即自动优先序：iLoader → jkcoxson → 其余 Mac → lillq →
-    /// Windows → Android（默认不选排最后）。Gnoix 官方节点不在内。
+    /// Windows → 国内直连兜底 → Android（默认不选排最后）。
+    /// Gnoix 官方节点不在内。
     static let builtIns: [LCAnisetteNode] = [
         .init(name: "iLoader", url: "https://ani.iloader.app", isCustom: false, library: "mac"),
         .init(name: "jkcoxson", url: "https://mac-ani.jkcoxson.com", isCustom: false, library: "newerMac"),
         .init(name: "iLoader 2", url: "https://ani2.iloader.app", isCustom: false, library: "mac"),
         .init(name: "StikStore", url: "https://ani3.stikstore.app", isCustom: false, library: "mac"),
         .init(name: "StikStore 2", url: "https://ani2.stikstore.app", isCustom: false, library: "mac"),
+        .init(name: "StikStore 原站", url: "https://ani.stikstore.app", isCustom: false, library: "mac"),
         .init(name: "SideStore (New)", url: "https://new.ani.sidestore.io", isCustom: false, library: "mac"),
         .init(name: "jkcoxson 2", url: "https://ani.jkcoxson.com", isCustom: false, library: "newerMac"),
         .init(name: "Lill q", url: "https://anisette.lillq.me", isCustom: false, library: "pool"),
         .init(name: "SideStore (Windows ADI)", url: "https://win.ani.sidestore.io", isCustom: false, library: "windows"),
+        .init(name: "SteX（国内直连）", url: "https://ani.xu30.top", isCustom: false, library: "android", direct: true),
         .init(name: "SideStore", url: "https://ani.sidestore.io", isCustom: false, library: "android"),
         .init(name: "SideStore (.app)", url: "https://ani.sidestore.app", isCustom: false, library: "android"),
         .init(name: "SideStore (.zip)", url: "https://ani.sidestore.zip", isCustom: false, library: "android"),
@@ -58,7 +74,6 @@ struct LCAnisetteNode: Identifiable, Codable, Equatable {
         .init(name: "nythepegasus", url: "https://ani.npeg.us", isCustom: false, library: "android"),
         .init(name: "Macley", url: "http://5.249.163.88:6969", isCustom: false, library: "android"),
         .init(name: "WE. Studio", url: "https://anisette.wedotstud.io", isCustom: false, library: "android"),
-        .init(name: "SteX", url: "https://ani.xu30.top", isCustom: false, library: "android"),
         .init(name: "owoellen", url: "https://ani.owoellen.rocks", isCustom: false, library: "android"),
         .init(name: "iDH Server", url: "https://ani.idevicehacked.com", isCustom: false, library: "android"),
         .init(name: "neoarz", url: "https://ani.neoarz.com", isCustom: false, library: "android"),

@@ -1279,6 +1279,11 @@ private final class LCSwitcherPassthroughView: UIView {
 // 不了任何东西。窗口层 hitTest 只认两条边缘条，其余返回
 // nil，触摸才真正落到下面的主窗口。
 private final class LCSwitcherPassthroughWindow: UIWindow {
+    // V89: 边缘条悬浮窗永不做 key window。回前台时系统会把
+    // 最高层窗口扶成 key，状态栏外观就跟悬浮窗根 VC 走，
+    // 时间/电量/信号消失（或变白看不见）；首次进正常、切
+    // 后台再进就没了，就是它。key 只归主窗口。
+    override var canBecomeKey: Bool { false }
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
         guard let root = rootViewController?.view else { return nil }
         let p = convert(point, to: root)
@@ -1289,13 +1294,36 @@ private final class LCSwitcherPassthroughWindow: UIWindow {
     }
 }
 
+// V89: 边缘条根 VC 明确不藏状态栏、样式跟随系统，
+// 万一它被系统扶成 key，时间/电量/信号也不会消失。
+private final class LCSwitcherEdgeRootViewController: UIViewController {
+    override var prefersStatusBarHidden: Bool { false }
+    override var preferredStatusBarStyle: UIStatusBarStyle { .default }
+}
+
 final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
     static let shared = LCSwitcherEdgeSummoner()
     private var window: UIWindow?
     private var triggered = false
+    private var foregroundObserver: NSObjectProtocol?
 
     func install() {
         guard ProcessInfo.processInfo.environment["LC_BUILTIN_LCSWITCHER"] == "1" else { return }
+        // V89: 回前台把 key 还给主窗口。两个悬浮窗（咱们
+        // 边缘条 alert-1、LCSwitcher overlay statusBar 层）
+        // 谁在回前台时抢到 key，状态栏外观就跟谁走——真机
+        // 首次进有时间电量、切后台再进就没了。只在 key
+        // 不是普通层主窗口时夺回，客人全屏/抽屉搜索不受影响。
+        if foregroundObserver == nil {
+            foregroundObserver = NotificationCenter.default.addObserver(
+                forName: UIApplication.didBecomeActiveNotification,
+                object: nil, queue: .main) { [weak self] _ in
+                // 等系统先把 key 安排完再夺回
+                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                    self?.restoreMainKeyWindow()
+                }
+            }
+        }
         guard window == nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.installNow()
@@ -1315,7 +1343,7 @@ final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
         let win = LCSwitcherPassthroughWindow(windowScene: scene)
         win.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue - 1)
         win.backgroundColor = .clear
-        let root = UIViewController()
+        let root = LCSwitcherEdgeRootViewController()
         root.view = LCSwitcherPassthroughView(frame: win.bounds)
         root.view.backgroundColor = .clear
         win.rootViewController = root
@@ -1344,8 +1372,26 @@ final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
         }
         // 根视图只让两条边缘条命中，其余透传给下面窗口
         root.view.isUserInteractionEnabled = true
+        restoreMainKeyWindow()
         enforceEdgeSwipeStyle()
         NSLog("[缝合怪] LCSwitcher 左右边缘手势已安装（无液态边框）")
+    }
+
+    /// V89: key 被悬浮窗（非普通层）占着时还给主窗口，
+    /// 并刷新状态栏外观，时间/电量/信号回来。
+    private func restoreMainKeyWindow() {
+        guard let scene = window?.windowScene
+            ?? UIApplication.shared.connectedScenes
+                .compactMap({ $0 as? UIWindowScene }).first else { return }
+        guard let main = scene.windows.first(where: {
+            $0.windowLevel == .normal && !$0.isHidden && $0 !== window
+        }) else { return }
+        if let key = scene.keyWindow, key !== main,
+           key.windowLevel != .normal {
+            main.makeKey()
+            NSLog("[缝合怪] 状态栏：key 从悬浮窗还给主窗口")
+        }
+        main.rootViewController?.setNeedsStatusBarAppearanceUpdate()
     }
 
     @objc private func handleEdgePan(_ gesture: UIPanGestureRecognizer) {

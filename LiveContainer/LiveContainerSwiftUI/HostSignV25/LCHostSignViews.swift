@@ -151,14 +151,8 @@ struct LCHostSignView: View {
                         Text("需先登录").font(.subheadline).foregroundColor(.secondary)
                     }
                 }
-            }
-            // V70：快捷指令与定时自动刷新入口。
-            LCAutoRefreshSectionView()
-            // V64：App Group 注入开关已删（用户定），ID 签名保留。
-            // V45：免 JIT 模式块从设置页移入 ID 块，证书自动同步。
-            LCJITLessSectionView()
-            // V41：节点列表收进二级菜单，ID 页只留当前节点一行入口。
-            Section {
+                // V89: 节点入口放证书下面、快捷指令上面（用户定），
+                // 不再沉在页底；未登录也能进（登录前先选直连节点）。
                 NavigationLink {
                     LCAnisetteNodeListView()
                 } label: {
@@ -171,6 +165,11 @@ struct LCHostSignView: View {
                     }
                 }
             }
+            // V70：快捷指令与定时自动刷新入口。
+            LCAutoRefreshSectionView()
+            // V64：App Group 注入开关已删（用户定），ID 签名保留。
+            // V45：免 JIT 模式块从设置页移入 ID 块，证书自动同步。
+            LCJITLessSectionView()
         }
         .navigationTitle("Apple ID")
         .navigationBarTitleDisplayMode(.inline)
@@ -350,7 +349,7 @@ struct LCHostSignView: View {
 
 }
 
-/// V41 二级菜单：26 个内置节点 + 自定义，点进来才展开并检测健康。
+/// V41 二级菜单：27 个内置节点（含国内直连兜底）+ 自定义，点进来才展开并检测健康。
 struct LCAnisetteNodeListView: View {
     @ObservedObject private var pool = LCAnisetteNodePool.shared
     @State private var customName = ""
@@ -417,7 +416,7 @@ struct LCAnisetteNodeListView: View {
         } header: {
             Text("Anisette 节点")
         } footer: {
-            Text("点一行固定该节点；Android ADI 节点默认不选。自定义节点左滑删除。")
+            Text("点一行固定该节点；国内直连节点不用开 VPN，自动模式排最后兜底；其余 Android ADI 节点默认不选。自定义节点左滑删除。")
         }
         }
         .task { await pool.checkHealth() }
