@@ -127,11 +127,7 @@ struct LCSettingsView: View {
                             Label("lc.settings.storageManagement".loc, systemImage: "internaldrive")
                         }
                     }
-                    NavigationLink {
-                        LCDataManagementView()
-                    } label: {
-                        Label("lc.settings.dataManagement".loc, systemImage: "folder")
-                    }
+                    // V93: 資料管理入口删（用户定）。
                 } header: {
                     Text(LCV23T("缝合怪","縫合怪","Fengheguai"))
                 }
