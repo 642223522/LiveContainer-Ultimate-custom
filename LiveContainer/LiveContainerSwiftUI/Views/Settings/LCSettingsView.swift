@@ -96,41 +96,20 @@ struct LCSettingsView: View {
     var body: some View {
         NavigationView {
             Form {
-                if let gid = LCSharedUtils.appGroupID(), gid != "Unknown" {
-                    Section{
+                // V86: 多个 LiveContainer 入口删（用户定）；副容器
+                // 的免 JIT 诊断入口保留，不连带删功能。
+                if sharedModel.multiLCStatus == 2 {
+                    Section {
                         NavigationLink {
-                            LCMultiLCManagementView()
+                            LCJITLessDiagnoseView()
                         } label: {
-                            if sharedModel.multiLCStatus == 0 {
-                                Label("lc.settings.multiLC".loc, systemImage: "square.stack.3d.up")
-                            } else if sharedModel.multiLCStatus == 2 {
-                                Label("lc.settings.multiLCIsSecond".loc, systemImage: "square.stack.3d.up")
-                            }
-                            
+                            Label("lc.settings.jitlessDiagnose".loc, systemImage: "stethoscope")
                         }
-                        .disabled(sharedModel.multiLCStatus == 2)
-                        
-                        if(sharedModel.multiLCStatus == 2) {
-                            NavigationLink {
-                                LCJITLessDiagnoseView()
-                            } label: {
-                                Label("lc.settings.jitlessDiagnose".loc, systemImage: "stethoscope")
-                            }
-                        }
-                    } footer: {
-                        Text(descText("lc.settings.multiLCDesc".loc))
                     }
                 }
                 
                 Section {
-                    // LC 3.8.18: customizable startup tab.
-                    Picker(selection: $sharedModel.startupTab) {
-                        Label("lc.tabView.apps".loc, systemImage: "square.stack.3d.up.fill").tag(LCTabIdentifier.apps)
-                        Label(LCV23T("证书","證書","Certificates"), systemImage: "checkmark.seal.fill").tag(LCTabIdentifier.certSign)
-                        Label("lc.tabView.settings".loc, systemImage: "gearshape.fill").tag(LCTabIdentifier.settings)
-                    } label: {
-                        Label(LCV23T("默认启动页","預設啟動頁","Default Launch Tab"), systemImage: "rectangle.on.rectangle")
-                    }
+                    // V86: 预设启动页删（用户定），启动恒进容器页。
                     NavigationLink { LCV22LanguageView() } label: { Label(LCV23T("语言设置","語言設定","Language"), systemImage: "globe") }
                     NavigationLink { LCV22WallpaperSettingsView() } label: { Label(LCV23T("容器壁纸","容器桌布","Container Wallpaper"), systemImage: "photo") }
                     NavigationLink { LCV22GitHubSettingsView() } label: { Label(LCV23T("GitHub 令牌与额度","GitHub 權杖與額度","GitHub Token & Quota"), systemImage: "key.fill") }

@@ -110,7 +110,14 @@ struct LCHostSignView: View {
                 }
             }
             // V42：开发者门户与权限两个二级入口分开（照 SideInstaller）。
+            // V86: 刷新记录从门户里拿出来，放门户上面（本地记录，
+            // 未登录也能看）。
             Section {
+                NavigationLink {
+                    LCRefreshHistoryView()
+                } label: {
+                    Label("刷新记录", systemImage: "clock.arrow.circlepath")
+                }
                 if sign.isLoggedIn {
                     NavigationLink {
                         LCDeveloperPortalView(model: portalModel)
@@ -806,13 +813,6 @@ struct LCDeveloperPortalView: View {
         let inUseSerial = LCCurrentCertInfo().serial
         return List {
             LCDevTeamHeader(model: model)
-            Section {
-                NavigationLink {
-                    LCRefreshHistoryView()
-                } label: {
-                    Label("刷新记录", systemImage: "clock.arrow.circlepath")
-                }
-            }
             // V47: 门户已签应用（团队 App IDs + 描述文件到期）
             // 从 ID 页移到开发者门户，左滑删 App ID（确认后果）；
             // 描述文件在下方一节也可删。

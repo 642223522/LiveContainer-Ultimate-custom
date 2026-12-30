@@ -65,11 +65,8 @@ class SharedModel: ObservableObject {
     @Published var tabBadges: [LCTabIdentifier: String] = [:]
 
     static func loadStartupTab() -> LCTabIdentifier {
-        switch UserDefaults.standard.string(forKey: "LCStartupTab") {
-        case "certSign": return .certSign
-        case "settings": return .settings
-        default: return .apps
-        }
+        // V86: 预设启动页已删，旧设置不生效，恒进容器页。
+        return .apps
     }
 
     @discardableResult
