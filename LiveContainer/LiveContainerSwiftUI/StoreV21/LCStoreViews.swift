@@ -525,12 +525,55 @@ struct LCStoreAppDetailView: View {
                 }
             }
             Spacer()
-            Button("下载") {
-                Task { await downloadOnly(asset: asset, version: v) }
+            // V88: 正在下载的附件行就地显示进度条+百分比+大小，
+            // 不用滚到详情底部才看得到。
+            if downloader.isDownloading,
+               downloader.currentFileName == asset.name {
+                VStack(alignment: .trailing, spacing: 4) {
+                    downloadProgressBar
+                        .frame(width: 110)
+                    HStack(spacing: 6) {
+                        Text(downloadProgressText)
+                            .font(.caption2)
+                            .foregroundColor(.secondary)
+                        Button(LCStoreL10n("lc.store.cancel", "取消")) {
+                            downloader.cancel()
+                        }
+                        .font(.caption2)
+                    }
+                }
+            } else {
+                Button("下载") {
+                    Task { await downloadOnly(asset: asset, version: v) }
+                }
+                .buttonStyle(.bordered)
+                .disabled(working || downloader.isDownloading)
             }
-            .buttonStyle(.bordered)
-            .disabled(working || downloader.isDownloading)
         }
+    }
+
+    /// V88: 有总长显示确定进度条；总长未知显示不确定进度条，
+    /// 配合已下载大小，不再一直停在 0%。
+    @ViewBuilder
+    private var downloadProgressBar: some View {
+        if downloader.totalBytesExpected > 0 {
+            ProgressView(value: downloader.progress)
+        } else {
+            ProgressView()
+                .progressViewStyle(.linear)
+        }
+    }
+
+    private var downloadProgressText: String {
+        let done = ByteCountFormatter.string(
+            fromByteCount: downloader.bytesWritten, countStyle: .file)
+        if downloader.totalBytesExpected > 0 {
+            let total = ByteCountFormatter.string(
+                fromByteCount: downloader.totalBytesExpected,
+                countStyle: .file)
+            return "\(Int(downloader.progress * 100))% · \(done) / \(total)"
+        }
+        return "已下载 \(done)"
     }
 
     private func versionSubtitle(_ v: LCStoreVersion) -> String {
@@ -578,10 +621,10 @@ struct LCStoreAppDetailView: View {
     private var downloadBar: some View {
         VStack(spacing: 8) {
             if downloader.isDownloading {
-                ProgressView(value: downloader.progress)
+                downloadProgressBar
                 HStack {
                     Text(LCStoreL10n("lc.store.detail.downloading", "下载中…")
-                         + " \(Int(downloader.progress * 100))%")
+                         + " " + downloadProgressText)
                         .font(.caption)
                         .foregroundColor(.secondary)
                     Spacer()
@@ -632,7 +675,8 @@ struct LCStoreAppDetailView: View {
         defer { working = false }
         do {
             let fileURL = try await downloader.download(
-                from: asset.downloadURL, fileName: asset.name)
+                from: asset.downloadURL, fileName: asset.name,
+                expectedBytes: asset.size)
             try LCStoreViewModel.verifyChecksum(
                 fileURL: fileURL, expectedSHA256: asset.sha256)
             pendingDownloaded = (fileURL, asset, version)

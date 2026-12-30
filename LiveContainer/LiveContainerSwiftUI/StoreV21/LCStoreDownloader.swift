@@ -24,6 +24,12 @@ final class LCStoreDownloader: NSObject, ObservableObject {
 
     @Published private(set) var state: State = .idle
     @Published private(set) var progress: Double = 0   // 0...1，未知总长时保持 0
+    // V88: 源下载进度条——已下载/总大小/当前文件名，界面就地显示。
+    // 服务器不给总长时用源里标的大小兜底算百分比；都没有就只显示已下载量。
+    @Published private(set) var bytesWritten: Int64 = 0
+    @Published private(set) var totalBytesExpected: Int64 = -1  // -1 = 未知
+    @Published private(set) var currentFileName: String = ""
+    private var expectedBytesHint: Int64?
 
     private var task: URLSessionDownloadTask?
     private var continuation: CheckedContinuation<URL, Error>?
@@ -38,13 +44,18 @@ final class LCStoreDownloader: NSObject, ObservableObject {
     var isDownloading: Bool { state == .downloading }
 
     /// 下载到临时目录，返回文件 URL。调用方用完负责清理/移动。
-    func download(from url: URL, fileName: String) async throws -> URL {
+    func download(from url: URL, fileName: String,
+                  expectedBytes: Int64? = nil) async throws -> URL {
         guard !isDownloading else {
             throw LCStoreError.downloadFailed(
                 LCStoreL10n("lc.store.error.alreadyDownloading", "已有下载进行中"))
         }
         state = .downloading
         progress = 0
+        bytesWritten = 0
+        expectedBytesHint = (expectedBytes ?? 0) > 0 ? expectedBytes : nil
+        totalBytesExpected = expectedBytesHint ?? -1
+        currentFileName = fileName
         destinationFileName = fileName
 
         var request = URLRequest(url: url)
@@ -67,6 +78,10 @@ final class LCStoreDownloader: NSObject, ObservableObject {
         guard !isDownloading else { return }
         state = .idle
         progress = 0
+        bytesWritten = 0
+        totalBytesExpected = -1
+        currentFileName = ""
+        expectedBytesHint = nil
     }
 
     // MARK: - 收尾（统一在 MainActor 上）
@@ -78,6 +93,7 @@ final class LCStoreDownloader: NSObject, ObservableObject {
         switch result {
         case .success(let url):
             progress = 1
+            if totalBytesExpected > 0 { bytesWritten = totalBytesExpected }
             state = .finished(url)
             cont?.resume(returning: url)
         case .failure(let error):
@@ -98,10 +114,24 @@ extension LCStoreDownloader: URLSessionDownloadDelegate {
                                 didWriteData bytesWritten: Int64,
                                 totalBytesWritten: Int64,
                                 totalBytesExpectedToWrite: Int64) {
-        guard totalBytesExpectedToWrite > 0 else { return }
-        let fraction = Double(totalBytesWritten) / Double(totalBytesExpectedToWrite)
+        // V88: 不管服务器给不给总长都回报已下载量；总长优先服务器的，
+        // 没有就用源里标的大小兜底。节流：涨 128KB 才刷一次界面。
         Task { @MainActor in
-            self.progress = min(max(fraction, 0), 1)
+            guard self.isDownloading else { return }
+            let total = totalBytesExpectedToWrite > 0
+                ? totalBytesExpectedToWrite
+                : (self.expectedBytesHint ?? -1)
+            if totalBytesWritten - self.bytesWritten < 128 * 1024,
+               total == self.totalBytesExpected,
+               total <= 0 || totalBytesWritten < total {
+                return
+            }
+            self.bytesWritten = totalBytesWritten
+            self.totalBytesExpected = total
+            if total > 0 {
+                self.progress = min(max(Double(totalBytesWritten)
+                                        / Double(total), 0), 1)
+            }
         }
     }
 
