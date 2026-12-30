@@ -1306,23 +1306,49 @@ final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
     private var window: UIWindow?
     private var triggered = false
     private var foregroundObserver: NSObjectProtocol?
+    private var keyObserver: NSObjectProtocol?
+    private var keyWatchTimer: Timer?
 
     func install() {
         guard ProcessInfo.processInfo.environment["LC_BUILTIN_LCSWITCHER"] == "1" else { return }
         // V89: 回前台把 key 还给主窗口。两个悬浮窗（咱们
         // 边缘条 alert-1、LCSwitcher overlay statusBar 层）
         // 谁在回前台时抢到 key，状态栏外观就跟谁走——真机
-        // 首次进有时间电量、切后台再进就没了。只在 key
-        // 不是普通层主窗口时夺回，客人全屏/抽屉搜索不受影响。
+        // 首次进有时间电量、切后台再进就没了。
+        // V90: V89 只在回前台 0.3s 夺回一次，真机时有时无
+        // ——LCSwitcher 可能比 0.3s 更晚抢 key（它自己也
+        // 监听回前台），或用完抽屉关掉后 key 留在 overlay
+        // 不还。改三路兜底：①回前台多段检查（0.1/0.5/
+        // 1.5/3s）；②监听 didBecomeKey，LCSwitcher 窗口
+        // 一变 key、抽屉没开就夺回；③1s 巡检兜底抽屉关
+        // 闭后不还 key 的情况。只夺 LCSwitcher/边缘条窗，
+        // 控制台等自有弹窗的 key 不碰；抽屉开着不夺
+        // （搜索输入要用）。
         if foregroundObserver == nil {
             foregroundObserver = NotificationCenter.default.addObserver(
                 forName: UIApplication.didBecomeActiveNotification,
                 object: nil, queue: .main) { [weak self] _ in
-                // 等系统先把 key 安排完再夺回
-                DispatchQueue.main.asyncAfter(deadline: .now() + 0.3) {
+                for delay in [0.1, 0.5, 1.5, 3.0] {
+                    DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
+                        self?.restoreMainKeyWindow()
+                    }
+                }
+            }
+            keyObserver = NotificationCenter.default.addObserver(
+                forName: UIWindow.didBecomeKeyNotification,
+                object: nil, queue: .main) { [weak self] note in
+                guard let win = note.object as? UIWindow,
+                      self?.isSwitcherWindow(win) == true else { return }
+                DispatchQueue.main.async {
                     self?.restoreMainKeyWindow()
                 }
             }
+            let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
+                guard UIApplication.shared.applicationState == .active else { return }
+                self?.restoreMainKeyWindow()
+            }
+            RunLoop.main.add(timer, forMode: .common)
+            keyWatchTimer = timer
         }
         guard window == nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
@@ -1377,21 +1403,35 @@ final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
         NSLog("[缝合怪] LCSwitcher 左右边缘手势已安装（无液态边框）")
     }
 
-    /// V89: key 被悬浮窗（非普通层）占着时还给主窗口，
-    /// 并刷新状态栏外观，时间/电量/信号回来。
+    /// V90: 只认 LCSwitcher overlay 窗和咱们边缘条窗，
+    /// 控制台/确认弹窗等自有窗口的 key 不夺。
+    private func isSwitcherWindow(_ win: UIWindow) -> Bool {
+        if win === window { return true }
+        return String(describing: type(of: win)).contains("LCSwitcher")
+    }
+
+    private var isDrawerOpen: Bool {
+        guard let overlay = overlayController(),
+              overlay.responds(to: NSSelectorFromString("isDrawerOpen")) else { return false }
+        return (overlay.value(forKey: "isDrawerOpen") as? NSNumber)?.boolValue ?? false
+    }
+
+    /// V89/V90: key 被 LCSwitcher 悬浮窗占着、抽屉没开
+    /// 时还给主窗口，并刷新状态栏外观，时间/电量/信号
+    /// 稳定回来。抽屉开着不夺（搜索输入要用 key）。
     private func restoreMainKeyWindow() {
+        guard !isDrawerOpen else { return }
         guard let scene = window?.windowScene
             ?? UIApplication.shared.connectedScenes
                 .compactMap({ $0 as? UIWindowScene }).first else { return }
         guard let main = scene.windows.first(where: {
             $0.windowLevel == .normal && !$0.isHidden && $0 !== window
         }) else { return }
-        if let key = scene.keyWindow, key !== main,
-           key.windowLevel != .normal {
+        if let key = scene.keyWindow, key !== main, isSwitcherWindow(key) {
             main.makeKey()
-            NSLog("[缝合怪] 状态栏：key 从悬浮窗还给主窗口")
+            NSLog("[缝合怪] 状态栏：key 从 LCSwitcher 还给主窗口（V90）")
+            main.rootViewController?.setNeedsStatusBarAppearanceUpdate()
         }
-        main.rootViewController?.setNeedsStatusBarAppearanceUpdate()
     }
 
     @objc private func handleEdgePan(_ gesture: UIPanGestureRecognizer) {
