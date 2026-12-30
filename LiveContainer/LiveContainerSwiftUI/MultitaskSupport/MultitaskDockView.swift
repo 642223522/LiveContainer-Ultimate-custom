@@ -1262,176 +1262,139 @@ struct LoadingIconView: View {
 // MARK: - V79 LCSwitcher 边缘手势（删液态边框/悬浮珠）
 // 内置 LCSwitcher 只留边缘手势：样式在 bootstrap 强制
 // edgeSwipe（液态玻璃胶囊/悬浮珠不显示），这里再自加左右
-// 两条隐形边缘条，任一侧向内滑都唤出抽屉。条宽 16pt、
-// 全高、透明，只吃边缘手势，其余区域透传。
-private final class LCSwitcherPassthroughView: UIView {
+// 两条隐形边缘条，任一侧向内滑都唤出抽屉。条宽 24pt、
+// 全高、透明，只吃边缘手势。
+//
+// V91 状态栏真修：V79-V90 边缘条住在自建全屏悬浮窗
+// （alert-1 层），LCSwitcher overlay 在非宿主模式又是
+// statusBar+120 层全屏窗。真机：首次进状态栏在，切后台
+// 再进就没了；V89/V90 夺 key 还给主窗口反而更差（V90
+// 后台再进一直不出来）——病根不是 key，是状态栏层以上
+// 的全屏悬浮窗回前台时把状态栏压没。V91 撤掉咱们的全
+// 屏窗，边缘条直接挂主窗口（和 LCSwitcher 宿主模式同
+// 挂法），overlay 窗若存在降到 normal+80（状态栏层以
+// 下），夺 key 机器全删。主界面另明示不藏状态栏
+// （LCTabView .statusBarHidden(false)）。
+private final class LCSwitcherEdgeStripView: UIView {
     override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        for sub in subviews.reversed() where sub.frame.contains(point) {
-            return sub
-        }
-        return nil
+        // 抽屉开着时不挡抽屉边缘的点按
+        if LCSwitcherEdgeSummoner.shared.isDrawerOpen { return nil }
+        return super.hitTest(point, with: event)
     }
-}
-
-// V80: 透传必须做在 UIWindow 层。V79 只在根视图 hitTest
-// 返回 nil，UIWindow 自己的 hitTest 找不到子视图命中时会
-// 返回窗口本身——全屏透明窗把所有触摸全吃掉，进 app 点
-// 不了任何东西。窗口层 hitTest 只认两条边缘条，其余返回
-// nil，触摸才真正落到下面的主窗口。
-private final class LCSwitcherPassthroughWindow: UIWindow {
-    // V89: 边缘条悬浮窗永不做 key window。回前台时系统会把
-    // 最高层窗口扶成 key，状态栏外观就跟悬浮窗根 VC 走，
-    // 时间/电量/信号消失（或变白看不见）；首次进正常、切
-    // 后台再进就没了，就是它。key 只归主窗口。
-    override var canBecomeKey: Bool { false }
-    override func hitTest(_ point: CGPoint, with event: UIEvent?) -> UIView? {
-        guard let root = rootViewController?.view else { return nil }
-        let p = convert(point, to: root)
-        for sub in root.subviews.reversed() where sub.frame.contains(p) {
-            return sub
-        }
-        return nil
-    }
-}
-
-// V89: 边缘条根 VC 明确不藏状态栏、样式跟随系统，
-// 万一它被系统扶成 key，时间/电量/信号也不会消失。
-private final class LCSwitcherEdgeRootViewController: UIViewController {
-    override var prefersStatusBarHidden: Bool { false }
-    override var preferredStatusBarStyle: UIStatusBarStyle { .default }
 }
 
 final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
     static let shared = LCSwitcherEdgeSummoner()
-    private var window: UIWindow?
+    private var strips: [UIView] = []
     private var triggered = false
     private var foregroundObserver: NSObjectProtocol?
-    private var keyObserver: NSObjectProtocol?
-    private var keyWatchTimer: Timer?
+    private var didEnforceStyleOnce = false
 
     func install() {
         guard ProcessInfo.processInfo.environment["LC_BUILTIN_LCSWITCHER"] == "1" else { return }
-        // V89: 回前台把 key 还给主窗口。两个悬浮窗（咱们
-        // 边缘条 alert-1、LCSwitcher overlay statusBar 层）
-        // 谁在回前台时抢到 key，状态栏外观就跟谁走——真机
-        // 首次进有时间电量、切后台再进就没了。
-        // V90: V89 只在回前台 0.3s 夺回一次，真机时有时无
-        // ——LCSwitcher 可能比 0.3s 更晚抢 key（它自己也
-        // 监听回前台），或用完抽屉关掉后 key 留在 overlay
-        // 不还。改三路兜底：①回前台多段检查（0.1/0.5/
-        // 1.5/3s）；②监听 didBecomeKey，LCSwitcher 窗口
-        // 一变 key、抽屉没开就夺回；③1s 巡检兜底抽屉关
-        // 闭后不还 key 的情况。只夺 LCSwitcher/边缘条窗，
-        // 控制台等自有弹窗的 key 不碰；抽屉开着不夺
-        // （搜索输入要用）。
         if foregroundObserver == nil {
             foregroundObserver = NotificationCenter.default.addObserver(
                 forName: UIApplication.didBecomeActiveNotification,
                 object: nil, queue: .main) { [weak self] _ in
-                for delay in [0.1, 0.5, 1.5, 3.0] {
+                // 回前台：边缘条确保挂在主窗口、overlay 窗
+                // 降层、状态栏外观刷新。overlay 可能晚挂，
+                // 0.3/1s 再补一遍。
+                for delay in [0.0, 0.3, 1.0] {
                     DispatchQueue.main.asyncAfter(deadline: .now() + delay) {
-                        self?.restoreMainKeyWindow()
+                        self?.ensureAttached()
                     }
                 }
             }
-            keyObserver = NotificationCenter.default.addObserver(
-                forName: UIWindow.didBecomeKeyNotification,
-                object: nil, queue: .main) { [weak self] note in
-                guard let win = note.object as? UIWindow,
-                      self?.isSwitcherWindow(win) == true else { return }
-                DispatchQueue.main.async {
-                    self?.restoreMainKeyWindow()
-                }
-            }
-            let timer = Timer(timeInterval: 1.0, repeats: true) { [weak self] _ in
-                guard UIApplication.shared.applicationState == .active else { return }
-                self?.restoreMainKeyWindow()
-            }
-            RunLoop.main.add(timer, forMode: .common)
-            keyWatchTimer = timer
         }
-        guard window == nil else { return }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
-            self?.installNow()
+            self?.ensureAttached()
+            NSLog("[缝合怪] LCSwitcher 左右边缘手势已安装（无液态边框，V91 无悬浮窗）")
         }
     }
 
-    private func installNow() {
-        guard window == nil,
-              let scene = UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene }).first else {
-            // 场景还没好，稍后再试
+    private func mainWindow() -> UIWindow? {
+        // 边缘条已挂着就认原窗口，别被客人原生场景的
+        // normal 窗抢走
+        if let existing = strips.first?.window, existing.windowLevel == .normal {
+            return existing
+        }
+        var fallback: UIWindow?
+        for scene in UIApplication.shared.connectedScenes {
+            guard let windowScene = scene as? UIWindowScene else { continue }
+            for win in windowScene.windows where
+                win.windowLevel == .normal && !win.isHidden && win.rootViewController != nil {
+                if win.isKeyWindow { return win }
+                if fallback == nil { fallback = win }
+            }
+        }
+        return fallback
+    }
+
+    private func ensureAttached() {
+        demoteOverlayWindow()
+        guard let main = mainWindow() else {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
-                self?.installNow()
+                self?.ensureAttached()
             }
             return
         }
-        let win = LCSwitcherPassthroughWindow(windowScene: scene)
-        win.windowLevel = UIWindow.Level(rawValue: UIWindow.Level.alert.rawValue - 1)
-        win.backgroundColor = .clear
-        let root = LCSwitcherEdgeRootViewController()
-        root.view = LCSwitcherPassthroughView(frame: win.bounds)
-        root.view.backgroundColor = .clear
-        win.rootViewController = root
-        win.isHidden = false
-        window = win
-
-        for isRight in [false, true] {
-            let strip = UIView()
-            strip.backgroundColor = .clear
-            strip.tag = isRight ? 2 : 1
-            strip.translatesAutoresizingMaskIntoConstraints = false
-            root.view.addSubview(strip)
-            NSLayoutConstraint.activate([
-                strip.widthAnchor.constraint(equalToConstant: 24),
-                strip.topAnchor.constraint(equalTo: root.view.topAnchor),
-                strip.bottomAnchor.constraint(equalTo: root.view.bottomAnchor),
-                isRight
-                    ? strip.trailingAnchor.constraint(equalTo: root.view.trailingAnchor)
-                    : strip.leadingAnchor.constraint(equalTo: root.view.leadingAnchor),
-            ])
-            let pan = UIPanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
-            pan.maximumNumberOfTouches = 1
-            pan.delegate = self
-            pan.cancelsTouchesInView = false
-            strip.addGestureRecognizer(pan)
+        if strips.isEmpty {
+            for isRight in [false, true] {
+                let strip = LCSwitcherEdgeStripView()
+                strip.backgroundColor = .clear
+                strip.isOpaque = false
+                strip.tag = isRight ? 2 : 1
+                let pan = UIPanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
+                pan.maximumNumberOfTouches = 1
+                pan.delegate = self
+                pan.cancelsTouchesInView = false
+                strip.addGestureRecognizer(pan)
+                strips.append(strip)
+            }
         }
-        // 根视图只让两条边缘条命中，其余透传给下面窗口
-        root.view.isUserInteractionEnabled = true
-        restoreMainKeyWindow()
-        enforceEdgeSwipeStyle()
-        NSLog("[缝合怪] LCSwitcher 左右边缘手势已安装（无液态边框）")
+        for strip in strips {
+            if strip.superview !== main {
+                strip.removeFromSuperview()
+                strip.translatesAutoresizingMaskIntoConstraints = false
+                main.addSubview(strip)
+                NSLayoutConstraint.activate([
+                    strip.widthAnchor.constraint(equalToConstant: 24),
+                    strip.topAnchor.constraint(equalTo: main.topAnchor),
+                    strip.bottomAnchor.constraint(equalTo: main.bottomAnchor),
+                    strip.tag == 2
+                        ? strip.trailingAnchor.constraint(equalTo: main.trailingAnchor)
+                        : strip.leadingAnchor.constraint(equalTo: main.leadingAnchor),
+                ])
+            }
+            main.bringSubviewToFront(strip)
+        }
+        if !didEnforceStyleOnce {
+            didEnforceStyleOnce = true
+            enforceEdgeSwipeStyle()
+        }
+        main.rootViewController?.setNeedsStatusBarAppearanceUpdate()
     }
 
-    /// V90: 只认 LCSwitcher overlay 窗和咱们边缘条窗，
-    /// 控制台/确认弹窗等自有窗口的 key 不夺。
-    private func isSwitcherWindow(_ win: UIWindow) -> Bool {
-        if win === window { return true }
-        return String(describing: type(of: win)).contains("LCSwitcher")
+    /// V91: LCSwitcher overlay 若是独立窗（非宿主模式，
+    /// statusBar+120 层全屏），降到 normal+80——抽屉仍在
+    /// 主内容之上，但不再压状态栏。宿主模式 overlay 是主
+    /// 窗口子视图、无独立窗，这里无事发生。
+    private func demoteOverlayWindow() {
+        guard let manager = switcherManager(),
+              manager.responds(to: NSSelectorFromString("overlayWindow")),
+              let win = manager.value(forKey: "overlayWindow") as? UIWindow else { return }
+        let target = UIWindow.Level(rawValue: UIWindow.Level.normal.rawValue + 80)
+        if win.windowLevel != target {
+            win.windowLevel = target
+            win.isOpaque = false
+            NSLog("[缝合怪] 状态栏：LCSwitcher overlay 窗降到 normal+80（V91）")
+        }
     }
 
-    private var isDrawerOpen: Bool {
+    var isDrawerOpen: Bool {
         guard let overlay = overlayController(),
               overlay.responds(to: NSSelectorFromString("isDrawerOpen")) else { return false }
         return (overlay.value(forKey: "isDrawerOpen") as? NSNumber)?.boolValue ?? false
-    }
-
-    /// V89/V90: key 被 LCSwitcher 悬浮窗占着、抽屉没开
-    /// 时还给主窗口，并刷新状态栏外观，时间/电量/信号
-    /// 稳定回来。抽屉开着不夺（搜索输入要用 key）。
-    private func restoreMainKeyWindow() {
-        guard !isDrawerOpen else { return }
-        guard let scene = window?.windowScene
-            ?? UIApplication.shared.connectedScenes
-                .compactMap({ $0 as? UIWindowScene }).first else { return }
-        guard let main = scene.windows.first(where: {
-            $0.windowLevel == .normal && !$0.isHidden && $0 !== window
-        }) else { return }
-        if let key = scene.keyWindow, key !== main, isSwitcherWindow(key) {
-            main.makeKey()
-            NSLog("[缝合怪] 状态栏：key 从 LCSwitcher 还给主窗口（V90）")
-            main.rootViewController?.setNeedsStatusBarAppearanceUpdate()
-        }
     }
 
     @objc private func handleEdgePan(_ gesture: UIPanGestureRecognizer) {
@@ -1468,15 +1431,18 @@ final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
     // shared/sharedManager 永远 nil，边缘手势滑了也无
     // 目标、唤不出。真入口是 LCSwitcher.sharedManager
     // 的 overlayController 属性。
-    private func overlayController() -> NSObject? {
+    private func switcherManager() -> NSObject? {
         guard let cls = NSClassFromString("LCSwitcher") else { return nil }
         let sel = NSSelectorFromString("sharedManager")
         guard cls.responds(to: sel),
               let method = class_getClassMethod(cls, sel) else { return nil }
         typealias Fn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
-        guard let manager = unsafeBitCast(method_getImplementation(method), to: Fn.self)(cls, sel)?
-            .takeUnretainedValue() as? NSObject else { return nil }
-        return manager.value(forKey: "overlayController") as? NSObject
+        return unsafeBitCast(method_getImplementation(method), to: Fn.self)(cls, sel)?
+            .takeUnretainedValue() as? NSObject
+    }
+
+    private func overlayController() -> NSObject? {
+        return switcherManager()?.value(forKey: "overlayController") as? NSObject
     }
 
     private func enforceEdgeSwipeStyle() {
@@ -1504,6 +1470,7 @@ final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
         // beadPinnedRight 重置出侧（默认右），所以钉侧
         // 必须在它之后、开抽屉之前。
         enforceEdgeSwipeStyle()
+        demoteOverlayWindow()
         guard let overlay = overlayController() else {
             NSLog("[缝合怪] LCSwitcher overlay 未就绪，边缘手势无目标")
             return

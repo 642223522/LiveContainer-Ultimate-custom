@@ -66,6 +66,8 @@ struct LCTabView: View {
             }
         }
         }
+        // V91: 主界面明示不藏状态栏（时间/电量/信号常在）
+        .statusBarHidden(false)
         .downloadAlert(helper: downloadHelper)
         .environmentObject(downloadHelper)
         .alert("lc.common.error".loc, isPresented: $errorShow){
