@@ -337,7 +337,14 @@ enum LCOwnInstall {
                 "还没导入 p12 证书。先到「证书」页导入 p12 与描述文件，再用 p12 一键签名安装。")
         }
         console.stage("正在用 p12 证书签名…", progress: 0.5)
-        let finalBundleID = cert.isWildcard ? meta.bundleID : cert.provisionBundleID
+        // V83: 一键保持应用原 Bundle ID，不再默认改成
+        // 证书描述文件的 ID（与证书 tab 项目默认一致，
+        // 那边要改需手动点「使用证书的 Bundle ID」）。
+        let finalBundleID = meta.bundleID
+        if !cert.isWildcard,
+           cert.provisionBundleID.caseInsensitiveCompare(meta.bundleID) != .orderedSame {
+            console.log(">>> 保持原 Bundle ID \(meta.bundleID)（证书描述文件 ID 为 \(cert.provisionBundleID)，不自动改）")
+        }
         let signedURL = try await Task.detached(priority: .userInitiated) {
             try Self.signPackage(
                 ipaURL: ipaURL, finalBundleID: finalBundleID,
