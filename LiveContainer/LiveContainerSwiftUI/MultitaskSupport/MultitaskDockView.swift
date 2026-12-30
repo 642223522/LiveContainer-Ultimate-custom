@@ -1289,7 +1289,7 @@ private final class LCSwitcherPassthroughWindow: UIWindow {
     }
 }
 
-final class LCSwitcherEdgeSummoner: NSObject {
+final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
     static let shared = LCSwitcherEdgeSummoner()
     private var window: UIWindow?
     private var triggered = false
@@ -1329,7 +1329,7 @@ final class LCSwitcherEdgeSummoner: NSObject {
             strip.translatesAutoresizingMaskIntoConstraints = false
             root.view.addSubview(strip)
             NSLayoutConstraint.activate([
-                strip.widthAnchor.constraint(equalToConstant: 16),
+                strip.widthAnchor.constraint(equalToConstant: 24),
                 strip.topAnchor.constraint(equalTo: root.view.topAnchor),
                 strip.bottomAnchor.constraint(equalTo: root.view.bottomAnchor),
                 isRight
@@ -1338,6 +1338,8 @@ final class LCSwitcherEdgeSummoner: NSObject {
             ])
             let pan = UIPanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
             pan.maximumNumberOfTouches = 1
+            pan.delegate = self
+            pan.cancelsTouchesInView = false
             strip.addGestureRecognizer(pan)
         }
         // 根视图只让两条边缘条命中，其余透传给下面窗口
@@ -1362,8 +1364,12 @@ final class LCSwitcherEdgeSummoner: NSObject {
             let t = gesture.translation(in: gesture.view)
             let inward = isRight ? -t.x : t.x
             let stored = LCUtils.appGroupUserDefault.double(forKey: "LCFHGEdgeGestureDistance")
-            let threshold = stored > 0 ? stored : 28
-            if inward > threshold, abs(t.x) > abs(t.y) {
+            // V81: 触发距离封顶 40，滑太远才触发等于唤不出；
+            // 快滑（速度）也触发，和 LCSwitcher 自带一致
+            let threshold = min(stored > 0 ? stored : 28, 40)
+            let v = gesture.velocity(in: gesture.view)
+            let inwardVelocity = isRight ? -v.x : v.x
+            if (inward > threshold || (inward > 12 && inwardVelocity > 500)), abs(t.x) > abs(t.y) {
                 triggered = true
                 openDrawer()
             }
@@ -1372,32 +1378,39 @@ final class LCSwitcherEdgeSummoner: NSObject {
         }
     }
 
+    // V81: overlay 没有 shared 单例，V79 在它身上找
+    // shared/sharedManager 永远 nil，边缘手势滑了也无
+    // 目标、唤不出。真入口是 LCSwitcher.sharedManager
+    // 的 overlayController 属性。
     private func overlayController() -> NSObject? {
-        guard let cls = NSClassFromString("LCSwitcherOverlayController") else { return nil }
-        for name in ["shared", "sharedInstance", "sharedManager", "sharedTarget"] {
-            let sel = NSSelectorFromString(name)
-            guard cls.responds(to: sel),
-                  let method = class_getClassMethod(cls, sel) else { continue }
-            typealias Fn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
-            if let obj = unsafeBitCast(method_getImplementation(method), to: Fn.self)(cls, sel)?
-                .takeUnretainedValue() as? NSObject {
-                return obj
-            }
-        }
-        return nil
+        guard let cls = NSClassFromString("LCSwitcher") else { return nil }
+        let sel = NSSelectorFromString("sharedManager")
+        guard cls.responds(to: sel),
+              let method = class_getClassMethod(cls, sel) else { return nil }
+        typealias Fn = @convention(c) (AnyClass, Selector) -> Unmanaged<AnyObject>?
+        guard let manager = unsafeBitCast(method_getImplementation(method), to: Fn.self)(cls, sel)?
+            .takeUnretainedValue() as? NSObject else { return nil }
+        return manager.value(forKey: "overlayController") as? NSObject
     }
 
     private func enforceEdgeSwipeStyle() {
+        // V81: 配置已在 bootstrap 种 edgeSwipe，这里让
+        // overlay 重读共享配置（藏悬浮珠、亮自带边缘区）
         guard let overlay = overlayController() else { return }
-        let applySel = NSSelectorFromString("applyBeadStyle:")
-        if overlay.responds(to: applySel) {
-            _ = overlay.perform(applySel, with: "edgeSwipe")
+        let reloadSel = NSSelectorFromString("reloadSharedConfig")
+        if overlay.responds(to: reloadSel) {
+            _ = overlay.perform(reloadSel)
         }
         if overlay.responds(to: NSSelectorFromString("beadView")),
            let bead = overlay.value(forKey: "beadView") as? UIView {
             bead.isHidden = true
             bead.alpha = 0
         }
+    }
+
+    func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer,
+                           shouldRecognizeSimultaneouslyWith otherGestureRecognizer: UIGestureRecognizer) -> Bool {
+        true
     }
 
     private func openDrawer() {

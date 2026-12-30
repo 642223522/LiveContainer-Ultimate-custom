@@ -743,6 +743,137 @@ static void exceptionHandler(NSException *exception) {
     }
 }
 
+// V81: LCSwitcher 只留边缘手势。真开关是共享配置
+// sidebarStyle（floatingBead=液态边框 / edgeSwipe=边缘
+// 手势），V79 强制 applyBeadStyle: 改的是边框质感，改错
+// 了，所以默认还是液态边框。宿主启动、dlopen 前把
+// sidebarStyle=edgeSwipe 种进它读的全部存储（共享配置
+// plist + 各 defaults 的 LCSwitcher_SharedConfigDict_v1），
+// 覆盖旧存值；客人进程读同一份共享配置。
+static void LCFHGSeedSwitcherEdgeSwipe(void) {
+    NSString *const key = @"LCSwitcher_SharedConfigDict_v1";
+    NSMutableArray<NSUserDefaults *> *stores = [NSMutableArray array];
+    if (lcSharedDefaults) [stores addObject:lcSharedDefaults];
+    if (lcUserDefaults && ![stores containsObject:lcUserDefaults]) [stores addObject:lcUserDefaults];
+    NSUserDefaults *std = NSUserDefaults.standardUserDefaults;
+    if (std && ![stores containsObject:std]) [stores addObject:std];
+    NSMutableDictionary *merged = [NSMutableDictionary dictionary];
+    for (NSUserDefaults *ud in stores) {
+        id stored = [ud objectForKey:key];
+        if ([stored isKindOfClass:[NSDictionary class]]) {
+            [merged addEntriesFromDictionary:stored];
+            break;
+        }
+    }
+    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    NSString *dir = [docs stringByAppendingPathComponent:@"MultitaskControl"];
+    NSString *path = [dir stringByAppendingPathComponent:@"lcswitcher_config.plist"];
+    NSData *raw = [NSData dataWithContentsOfFile:path];
+    if (raw.length) {
+        id plist = [NSPropertyListSerialization propertyListWithData:raw options:0 format:NULL error:nil];
+        if ([plist isKindOfClass:[NSDictionary class]]) {
+            NSMutableDictionary *fromFile = [plist mutableCopy];
+            [fromFile addEntriesFromDictionary:merged];
+            merged = fromFile;
+        }
+    }
+    merged[@"sidebarStyle"] = @"edgeSwipe";
+    for (NSUserDefaults *ud in stores) {
+        [ud setObject:merged forKey:key];
+    }
+    [[NSFileManager defaultManager] createDirectoryAtPath:dir withIntermediateDirectories:YES attributes:nil error:nil];
+    NSData *data = [NSPropertyListSerialization dataWithPropertyList:merged
+                                                              format:NSPropertyListBinaryFormat_v1_0
+                                                             options:0 error:nil];
+    [data writeToFile:path atomically:YES];
+    NSLog(@"[缝合怪] LCSwitcher sidebarStyle 已种 edgeSwipe");
+}
+
+// V81: 删液态边框设置——LCSwitcher 设置页 section 0
+// （唤出方式/液态边框质感/透明度）整段去掉，section
+// 整体前移（抽屉网格/单开保留）；标题改「抽屉与网格
+// 设置」，多任务页右上角入口改名「网格设置」；
+// persistConfig 前把 _sidebarStyle 钉死 edgeSwipe，
+// 设置页任何保存都写不回 floatingBead。
+static void LCFHGInstallSwitcherSettingsTrim(void) {
+    Class cls = NSClassFromString(@"LCSwitcherSettingsViewController");
+    if (!cls) return;
+    SEL sel;
+    Method m;
+    IMP orig;
+
+    sel = NSSelectorFromString(@"numberOfSectionsInTableView:");
+    m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        orig = method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^NSInteger(id selfObj, id tv) {
+            NSInteger n = ((NSInteger (*)(id, SEL, id))orig)(selfObj, sel, tv);
+            return n > 0 ? n - 1 : 0;
+        }));
+    }
+    sel = NSSelectorFromString(@"tableView:numberOfRowsInSection:");
+    m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        orig = method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^NSInteger(id selfObj, id tv, NSInteger section) {
+            return ((NSInteger (*)(id, SEL, id, NSInteger))orig)(selfObj, sel, tv, section + 1);
+        }));
+    }
+    for (NSString *name in @[@"tableView:titleForHeaderInSection:", @"tableView:titleForFooterInSection:"]) {
+        SEL s = NSSelectorFromString(name);
+        Method mm = class_getInstanceMethod(cls, s);
+        if (!mm) continue;
+        IMP o = method_getImplementation(mm);
+        method_setImplementation(mm, imp_implementationWithBlock(^id(id selfObj, id tv, NSInteger section) {
+            return ((id (*)(id, SEL, id, NSInteger))o)(selfObj, s, tv, section + 1);
+        }));
+    }
+    sel = NSSelectorFromString(@"tableView:cellForRowAtIndexPath:");
+    m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        orig = method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^id(id selfObj, id tv, NSIndexPath *ip) {
+            NSIndexPath *shifted = [NSIndexPath indexPathForRow:ip.row inSection:ip.section + 1];
+            return ((id (*)(id, SEL, id, NSIndexPath *))orig)(selfObj, sel, tv, shifted);
+        }));
+    }
+    sel = NSSelectorFromString(@"viewDidLoad");
+    m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        orig = method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^(UIViewController *selfObj) {
+            ((void (*)(id, SEL))orig)(selfObj, sel);
+            selfObj.title = @"抽屉与网格设置";
+            @try { [selfObj setValue:@"edgeSwipe" forKey:@"_sidebarStyle"]; } @catch (__unused NSException *e) {}
+        }));
+    }
+    sel = NSSelectorFromString(@"persistConfig");
+    m = class_getInstanceMethod(cls, sel);
+    if (m) {
+        orig = method_getImplementation(m);
+        method_setImplementation(m, imp_implementationWithBlock(^(id selfObj) {
+            @try { [selfObj setValue:@"edgeSwipe" forKey:@"_sidebarStyle"]; } @catch (__unused NSException *e) {}
+            ((void (*)(id, SEL))orig)(selfObj, sel);
+        }));
+    }
+    // 入口按钮改名：只认 LCSwitcher 自己的 identifier
+    Class navCls = [UINavigationItem class];
+    SEL navSel = @selector(setRightBarButtonItems:);
+    Method navM = class_getInstanceMethod(navCls, navSel);
+    if (navM) {
+        IMP navOrig = method_getImplementation(navM);
+        method_setImplementation(navM, imp_implementationWithBlock(^(id selfObj, NSArray<UIBarButtonItem *> *items) {
+            for (UIBarButtonItem *item in items) {
+                if ([item.accessibilityIdentifier isEqualToString:@"LCSwitcherSettingsBarButton"]) {
+                    item.title = @"网格设置";
+                }
+            }
+            ((void (*)(id, SEL, id))navOrig)(selfObj, navSel, items);
+        }));
+    }
+    NSLog(@"[缝合怪] LCSwitcher 液态边框设置已删（只留网格/单开）");
+}
+
 int LiveContainerMain(int argc, char *argv[]) {
     lcMainBundle = [NSBundle mainBundle];
     lcUserDefaults = NSUserDefaults.standardUserDefaults;
@@ -937,25 +1068,12 @@ int LiveContainerMain(int argc, char *argv[]) {
     // 咱们自己的 dock UI 不再显示（窗口托管/注册表保留），
     // Tweaks 文件夹里同名副本跳过防双加载。失败不崩，
     // 回退咱们 dock。
+    // V81: dlopen 前先种 edgeSwipe，首次读配置就是边缘手势
+    LCFHGSeedSwitcherEdgeSwipe();
     void *lcSwitcherHandle = dlopen("@executable_path/Frameworks/LCSwitcher.dylib", RTLD_LAZY | RTLD_GLOBAL);
     if (lcSwitcherHandle) {
         setenv("LC_BUILTIN_LCSWITCHER", "1", 1);
-        // V79: 删液态边框——强制 edgeSwipe 样式，悬浮珠/
-        // 液态玻璃胶囊不显示，只留边缘手势（左右唤出由
-        // LCSwitcherEdgeSummoner 自加）。swizzle 所有响应
-        // applyBeadStyle: 的 LCSwitcher 类，参数恒改 edgeSwipe。
-        for (NSString *clsName in @[@"LCSwitcherOverlayController", @"LCSwitcherBeadView", @"LCSwitcherDrawerView"]) {
-            Class cls = NSClassFromString(clsName);
-            SEL sel = NSSelectorFromString(@"applyBeadStyle:");
-            if (!cls || ![cls instancesRespondToSelector:sel]) continue;
-            Method orig = class_getInstanceMethod(cls, sel);
-            IMP origIMP = method_getImplementation(orig);
-            IMP forced = imp_implementationWithBlock(^(id selfObj, id style) {
-                ((void (*)(id, SEL, id))origIMP)(selfObj, sel, @"edgeSwipe");
-            });
-            method_setImplementation(orig, forced);
-            NSLog(@"[缝合怪] LCSwitcher %@ 样式强制 edgeSwipe", clsName);
-        }
+        LCFHGInstallSwitcherSettingsTrim();
         NSLog(@"[缝合怪] 内置 LCSwitcher 多任务管理器已加载");
     } else {
         NSLog(@"[缝合怪] LCSwitcher 加载失败，回退内置 dock: %s", dlerror());
