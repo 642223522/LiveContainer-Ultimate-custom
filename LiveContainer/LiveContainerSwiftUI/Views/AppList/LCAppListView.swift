@@ -115,6 +115,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @State private var extensionDirectItems: [LCExtensionDirectItem]? = nil
     @State private var openedExtensionID: String? = nil
     @State private var uninstallTarget: LCAppModel?
+    // V95: 长按改备注名（容器界面显示名）。
+    @State private var renameTarget: LCAppModel?
+    @State private var renameText = ""
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
     /// 经典模式内置 JIT attach 已失败：弹窗按钮改「无 JIT 启动」明说。
     @State private var jitAttachFailed = false
@@ -140,6 +143,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } else {
             return apps.filter { app in
                 app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
+                app.containerDisplayName.localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
                 app.appInfo.bundleIdentifier()!.localizedCaseInsensitiveContains(searchContext.debouncedQuery)
             }
         }
@@ -152,6 +156,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         } else {
             return apps.filter { app in
                 app.appInfo.displayName().localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
+                app.containerDisplayName.localizedCaseInsensitiveContains(searchContext.debouncedQuery) ||
                 app.appInfo.bundleIdentifier()!.localizedCaseInsensitiveContains(searchContext.debouncedQuery)
             }
         }
@@ -410,6 +415,12 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             openNavigationView(view: AnyView(LCAppSettingsView(model: app)))
         } label: {
             Label("应用设置", systemImage: "gearshape")
+        }
+        Button {
+            renameText = app.uiRemark
+            renameTarget = app
+        } label: {
+            Label("改备注名", systemImage: "pencil")
         }
         Menu {
             Button {
@@ -880,6 +891,26 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             }
         } message: {
             Text(uninstallTarget.map { "lc.appBanner.confirmUninstallMsg %@".localizeWithFormat($0.displayName) } ?? "")
+        }
+        .alert("改备注名", isPresented: Binding(
+            get: { renameTarget != nil },
+            set: { if !$0 { renameTarget = nil } }
+        )) {
+            TextField("备注名（清空恢复原名）", text: $renameText)
+            Button("lc.common.cancel".loc, role: .cancel) {
+                renameTarget = nil
+            }
+            Button("保存") {
+                if let app = renameTarget {
+                    app.uiRemark = renameText.trimmingCharacters(
+                        in: .whitespacesAndNewlines)
+                }
+                renameTarget = nil
+            }
+        } message: {
+            Text(renameTarget.map {
+                "原名：\($0.displayName)。备注只改容器界面显示的名字，清空恢复原名。"
+            } ?? "")
         }
         .betterFileImporter(isPresented: $choosingIPA, types: [.ipa, .tipa], multiple: false, callback: { fileUrls in
             Task { await startInstallApp(fileUrls[0]) }

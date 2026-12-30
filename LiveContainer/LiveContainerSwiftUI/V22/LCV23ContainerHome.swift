@@ -151,7 +151,7 @@ struct LCV23AppGridCell: View {
                 if model.isAppRunning {
                     Circle().fill(Color.green).frame(width: 6, height: 6)
                 }
-                Text(model.displayName)
+                Text(model.containerDisplayName)
                     .font(.system(size: 12))
                     .foregroundStyle(wallpaper.hasWallpaper ? Color.white : Color.primary)
                     .shadow(color: wallpaper.hasWallpaper ? Color.black.opacity(0.6) : Color.clear, radius: 2)
@@ -218,7 +218,7 @@ struct LCV23AppListCard: View {
                     if model.isAppRunning {
                         Circle().fill(Color.green).frame(width: 7, height: 7)
                     }
-                    Text(model.displayName)
+                    Text(model.containerDisplayName)
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(1)
                     if model.isAppRunning {

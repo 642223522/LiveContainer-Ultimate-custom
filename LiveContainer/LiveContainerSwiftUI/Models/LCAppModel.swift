@@ -159,7 +159,16 @@ class LCAppModel: ObservableObject, Hashable {
             return appInfo.displayName() ?? "?"
         }
     }
-    
+
+    /// V95: 容器界面显示名——备注名优先，清空恢复原名。
+    /// 只给容器界面用，启动/JIT/多任务仍认原名 displayName，
+    /// 改备注不影响客人启动与窗口匹配。
+    public var containerDisplayName: String {
+        let remark = uiRemark.trimmingCharacters(
+            in: .whitespacesAndNewlines)
+        return remark.isEmpty ? displayName : remark
+    }
+
     public var shouldLaunchInMultitaskMode : Bool {
         get {
             if #available(iOS 16.0, *) {
