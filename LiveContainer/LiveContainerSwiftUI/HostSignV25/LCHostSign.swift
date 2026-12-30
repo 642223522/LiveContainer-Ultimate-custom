@@ -685,6 +685,24 @@ final class LCHostSignManager: ObservableObject {
         (hostProvisionPlist()?["TeamIdentifier"] as? [String])?.first
     }
 
+    /// V84: 本机装没装这个 bundleID（LSApplicationProxy
+    /// 运行时查，私有类不硬链接）。nil=查不了，保留显示。
+    nonisolated static func isAppInstalled(bundleID: String) -> Bool? {
+        guard let cls = NSClassFromString("LSApplicationProxy")
+            as? NSObject.Type else { return nil }
+        let sel = NSSelectorFromString("applicationProxyForIdentifier:")
+        guard cls.responds(to: sel),
+              let proxy = cls.perform(sel, with: bundleID)?
+                .takeUnretainedValue() as? NSObject else {
+            return false
+        }
+        if proxy.responds(to: NSSelectorFromString("isInstalled")),
+           let installed = proxy.value(forKey: "isInstalled") as? Bool {
+            return installed
+        }
+        return proxy.value(forKey: "bundleURL") != nil
+    }
+
     /// V47: 本机已签应用 = 缝合怪自身（读当前描述文件到期）
     /// + ID 签名安装/手动刷新注册表。扩展 appex（bundleID 是
     /// 另一行 bundleID 加后缀）并到主应用，不单独占行。
@@ -701,7 +719,31 @@ final class LCHostSignManager: ObservableObject {
             isLocal: true,
             iconData: nil)]
         let registry = LCDesktopSignRegistry.load()
+        let installed = LCOwnInstalledRegistry.load()
         for entry in registry {
+            // V84: 本机已签只显示 ID 签的。p12 旧记录
+            // 两道筛：安装注册表记的通道是 p12，或到期
+            // 离签名日超过 10 天（ID 签只有 7 天）。
+            if let match = installed.first(where: {
+                $0.bundleID.caseInsensitiveCompare(entry.bundleID)
+                    == .orderedSame
+            }), LCOwnInstalledRegistry.route(for: match)
+                == .customCertificate {
+                LCDesktopSignRegistry.remove(bundleID: entry.bundleID)
+                continue
+            }
+            if let expiry = entry.expiry,
+               expiry.timeIntervalSince(entry.signedAt) > 10 * 86400 {
+                LCDesktopSignRegistry.remove(bundleID: entry.bundleID)
+                continue
+            }
+            // V84: 应用已删就消失——查本机装没装，
+            // 没装清注册表不再显示（查不到类时保留）。
+            if entry.bundleID != hostBundleID,
+               Self.isAppInstalled(bundleID: entry.bundleID) == false {
+                LCDesktopSignRegistry.remove(bundleID: entry.bundleID)
+                continue
+            }
             if entry.bundleID == hostBundleID
                 || entry.originalBundleID == "com.kdt.livecontainer" { continue }
             // appex 行：bundleID 以另一注册行/宿主 bundleID 为前缀

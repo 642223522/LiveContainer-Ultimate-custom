@@ -162,10 +162,17 @@ enum LCOwnInstall {
                     ?? Date().addingTimeInterval(7 * 86400),
                 localIPAPath: signed.url.path))
             LCOwnInstalledRegistry.recordRoute(route, bundleID: signed.bundleID)
-            LCDesktopSignRegistry.record(
-                name: meta.appName, bundleID: signed.bundleID,
-                originalBundleID: meta.bundleID,
-                appIDIdentifier: signed.bundleID, expiry: signed.expiry)
+            // V84: 本机已签只记 ID 签的；p12 签的不进
+            // ID 页列表（旧版 p12 也记，299 天的 Gnoix
+            // 混进来了），同 ID 旧记录一并清掉。
+            if route == .appleID {
+                LCDesktopSignRegistry.record(
+                    name: meta.appName, bundleID: signed.bundleID,
+                    originalBundleID: meta.bundleID,
+                    appIDIdentifier: signed.bundleID, expiry: signed.expiry)
+            } else {
+                LCDesktopSignRegistry.remove(bundleID: signed.bundleID)
+            }
 
             // 装机：p12 OTA 直装；ID 配对通道（装自己退出）。
             console.stage("正在安装到桌面…", progress: 0.85)
