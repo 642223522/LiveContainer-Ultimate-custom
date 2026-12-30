@@ -572,27 +572,18 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // V58: p12 一键直接装，不走流量回环流程（真机
             // 验通控制台飞行也能装）；只有 ID 签名走蜂窝引导。
             if route == .appleID {
-                // V68 流量 ID 签名隧道识别（只改 ID 入口，
-                // JIT 入口/⚡️检测零改动）：隧道真连上算识别
-                // ——已有持有连接活着（LocalDevVPN 已连/
-                // 飞行建立后保住）直接继续原任务，不再逼走
-                // 飞行三步（SideStore 口径，只认已建立连接
-                // 存活，绝不新建探测判隧道）。
-                if SideRemoteInstallerService.shared
-                    .hasHeldConnection {
-                    LCV22LogWrite(
-                        "流量 ID 签名：已识别持有隧道连接，直接继续\(action)",
-                        category: .jit)
-                } else {
-                    // 等选包器收起再弹蜂窝确认小窗，免得小窗
-                    // 被正在 dismiss 的选包器吞掉没识别。
-                    try? await Task.sleep(
-                        nanoseconds: 600_000_000)
-                    guard await LCCellularGuide.shared
-                        .prepareIfNeeded(action: action) else {
-                        idSignMessage = "已取消\(action)（蜂窝模式引导未完成）。"
-                        return
-                    }
+                // V85: 流量 ID 签名一律走飞行三步，不再凭
+                // 旧持有连接直通。RemotePairing 句柄可能
+                // 还在、实际已死，旧直通会跳过三步后装机
+                // 失败；Wi-Fi 仍由引导入口直接放行。
+                // 等选包器收起再弹蜂窝确认小窗，免得小窗
+                // 被正在 dismiss 的选包器吞掉没识别。
+                try? await Task.sleep(
+                    nanoseconds: 600_000_000)
+                guard await LCCellularGuide.shared
+                    .prepareIfNeeded(action: action) else {
+                    idSignMessage = "已取消\(action)（蜂窝模式引导未完成）。"
+                    return
                 }
             }
             let res = await LCOwnInstall.install(

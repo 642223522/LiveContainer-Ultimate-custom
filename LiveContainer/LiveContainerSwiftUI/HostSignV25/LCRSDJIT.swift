@@ -454,21 +454,45 @@ final class LCCellularGuide: ObservableObject {
         CellularNetworkChecker.isWiFiInterfaceActive()
             || path.usesInterfaceType(.wifi)
     }
+    /// V85: 回环 VPN 在时 NWPath 可能只报 .other，
+    /// usesInterfaceType(.cellular) 为假；再看 pdp_ip*
+    /// 蜂窝接口是否活跃且有地址。飞行时 path 不
+    /// satisfied，下面的 onCellular 仍为假，不误判。
+    private var cellularInterfaceActive: Bool {
+        NetworkInterface.ipv4Entries().contains {
+            $0.name.hasPrefix("pdp_ip")
+                && $0.isActive
+                && $0.isUsableLANAddress
+        }
+    }
     private var onCellular: Bool {
         !onWiFi && path.status == .satisfied
-            && path.usesInterfaceType(.cellular)
+            && (path.usesInterfaceType(.cellular)
+                || cellularInterfaceActive)
     }
 
     // MARK: 入口
 
-    /// Wi-Fi/隧道已持有连接直接放行不弹窗；蜂窝且没持有
-    /// 连接才引导，且先弹窗提示、用户确认才开始。返回
-    /// false = 用户取消/持有连接没保住且用户不重试。
-    /// 入口绝不新建探测连接判隧道（蜂窝下新连接必探不到，
-    /// 那是 V47 必卡的根因），只认已持有连接存活。
+    /// Wi-Fi 直接放行不弹窗；蜂窝一律引导飞行三步，
+    /// 不凭旧持有连接直通，且先弹窗提示、用户确认才
+    /// 开始。返回 false = 用户取消/持有连接没保住且
+    /// 用户不重试。入口绝不新建探测连接判隧道（蜂窝
+    /// 下新连接必探不到，那是 V47 必卡的根因）。
     func prepareIfNeeded(action: String) async -> Bool {
-        if onWiFi { return true }
-        guard onCellular else { return true }
+        let wifi = onWiFi
+        let cellular = onCellular
+        let interfaceTypes = path.availableInterfaces
+            .map { "\($0.type)" }
+            .joined(separator: ",")
+        LCV22LogWrite(
+            "蜂窝引导入口判定：\(action) wifi=\(wifi) "
+                + "cellular=\(cellular) "
+                + "pdp=\(cellularInterfaceActive) "
+                + "path=\(path.status) "
+                + "interfaces=[\(interfaceTypes)]",
+            category: .jit)
+        if wifi { return true }
+        guard cellular else { return true }
         // V58: 严格三步真检测，不认旧持有连接直接放行
         // （旧服务标志误判活着，第1步开飞行直跳第3步，
         // 控制台报 RemotePairing 必须开本地回环）。
@@ -482,7 +506,7 @@ final class LCCellularGuide: ObservableObject {
         lastProbeReport = ""
         stoppedFailure = nil
         presenting = true
-        LCV22LogWrite("蜂窝模式提示：\(action)（蜂窝且未持有隧道连接，等用户确认）",
+        LCV22LogWrite("蜂窝模式提示：\(action)（蜂窝严格三步，等用户确认）",
                       category: .jit)
         return await withCheckedContinuation { cont in
             continuation = cont
