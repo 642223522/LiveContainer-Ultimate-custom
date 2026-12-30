@@ -1843,11 +1843,20 @@ struct LCDeveloperPortal {
             bundleID: bundleID)
     }
 
-    // assignApplicationGroup 未接：把 App Group 分配给 App ID 的
-    // 门户端点在本仓与已核实的上游口径里不可考证，按规矩不猜
-    // 端点。影响：原包用了 App Groups / iCloud 等需要分配的
-    // 权限时，描述文件里不会带，签名只用描述文件 entitlements，
-    // 相关功能可能不可用；在开发者门户/权限页手动处理后重签。
+    /// V87: 把 App Group 分配给 App ID（上游 AltSign
+    /// assignAppID:toGroups: / isideload assign_app_group 同口径）：
+    /// assignApplicationGroupToAppId + appIdId + applicationGroups
+    /// （组内部 id 数组）。注意：该端点是整组替换，调用方必须把
+    /// 要保留的旧组一并传入，漏传的组会被摘掉。
+    func assignGroups(teamID: String, appIDID: String,
+                      groupIDs: [String],
+                      anisette: LCAnisetteHeaders) async throws {
+        _ = try await devRequest(endpoint: "assignApplicationGroupToAppId",
+                                 teamID: teamID,
+                                 extra: ["appIdId": appIDID,
+                                         "applicationGroups": groupIDs],
+                                 anisette: anisette)
+    }
 
     func listCertificates(teamID: String, anisette: LCAnisetteHeaders) async throws -> [LCDevCert] {
         let plist = try await devRequest(endpoint: "listAllDevelopmentCerts",

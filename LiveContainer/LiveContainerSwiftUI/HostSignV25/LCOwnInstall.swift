@@ -6,8 +6,9 @@
 //   退出属正常（退出安装）。
 // - p12 一键：证书 tab 同源证书 + ZSign + OTA 直装，
 //   不碰配对/隧道/流量流程。
-// 红线：不生成第二张证书、不吊销、App Group 不注入、
-// 密码不落日志、界面无 Gnoix 字样。
+// 红线：不生成第二张证书、不吊销、客人 App Group 不
+// 注入（V87 装自己多带一个空组是另一回事）、密码不落
+// 日志、界面无 Gnoix 字样。
 
 import Foundation
 import UIKit
@@ -287,7 +288,8 @@ enum LCOwnInstall {
         console.stage("正在申请描述文件…", progress: 0.5)
         var appIDs = try await portal.listAppIDs(teamID: team.id, anisette: anisette)
         func ensureProfile(bundleID: String, name: String,
-                           memoryCaps: Bool) async throws -> LCDevDownloadedProfile {
+                           memoryCaps: Bool) async throws
+            -> (profile: LCDevDownloadedProfile, appID: LCDevAppID) {
             var appID = appIDs.first {
                 $0.identifier.caseInsensitiveCompare(bundleID) == .orderedSame
             }
@@ -307,12 +309,26 @@ enum LCOwnInstall {
                         extra: [capability.key: true], anisette: anisette)
                 }
             }
-            return try await portal.downloadProfile(
+            let profile = try await portal.downloadProfile(
                 teamID: team.id, appIDID: appID!.id, anisette: anisette)
+            return (profile, appID!)
         }
-        let mainProfile = try await ensureProfile(
+        let ensured = try await ensureProfile(
             bundleID: finalBundleID, name: meta.appName, memoryCaps: isHost)
+        var mainProfile = ensured.profile
         console.log(">>> 描述文件已获取（到期 \(mainProfile.expiry?.formatted(date: .abbreviated, time: .shortened) ?? "未知")）")
+
+        // V87: 装自己时多带一个空 App Group。GestaltX 在
+        // iOS 27.3+ 容器里要用一个非活跃的空组，只有一个
+        // 主组时它直接拦。空组只分配、不写任何数据，容器
+        // 软件不用选文件夹。分配端点整组替换，所以旧组
+        // 必须一并传回；任何一步失败都只打日志照常安装，
+        // 绝不因为空组把已验通的 ID 安装链搞挂。
+        if isHost {
+            mainProfile = await ensureExtraAppGroup(
+                portal: portal, team: team, appID: ensured.appID,
+                profile: mainProfile, anisette: anisette)
+        }
 
         // 解包改 ID 嵌 profile 签名打包。
         console.stage("正在解包并签名…", progress: 0.65)
@@ -327,6 +343,94 @@ enum LCOwnInstall {
                 extensionProfiles: [:])
         }.value
         return (signedURL, finalBundleID, mainProfile.expiry)
+    }
+
+    /// V87: 给宿主 App ID 确保多一个空 App Group，返回带
+    /// 空组的新描述文件；加不上就原样返回旧描述文件。
+    private static func ensureExtraAppGroup(
+        portal: LCDeveloperPortal, team: LCDevTeam,
+        appID: LCDevAppID, profile: LCDevDownloadedProfile,
+        anisette: LCAnisetteHeaders
+    ) async -> LCDevDownloadedProfile {
+        let console = LCOwnConsole.shared
+        let extraIdentifier =
+            "group.com.kdt.livecontainer.extra.\(team.id.uppercased())"
+        func groups(of profile: LCDevDownloadedProfile) -> [String] {
+            profile.entitlements["com.apple.security.application-groups"]
+                as? [String] ?? []
+        }
+        let current = groups(of: profile)
+        if current.contains(where: {
+            $0.caseInsensitiveCompare(extraIdentifier) == .orderedSame
+        }) {
+            console.log(">>> 空 App Group 已在描述文件里")
+            return profile
+        }
+        do {
+            // App Groups 权限开关没开先开（开了重复开无害）。
+            if appID.features[LCDevCapability.appGroups.key] != true {
+                try? await portal.updateAppID(
+                    teamID: team.id, appIDID: appID.id,
+                    extra: [LCDevCapability.appGroups.key: true],
+                    anisette: anisette)
+            }
+            var allGroups = try await portal.listGroups(
+                teamID: team.id, anisette: anisette)
+            if !allGroups.contains(where: {
+                $0.identifier.caseInsensitiveCompare(extraIdentifier)
+                    == .orderedSame
+            }) {
+                console.stage("正在注册空 App Group…", progress: 0.55)
+                try await portal.addGroup(
+                    teamID: team.id, name: "LiveContainer Extra",
+                    identifier: extraIdentifier, anisette: anisette)
+                allGroups = try await portal.listGroups(
+                    teamID: team.id, anisette: anisette)
+            }
+            // 旧组一个都不能丢：描述文件里的组在门户列表里
+            // 对不上就停手，不拿主组冒险。
+            var groupIDs: [String] = []
+            for identifier in current {
+                guard let match = allGroups.first(where: {
+                    $0.identifier.caseInsensitiveCompare(identifier)
+                        == .orderedSame
+                }), !match.id.isEmpty else {
+                    console.log(">>> 空 App Group 没加上：旧组 \(identifier) 在门户里对不上，照常安装")
+                    return profile
+                }
+                groupIDs.append(match.id)
+            }
+            guard let extra = allGroups.first(where: {
+                $0.identifier.caseInsensitiveCompare(extraIdentifier)
+                    == .orderedSame
+            }), !extra.id.isEmpty else {
+                console.log(">>> 空 App Group 没加上：注册后回查不到，照常安装")
+                return profile
+            }
+            groupIDs.append(extra.id)
+            try await portal.assignGroups(
+                teamID: team.id, appIDID: appID.id,
+                groupIDs: groupIDs, anisette: anisette)
+            let updated = try await portal.downloadProfile(
+                teamID: team.id, appIDID: appID.id, anisette: anisette)
+            let updatedGroups = groups(of: updated)
+            let keptAll = current.allSatisfy { old in
+                updatedGroups.contains {
+                    $0.caseInsensitiveCompare(old) == .orderedSame
+                }
+            }
+            guard keptAll, updatedGroups.contains(where: {
+                $0.caseInsensitiveCompare(extraIdentifier) == .orderedSame
+            }) else {
+                console.log(">>> 空 App Group 没进描述文件（现有组 \(updatedGroups.count) 个），照常安装")
+                return profile
+            }
+            console.log(">>> 空 App Group 已加上（共 \(updatedGroups.count) 个组）")
+            return updated
+        } catch {
+            console.log(">>> 空 App Group 没加上（\(error.localizedDescription)），照常安装")
+            return profile
+        }
     }
 
     // MARK: p12 通道签名
