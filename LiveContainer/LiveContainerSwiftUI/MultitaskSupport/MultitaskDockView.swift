@@ -1371,7 +1371,7 @@ final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
             let inwardVelocity = isRight ? -v.x : v.x
             if (inward > threshold || (inward > 12 && inwardVelocity > 500)), abs(t.x) > abs(t.y) {
                 triggered = true
-                openDrawer()
+                openDrawer(fromRight: isRight)
             }
         default:
             break
@@ -1413,11 +1413,40 @@ final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
         true
     }
 
-    private func openDrawer() {
+    private func openDrawer(fromRight: Bool) {
+        // enforce 里 reloadSharedConfig 会按共享配置
+        // beadPinnedRight 重置出侧（默认右），所以钉侧
+        // 必须在它之后、开抽屉之前。
         enforceEdgeSwipeStyle()
         guard let overlay = overlayController() else {
             NSLog("[缝合怪] LCSwitcher overlay 未就绪，边缘手势无目标")
             return
+        }
+        // V82: 左滑左边出、右滑右边出。抽屉出侧只由
+        // overlay.isBeadPinnedRight 决定（setDrawerOpen
+        // 的 openX/入场方向/收起方向全看它），V81 唤出
+        // 时没按滑动侧设置，所以左滑还是右边出。钉侧
+        // 后同步 bead 与它自带边缘区位置，并落盘共享
+        // 配置（客人进程读同一份，边缘区跟到这一侧）。
+        overlay.setValue(fromRight, forKey: "isBeadPinnedRight")
+        if overlay.responds(to: NSSelectorFromString("beadView")),
+           let bead = overlay.value(forKey: "beadView") as? UIView {
+            bead.setValue(fromRight, forKey: "isPinnedRight")
+        }
+        if let overlayVC = overlay as? UIViewController {
+            let layoutSel = NSSelectorFromString("updateLayoutForCanvasSize:")
+            if overlay.responds(to: layoutSel),
+               let method = class_getInstanceMethod(type(of: overlay), layoutSel) {
+                typealias LayoutFn = @convention(c) (AnyObject, Selector, CGSize) -> Void
+                let size = overlayVC.view.bounds.size
+                unsafeBitCast(method_getImplementation(method), to: LayoutFn.self)(
+                    overlay, layoutSel,
+                    size.width > 0 ? size : UIScreen.main.bounds.size)
+            }
+        }
+        let saveSel = NSSelectorFromString("saveBeadPosition")
+        if overlay.responds(to: saveSel) {
+            _ = overlay.perform(saveSel)
         }
         let sel = NSSelectorFromString("setDrawerOpen:animated:")
         guard overlay.responds(to: sel),
