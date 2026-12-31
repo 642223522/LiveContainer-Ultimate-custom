@@ -34,14 +34,18 @@ static BOOL namespaceItems = NO;
 static NSString* namespacePrefix = nil;
 
 static void applyIsolation(NSMutableDictionary* dict, BOOL isKey) {
+    // V98: 访问组和命名空间双保险。以前二选一：组权限
+    // 在就只靠组，组一旦撞上（多开分配没覆盖到的路径）
+    // 登录就串。现在 isolateAppGroup 的容器（多开强制）
+    // 两样都加，组撞了条目也按容器分开。
     if(useAccessGroup) {
         dict[(__bridge id)kSecAttrAccessGroup] = accessGroup;
-        return;
+    } else {
+        [dict removeObjectForKey:(__bridge id)kSecAttrAccessGroup];
     }
     if(!namespaceItems) {
         return;
     }
-    [dict removeObjectForKey:(__bridge id)kSecAttrAccessGroup];
     if(isKey) {
         id label = dict[(__bridge id)kSecAttrLabel];
         if([label isKindOfClass:NSString.class] &&
@@ -54,7 +58,8 @@ static void applyIsolation(NSMutableDictionary* dict, BOOL isKey) {
     dict[@"alis"] = containerId;
     for(id key in @[(__bridge id)kSecAttrService,
                     (__bridge id)kSecAttrAccount,
-                    (__bridge id)kSecAttrServer]) {
+                    (__bridge id)kSecAttrServer,
+                    (__bridge id)kSecAttrLabel]) {
         id value = dict[key];
         if([value isKindOfClass:NSString.class] &&
            ![value hasPrefix:namespacePrefix]) {
@@ -68,7 +73,8 @@ static id stripNamespace(id obj) {
         NSMutableDictionary* copy = ((NSDictionary*)obj).mutableCopy;
         for(id key in @[(__bridge id)kSecAttrService,
                         (__bridge id)kSecAttrAccount,
-                        (__bridge id)kSecAttrServer]) {
+                        (__bridge id)kSecAttrServer,
+                        (__bridge id)kSecAttrLabel]) {
             id value = copy[key];
             if([value isKindOfClass:NSString.class] &&
                [value hasPrefix:namespacePrefix]) {
@@ -222,6 +228,13 @@ void SecItemGuestHooksInit(void)  {
         NSLog(@"[LC] keychain access group %@ unavailable, namespace isolation for container %@", accessGroup, containerId);
         useAccessGroup = NO;
         namespaceItems = YES;
+    }
+    // V98: isolateAppGroup 容器（宿主对多开强制开）
+    // 即使组权限在，也加容器命名空间双保险。
+    if([infoDict[@"isolateAppGroup"] boolValue]) {
+        namespaceItems = YES;
+    }
+    if(namespaceItems) {
         namespacePrefix = [NSString stringWithFormat:@"LCISO:%@:", containerId];
     }
     

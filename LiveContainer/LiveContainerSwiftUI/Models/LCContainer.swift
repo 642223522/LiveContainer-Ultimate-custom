@@ -225,18 +225,33 @@ enum LCKeychainGroupAllocator {
     /// 全局空组并写回。撞组时先启动的那份换组（旧共用
     /// 登录留在另一份），之后每份各登各的、真隔离。
     static func ensureUnique(container: LCContainer, bundleID: String) {
+        let entries = scan()
         let current = container.keychainGroupId
-        let clash = scan().contains {
-            $0.appID == bundleID
-                && $0.folder != container.folderName
-                && $0.group == current
+        let siblings = entries.filter {
+            $0.appID == bundleID && $0.folder != container.folderName
         }
-        if current >= 0 && !clash { return }
-        guard let free = freeGroup(bundleID: bundleID,
-                                   excludingFolder: container.folderName)
-        else { return }
+        let clash = siblings.contains { $0.group == current }
+        // V98: 多开串号不只钥匙串组。App Group 文件容器
+        // 默认所有多开共用同一路径（Data/AppGroup/<组名>），
+        // 登录态存 App Group 的软件（Muse 分身）组分开
+        // 也还是同一份内容。同软件有多份容器时强制
+        // isolateAppGroup，App Group 落到本容器目录；
+        // 客人侧见此标志同时给钥匙串条目加容器命名空间，
+        // 双保险。单份软件不受影响。
+        let forceIsolate = !siblings.isEmpty && !container.isolateAppGroup
+        if current >= 0 && !clash && !forceIsolate { return }
+        var group = current
+        if current < 0 || clash {
+            guard let free = freeGroup(bundleID: bundleID,
+                                       excludingFolder: container.folderName)
+            else { return }
+            group = free
+        }
+        if forceIsolate {
+            container.isolateAppGroup = true
+        }
         container.makeLCContainerInfoPlist(appIdentifier: bundleID,
-                                           keychainGroupId: free)
+                                           keychainGroupId: group)
     }
 }
 
