@@ -62,22 +62,37 @@ void NSFMGuestHooksInit(void) {
     bool ans = [self hook_createDirectoryAtPath:path withIntermediateDirectories:createIntermediates attributes:attributes error:error];
     void* callerAddr = __builtin_return_address(0);
     if(callerAddr > webKitHeader && callerAddr < (webKitHeader + (32 << 20) )) {
-        if([path hasSuffix:@"Library/Cookies"]) {
-            // symlink Cookies folder
+        // V100: Cookies 之外 WebKit（localStorage/
+        // IndexedDB）和 HTTPStorages 同样按容器软链，
+        // 不然分身共用宿主沙盒那一份串登录。客人
+        // 启动前 LCBootstrap 已软链，这里是 WebKit
+        // 建目录时再校准一次（软链被别的分身改过
+        // 时指回本容器）。
+        NSString *isoName = nil;
+        for(NSString *name in @[@"Cookies", @"WebKit", @"HTTPStorages"]) {
+            if([path hasSuffix:[@"Library" stringByAppendingPathComponent:name]]) {
+                isoName = name;
+                break;
+            }
+        }
+        if(isoName) {
+            // symlink Cookies/WebKit/HTTPStorages folder
             // https://github.com/apple-oss-distributions/WebKit/blob/0c8cf3581e5c01d970ea411128007c9325ba2d48/Source/WebKit/Shared/Cocoa/SandboxUtilities.mm#L56
             // unfortunately we cannot hook sandbox_container_path_for_pid, so we symlink Cookies folder in normal mode
             // see NSFileManager+GuestHooks.m for more info
             NSFileManager *fm = NSFileManager.defaultManager;
             const char *lcHomePath = getenv(NSUserDefaults.isLiveProcess ? "LP_HOME_PATH" : "LC_HOME_PATH");
             NSString *libraryPath = [@(lcHomePath) stringByAppendingPathComponent:@"Library"];
-            NSString *cookies2Path = [libraryPath stringByAppendingPathComponent:@"Cookies2"];
-            NSString *cookiesPath = [libraryPath stringByAppendingPathComponent:@"Cookies"];
-            NSString* appCookiesPath = [@(getenv("HOME")) stringByAppendingPathComponent:@"Library/Cookies"];
+            NSString *cookies2Path = [libraryPath stringByAppendingPathComponent:[isoName stringByAppendingString:@"2"]];
+            NSString *cookiesPath = [libraryPath stringByAppendingPathComponent:isoName];
+            NSString* appCookiesPath = [@(getenv("HOME")) stringByAppendingPathComponent:[@"Library" stringByAppendingPathComponent:isoName]];
+            [fm createDirectoryAtPath:appCookiesPath withIntermediateDirectories:YES attributes:nil error:nil];
             BOOL isDir = NO;
             if (![fm fileExistsAtPath:cookies2Path isDirectory:&isDir]) {
-                if([fm fileExistsAtPath:cookiesPath isDirectory:&isDir]) {
+                NSDictionary *attrs = [fm attributesOfItemAtPath:cookiesPath error:nil];
+                if(attrs && attrs[NSFileType] != NSFileTypeSymbolicLink) {
                     [fm moveItemAtPath:cookiesPath toPath:cookies2Path error:nil];
-                } else {
+                } else if(!attrs) {
                     [fm createDirectoryAtPath:cookies2Path withIntermediateDirectories:YES attributes:nil error:nil];
                 }
             }

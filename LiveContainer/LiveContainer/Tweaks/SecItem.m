@@ -185,6 +185,98 @@ static OSStatus legacyCopyMatchingVerified(CFDictionaryRef query, CFTypeRef *res
     return errSecSuccess;
 }
 
+// V100: 无范围钥匙串查询隔离。以前命名空间只给
+// service/account/server/label 加前缀；查询不带这些
+// 属性时（只带 class 枚举全部、或只带 class+
+// returnData 取第一条），前缀无处可加，alis 又不是
+// 匹配属性，结果会把同组别的分身条目也返回，
+// 登录就串。现在无范围查询强制带属性枚举、逐条
+// 验 alis==本容器，只留自己那份再按原查询形态
+// 返回；无范围删除/更新同样只动自己那份。
+static BOOL isScopedQuery(NSDictionary* query) {
+    for(id key in @[(__bridge id)kSecAttrService,
+                    (__bridge id)kSecAttrAccount,
+                    (__bridge id)kSecAttrServer,
+                    (__bridge id)kSecAttrLabel,
+                    (__bridge id)kSecAttrSecurityDomain,
+                    (__bridge id)kSecAttrPath]) {
+        if(query[key]) return YES;
+    }
+    return NO;
+}
+
+static id shapeResult(NSDictionary* dict, NSDictionary* origQuery) {
+    BOOL wantAttrs = [origQuery[(__bridge id)kSecReturnAttributes] boolValue];
+    BOOL wantData = [origQuery[(__bridge id)kSecReturnData] boolValue];
+    BOOL wantRef = [origQuery[(__bridge id)kSecReturnRef] boolValue];
+    BOOL wantPersistent = [origQuery[(__bridge id)kSecReturnPersistentRef] boolValue];
+    if(wantAttrs || (!wantData && !wantRef && !wantPersistent)) {
+        return stripNamespace(dict);
+    }
+    if(wantData && dict[(__bridge id)kSecValueData]) {
+        return dict[(__bridge id)kSecValueData];
+    }
+    if(wantRef && dict[(__bridge id)kSecValueRef]) {
+        return dict[(__bridge id)kSecValueRef];
+    }
+    if(wantPersistent && dict[(__bridge id)kSecValuePersistentRef]) {
+        return dict[(__bridge id)kSecValuePersistentRef];
+    }
+    return nil;
+}
+
+// 枚举本容器自己的条目（带属性）。legacy=YES 时查
+// 无前缀旧条目，同样逐条验 alis。
+static NSArray* probeOwnItems(CFDictionaryRef query, BOOL legacy) {
+    NSMutableDictionary *q = ((__bridge NSDictionary *)query).mutableCopy;
+    if(legacy) {
+        q = legacyQuery(query);
+    } else {
+        applyIsolation(q, NO);
+    }
+    q[(__bridge id)kSecReturnAttributes] = @YES;
+    q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
+    CFTypeRef raw = NULL;
+    OSStatus status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)q, &raw);
+    if(status == errSecParam && useAccessGroup && !legacy) {
+        NSMutableDictionary *retry = isolatedNoGroup(query, NO);
+        retry[(__bridge id)kSecReturnAttributes] = @YES;
+        retry[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
+        status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)retry, &raw);
+    }
+    if(status != errSecSuccess || !raw) {
+        return @[];
+    }
+    id items = (__bridge_transfer id)raw;
+    if(![items isKindOfClass:NSArray.class]) items = @[items];
+    NSMutableArray* own = [NSMutableArray array];
+    for(id item in (NSArray*)items) {
+        if([item isKindOfClass:NSDictionary.class] &&
+           [item[@"alis"] isEqual:containerId]) {
+            [own addObject:item];
+        }
+    }
+    return own;
+}
+
+static NSMutableDictionary* exactItemQuery(NSDictionary* item,
+                                          NSDictionary* origQuery) {
+    NSMutableDictionary *q = [NSMutableDictionary dictionary];
+    for(id k in @[(__bridge id)kSecClass,
+                  (__bridge id)kSecAttrService,
+                  (__bridge id)kSecAttrAccount,
+                  (__bridge id)kSecAttrServer,
+                  (__bridge id)kSecAttrLabel,
+                  (__bridge id)kSecAttrAccessGroup]) {
+        if(item[k]) q[k] = item[k];
+    }
+    if(!q[(__bridge id)kSecClass] && origQuery[(__bridge id)kSecClass]) {
+        q[(__bridge id)kSecClass] = origQuery[(__bridge id)kSecClass];
+    }
+    q[@"alis"] = containerId;
+    return q;
+}
+
 OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
     NSMutableDictionary *attributesCopy = ((__bridge NSDictionary *)attributes).mutableCopy;
     applyIsolation(attributesCopy, NO);
@@ -202,6 +294,33 @@ OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
 }
 
 OSStatus new_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
+    if(namespaceItems && !isScopedQuery((__bridge NSDictionary*)query)) {
+        // V100: 无范围查询只返回本容器条目。
+        NSArray* own = probeOwnItems(query, NO);
+        if(own.count == 0) {
+            own = probeOwnItems(query, YES);
+        }
+        if(own.count == 0) {
+            return errSecItemNotFound;
+        }
+        NSDictionary* origQuery = (__bridge NSDictionary*)query;
+        BOOL wantAll = [origQuery[(__bridge id)kSecMatchLimit]
+            isEqual:(__bridge id)kSecMatchLimitAll];
+        NSMutableArray* shaped = [NSMutableArray array];
+        for(NSDictionary* item in own) {
+            id v = shapeResult(item, origQuery);
+            if(v) [shaped addObject:v];
+            if(!wantAll && shaped.count) break;
+        }
+        if(shaped.count == 0) {
+            return errSecItemNotFound;
+        }
+        if(result) {
+            *result = (__bridge_retained CFTypeRef)
+                (wantAll ? (id)shaped : shaped.firstObject);
+        }
+        return errSecSuccess;
+    }
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     applyIsolation(queryCopy, NO);
     OSStatus status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)queryCopy, result);
@@ -225,6 +344,24 @@ OSStatus new_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
 }
 
 OSStatus new_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUpdate) {
+    if(namespaceItems && !isScopedQuery((__bridge NSDictionary*)query)) {
+        // V100: 无范围更新只改本容器条目。
+        NSArray* own = probeOwnItems(query, NO);
+        if(own.count == 0) {
+            return errSecItemNotFound;
+        }
+        NSMutableDictionary *attrCopy =
+            ((__bridge NSDictionary *)attributesToUpdate).mutableCopy;
+        applyIsolation(attrCopy, NO);
+        OSStatus last = errSecItemNotFound;
+        for(NSDictionary* item in own) {
+            last = orig_SecItemUpdate(
+                (__bridge CFDictionaryRef)exactItemQuery(item,
+                    (__bridge NSDictionary*)query),
+                (__bridge CFDictionaryRef)attrCopy);
+        }
+        return last;
+    }
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     applyIsolation(queryCopy, NO);
 
@@ -265,6 +402,21 @@ OSStatus new_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUp
 }
 
 OSStatus new_SecItemDelete(CFDictionaryRef query){
+    if(namespaceItems && !isScopedQuery((__bridge NSDictionary*)query)) {
+        // V100: 无范围删除（登出清全部）只删本容器
+        // 条目，含旧条目，不误删别的分身。
+        BOOL deleted = NO;
+        for(NSNumber* legacy in @[@NO, @YES]) {
+            for(NSDictionary* item in probeOwnItems(query, legacy.boolValue)) {
+                if(orig_SecItemDelete((__bridge CFDictionaryRef)
+                    exactItemQuery(item, (__bridge NSDictionary*)query))
+                    == errSecSuccess) {
+                    deleted = YES;
+                }
+            }
+        }
+        return deleted ? errSecSuccess : errSecItemNotFound;
+    }
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     applyIsolation(queryCopy, NO);
     OSStatus status = orig_SecItemDelete((__bridge CFDictionaryRef)queryCopy);

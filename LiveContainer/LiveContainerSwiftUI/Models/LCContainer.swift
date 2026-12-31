@@ -246,7 +246,8 @@ enum LCKeychainGroupAllocator {
     /// 容器组缺失（-1）或与同软件其它容器撞组时，换一个
     /// 全局空组并写回。撞组时先启动的那份换组（旧共用
     /// 登录留在另一份），之后每份各登各的、真隔离。
-    static func ensureUnique(container: LCContainer, bundleID: String) {
+    static func ensureUnique(container: LCContainer, bundleID: String,
+                             siblingContainers: Int = 0) {
         let entries = scan()
         let current = container.keychainGroupId
         let siblings = entries.filter {
@@ -260,8 +261,14 @@ enum LCKeychainGroupAllocator {
         // isolateAppGroup，App Group 落到本容器目录；
         // 客人侧见此标志同时给钥匙串条目加容器命名空间，
         // 双保险。单份软件不受影响。
+        // V100: 同一个应用条目挂多个容器（容器多开）
+        // 也算多开。以前只数兄弟容器 plist 和已装
+        // 副本，单条目多容器时兄弟 plist 的
+        // appIdentifier 缺失/未写就会漏检，
+        // isolateAppGroup 不开、App Group 共用串号。
         let multiClone = !siblings.isEmpty
             || installedCopies(bundleID: bundleID) > 1
+            || siblingContainers > 0
         let forceIsolate = multiClone && !container.isolateAppGroup
         // V99: 多开同时强制 IDFV 伪装（每容器一个
         // 稳定 UUID），不让分身在服务器/设备绑定

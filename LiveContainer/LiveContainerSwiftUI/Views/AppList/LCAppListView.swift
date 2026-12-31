@@ -537,6 +537,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 for container in containers {
                     let dataUUID = container.folderName
                     try? FileManager.default.removeItem(at: LCPath.dataPath.appendingPathComponent(dataUUID))
+                    // V100: 共享区容器一并删，删了重装不
+                    // 把旧数据接回来串号。
+                    try? FileManager.default.removeItem(at: LCPath.lcGroupDataPath.appendingPathComponent(dataUUID))
                     LCUtils.removeAppKeychain(dataUUID: dataUUID)
                     DataManager.shared.model.appDataFolderNames.removeAll { $0 == dataUUID }
                 }

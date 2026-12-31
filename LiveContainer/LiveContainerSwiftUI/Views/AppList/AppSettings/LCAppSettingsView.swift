@@ -828,7 +828,7 @@ extension LCAppSettingsView : LCContainerViewDelegate {
     
     func saveContainer(container: LCContainer) {
         // V94: 先修组再写，别把 -1（所有多开共用）写回去。
-        LCKeychainGroupAllocator.ensureUnique(container: container, bundleID: appInfo.bundleIdentifier()!)
+        LCKeychainGroupAllocator.ensureUnique(container: container, bundleID: appInfo.bundleIdentifier()!, siblingContainers: model.uiContainers.count - 1)
         container.makeLCContainerInfoPlist(appIdentifier: appInfo.bundleIdentifier()!, keychainGroupId: container.keychainGroupId)
         appInfo.containers = model.uiContainers
         model.objectWillChange.send()

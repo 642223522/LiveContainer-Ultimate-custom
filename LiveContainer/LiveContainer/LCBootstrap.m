@@ -13,6 +13,7 @@
 #include <execinfo.h>
 #include <signal.h>
 #include <sys/mman.h>
+#include <sys/stat.h>
 #include <stdlib.h>
 #include "../litehook/src/litehook.h"
 #import "Tweaks/Tweaks.h"
@@ -326,6 +327,95 @@ NSString *LCRunGuestExtension(NSDictionary *request, int argc, char *argv[], cha
     return nil;
 }
 
+
+// V100: 多开真隔离补 WebKit/Cookie 通道。钥匙串和
+// App Group 分开后分身仍串、删了重装也串，剩下的是
+// 沙盒 Library 里按宿主容器走的目录：WebKit
+// （localStorage/IndexedDB）、Cookies
+// （NSHTTPCookieStorage + WebKit cookie）、
+// HTTPStorages、Caches/<bundleId>（URLCache）。
+// 这些路径由 sandbox 容器决定，不跟客人 HOME 走，
+// 所有分身共用宿主那一份，登录态存这里就全串。
+// 以前只靠 WebKit 建目录钩子临时把 Cookies 软链到
+// 当前客人，WebKit/HTTPStorages 从没分过，Cookies
+// 软链也可能还指着上一个分身。客人启动前（客人
+// 代码跑之前）把这几个目录软链到本容器
+// HOME/Library 下，宿主自己的挪到 <名>2 备份，
+// 宿主启动时再还原（见 main 里 restore）。
+static void LCRedirectSandboxLibraryDir(NSString *sandboxHome,
+                                        NSString *guestHome,
+                                        NSString *relativePath) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *guestDir = [guestHome stringByAppendingPathComponent:
+        [@"Library" stringByAppendingPathComponent:relativePath]];
+    [fm createDirectoryAtPath:guestDir
+  withIntermediateDirectories:YES attributes:nil error:nil];
+    NSString *sandboxDir = [sandboxHome stringByAppendingPathComponent:
+        [@"Library" stringByAppendingPathComponent:relativePath]];
+    NSString *backupDir = [sandboxDir stringByAppendingString:@"2"];
+    [fm createDirectoryAtPath:sandboxDir.stringByDeletingLastPathComponent
+  withIntermediateDirectories:YES attributes:nil error:nil];
+    struct stat st;
+    if(lstat(sandboxDir.fileSystemRepresentation, &st) == 0) {
+        if(S_ISLNK(st.st_mode)) {
+            char target[PATH_MAX];
+            ssize_t len = readlink(sandboxDir.fileSystemRepresentation,
+                                   target, sizeof(target) - 1);
+            if(len > 0) {
+                target[len] = '\0';
+                if([@(target) isEqualToString:guestDir]) {
+                    return;
+                }
+            }
+            remove(sandboxDir.fileSystemRepresentation);
+        } else {
+            // 宿主自己的真实目录：挪到 <名>2 保住，
+            // 备份已存在就把不冲突的子项并进去，
+            // 其余删掉，不让共用旧数据漏给客人。
+            struct stat bst;
+            if(lstat(backupDir.fileSystemRepresentation, &bst) != 0) {
+                [fm moveItemAtPath:sandboxDir toPath:backupDir error:nil];
+            } else {
+                for(NSString *child in
+                    [fm contentsOfDirectoryAtPath:sandboxDir error:nil]) {
+                    NSString *dst = [backupDir
+                        stringByAppendingPathComponent:child];
+                    if(![fm fileExistsAtPath:dst]) {
+                        [fm moveItemAtPath:[sandboxDir
+                            stringByAppendingPathComponent:child]
+                                    toPath:dst error:nil];
+                    }
+                }
+                [fm removeItemAtPath:sandboxDir error:nil];
+            }
+        }
+    }
+    if(symlink(guestDir.fileSystemRepresentation,
+               sandboxDir.fileSystemRepresentation) != 0) {
+        NSLog(@"[LC] isolation redirect %@ failed", relativePath);
+    } else {
+        NSLog(@"[LC] isolation redirect %@ -> %@", relativePath, guestDir);
+    }
+}
+
+static void LCRestoreSandboxLibraryDir(NSString *libraryPath,
+                                       NSString *name) {
+    NSFileManager *fm = NSFileManager.defaultManager;
+    NSString *dir = [libraryPath stringByAppendingPathComponent:name];
+    NSString *backup = [dir stringByAppendingString:@"2"];
+    struct stat st;
+    if(lstat(backup.fileSystemRepresentation, &st) != 0 ||
+       !S_ISDIR(st.st_mode)) {
+        return;
+    }
+    // 客人软链（或客人期间宿主新建的目录）先清掉，
+    // 再把宿主备份挪回来。lstat 查悬空软链也算在。
+    if(lstat(dir.fileSystemRepresentation, &st) == 0) {
+        [fm removeItemAtPath:dir error:nil];
+    }
+    [fm moveItemAtPath:backup toPath:dir error:nil];
+}
+
 static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[]) {
     NSString *appError = nil;
     if([[lcUserDefaults objectForKey:@"LCWaitForDebugger"] boolValue]) {
@@ -561,6 +651,24 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     
     NSString* containerInfoPath = [newHomePath stringByAppendingPathComponent:@"LCContainerInfo.plist"];
     guestContainerInfo = [NSDictionary dictionaryWithContentsOfFile:containerInfoPath];
+
+    // V100: WebKit/Cookies/HTTPStorages/URLCache 按容器
+    // 隔离（见 LCRedirectSandboxLibraryDir）。经典模式
+    // 沙盒是宿主家目录，多任务是 LiveProcess 家目录。
+    if(!isSideStore) {
+        const char *sandboxHomeC = getenv(isLiveProcess ? "LP_HOME_PATH" : "LC_HOME_PATH");
+        if(sandboxHomeC && sandboxHomeC[0]) {
+            NSString *sandboxHome = @(sandboxHomeC);
+            for(NSString *name in @[@"Cookies", @"WebKit", @"HTTPStorages"]) {
+                LCRedirectSandboxLibraryDir(sandboxHome, newHomePath, name);
+            }
+            if(lcGuestAppId.length &&
+               ![lcGuestAppId isEqualToString:@"com.kdt.livecontainer"]) {
+                LCRedirectSandboxLibraryDir(sandboxHome, newHomePath,
+                    [@"Caches" stringByAppendingPathComponent:lcGuestAppId]);
+            }
+        }
+    }
     
     [LCSharedUtils setContainerUsingByLC:lcAppUrlScheme folderName:dataUUID auditToken:0];
 
@@ -1040,22 +1148,14 @@ int LiveContainerMain(int argc, char *argv[]) {
         return 0;
     }
     
-    // put back cookies
-    NSFileManager *fm = [NSFileManager defaultManager];
-    NSURL *libraryURL = [fm URLsForDirectory:NSLibraryDirectory inDomains:NSUserDomainMask].firstObject;;
-    NSURL *cookies2URL = [libraryURL URLByAppendingPathComponent:@"Cookies2"];
-    
-    BOOL isDir = NO;
-    if ([fm fileExistsAtPath:cookies2URL.path isDirectory:&isDir] && isDir) {
-        NSError *error = nil;
-        NSURL *cookiesURL  = [libraryURL URLByAppendingPathComponent:@"Cookies"];
-        // Remove old Caches folder if exists
-        if ([fm fileExistsAtPath:cookiesURL.path]) {
-            if ([fm removeItemAtURL:cookiesURL error:&error]) {
-                [fm moveItemAtURL:cookies2URL toURL:cookiesURL error:&error];
-            } else{
-                NSLog(@"Failed to remove old Cookies folder: %@", error);
-            }
+    // V100: 还原宿主自己的 Cookies/WebKit/HTTPStorages
+    // （客人期间被软链到客人容器，备份在 <名>2）。
+    {
+        NSURL *libraryURL = [NSFileManager.defaultManager
+            URLsForDirectory:NSLibraryDirectory
+                   inDomains:NSUserDomainMask].firstObject;
+        for(NSString *name in @[@"Cookies", @"WebKit", @"HTTPStorages"]) {
+            LCRestoreSandboxLibraryDir(libraryURL.path, name);
         }
     }
     

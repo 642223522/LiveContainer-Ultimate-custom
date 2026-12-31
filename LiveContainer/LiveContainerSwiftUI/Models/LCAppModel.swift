@@ -264,11 +264,11 @@ class LCAppModel: ObservableObject, Hashable {
         // 撞组就换全局空组，每份单独隔离。
         if let currentDataFolder, let bundleID = appInfo.bundleIdentifier() {
             if let target = uiContainers.first(where: { $0.folderName == currentDataFolder }) {
-                LCKeychainGroupAllocator.ensureUnique(container: target, bundleID: bundleID)
+                LCKeychainGroupAllocator.ensureUnique(container: target, bundleID: bundleID, siblingContainers: uiContainers.count - 1)
             } else {
                 let target = LCContainer(folderName: currentDataFolder, name: currentDataFolder, isShared: uiIsShared)
                 target.loadName()
-                LCKeychainGroupAllocator.ensureUnique(container: target, bundleID: bundleID)
+                LCKeychainGroupAllocator.ensureUnique(container: target, bundleID: bundleID, siblingContainers: uiContainers.count - 1)
             }
         }
         
