@@ -1285,7 +1285,12 @@ private final class LCSwitcherEdgeStripView: UIView {
 
 final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
     static let shared = LCSwitcherEdgeSummoner()
-    private var strips: [UIView] = []
+    // V102: 全局唤出。以前边缘条只挂宿主主窗口，
+    // 非多任务（经典单开）客人窗口够不着、手势唤
+    // 不出。现在每个 normal 层窗口（宿主/客人/多
+    // 任务）各挂左右两条，窗口出现即补挂。
+    private var stripsByWindow: [ObjectIdentifier: [UIView]] = [:]
+    private var scanTimer: Timer?
     private var triggered = false
     private var foregroundObserver: NSObjectProtocol?
     private var didEnforceStyleOnce = false
@@ -1306,73 +1311,95 @@ final class LCSwitcherEdgeSummoner: NSObject, UIGestureRecognizerDelegate {
                 }
             }
         }
+        for name in [UIWindow.didBecomeKeyNotification,
+                     UIWindow.didBecomeVisibleNotification,
+                     UIScene.didActivateNotification] {
+            NotificationCenter.default.addObserver(
+                forName: name, object: nil, queue: .main) { [weak self] _ in
+                self?.ensureAttached()
+            }
+        }
+        // 客人窗口可能不发上述通知（经典模式替换根
+        // 视图/新窗），低频扫描兜底，条已挂时零开销。
+        scanTimer = Timer.scheduledTimer(withTimeInterval: 1.5, repeats: true) { [weak self] _ in
+            guard UIApplication.shared.applicationState == .active else { return }
+            self?.ensureAttached()
+        }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.5) { [weak self] in
             self?.ensureAttached()
             NSLog("[缝合怪] LCSwitcher 左右边缘手势已安装（无液态边框，V91 无悬浮窗）")
         }
     }
 
-    private func mainWindow() -> UIWindow? {
-        // 边缘条已挂着就认原窗口，别被客人原生场景的
-        // normal 窗抢走
-        if let existing = strips.first?.window, existing.windowLevel == .normal {
-            return existing
-        }
-        var fallback: UIWindow?
+    private func allWindows() -> [UIWindow] {
+        var out: [UIWindow] = []
         for scene in UIApplication.shared.connectedScenes {
             guard let windowScene = scene as? UIWindowScene else { continue }
             for win in windowScene.windows where
-                win.windowLevel == .normal && !win.isHidden && win.rootViewController != nil {
-                if win.isKeyWindow { return win }
-                if fallback == nil { fallback = win }
+                win.windowLevel == .normal && !win.isHidden
+                && win.rootViewController != nil {
+                out.append(win)
             }
         }
-        return fallback
+        return out
     }
 
     private func ensureAttached() {
         demoteOverlayWindow()
-        guard let main = mainWindow() else {
+        let windows = allWindows()
+        if windows.isEmpty {
             DispatchQueue.main.asyncAfter(deadline: .now() + 1) { [weak self] in
                 self?.ensureAttached()
             }
             return
         }
-        if strips.isEmpty {
-            for isRight in [false, true] {
-                let strip = LCSwitcherEdgeStripView()
-                strip.backgroundColor = .clear
-                strip.isOpaque = false
-                strip.tag = isRight ? 2 : 1
-                let pan = UIPanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
-                pan.maximumNumberOfTouches = 1
-                pan.delegate = self
-                pan.cancelsTouchesInView = false
-                strip.addGestureRecognizer(pan)
-                strips.append(strip)
-            }
+        // 清掉已消失窗口的条
+        let live = Set(windows.map { ObjectIdentifier($0) })
+        for key in Array(stripsByWindow.keys) where !live.contains(key) {
+            stripsByWindow[key]?.forEach { $0.removeFromSuperview() }
+            stripsByWindow.removeValue(forKey: key)
         }
-        for strip in strips {
-            if strip.superview !== main {
-                strip.removeFromSuperview()
-                strip.translatesAutoresizingMaskIntoConstraints = false
-                main.addSubview(strip)
-                NSLayoutConstraint.activate([
-                    strip.widthAnchor.constraint(equalToConstant: 24),
-                    strip.topAnchor.constraint(equalTo: main.topAnchor),
-                    strip.bottomAnchor.constraint(equalTo: main.bottomAnchor),
-                    strip.tag == 2
-                        ? strip.trailingAnchor.constraint(equalTo: main.trailingAnchor)
-                        : strip.leadingAnchor.constraint(equalTo: main.leadingAnchor),
-                ])
+        for main in windows {
+            let key = ObjectIdentifier(main)
+            var strips = stripsByWindow[key] ?? []
+            if strips.isEmpty {
+                for isRight in [false, true] {
+                    let strip = LCSwitcherEdgeStripView()
+                    strip.backgroundColor = .clear
+                    strip.isOpaque = false
+                    strip.tag = isRight ? 2 : 1
+                    let pan = UIPanGestureRecognizer(target: self, action: #selector(handleEdgePan(_:)))
+                    pan.maximumNumberOfTouches = 1
+                    pan.delegate = self
+                    pan.cancelsTouchesInView = false
+                    strip.addGestureRecognizer(pan)
+                    strips.append(strip)
+                }
+                stripsByWindow[key] = strips
             }
-            main.bringSubviewToFront(strip)
+            for strip in strips {
+                if strip.superview !== main {
+                    strip.removeFromSuperview()
+                    strip.translatesAutoresizingMaskIntoConstraints = false
+                    main.addSubview(strip)
+                    NSLayoutConstraint.activate([
+                        strip.widthAnchor.constraint(equalToConstant: 24),
+                        strip.topAnchor.constraint(equalTo: main.topAnchor),
+                        strip.bottomAnchor.constraint(equalTo: main.bottomAnchor),
+                        strip.tag == 2
+                            ? strip.trailingAnchor.constraint(equalTo: main.trailingAnchor)
+                            : strip.leadingAnchor.constraint(equalTo: main.leadingAnchor),
+                    ])
+                }
+                main.bringSubviewToFront(strip)
+            }
         }
         if !didEnforceStyleOnce {
             didEnforceStyleOnce = true
             enforceEdgeSwipeStyle()
         }
-        main.rootViewController?.setNeedsStatusBarAppearanceUpdate()
+        windows.first(where: { $0.isKeyWindow })?
+            .rootViewController?.setNeedsStatusBarAppearanceUpdate()
     }
 
     /// V91: LCSwitcher overlay 若是独立窗（非宿主模式，

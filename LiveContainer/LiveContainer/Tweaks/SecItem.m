@@ -225,6 +225,86 @@ static id shapeResult(NSDictionary* dict, NSDictionary* origQuery) {
     return nil;
 }
 
+
+// V102: 覆盖保登录。覆盖升级/换签名后钥匙串组号可能
+// 变（组重分配、签名组权限变化），条目还在旧组里，
+// 只查当前组就读不到、登录像丢了。当前组查不到时，
+// 跨全部 shared 组 + 默认组找回本容器条目（命名空间
+// 前缀 + alis 双验，只认自己那份，不串分身），找到
+// 后迁一份进当前组，之后走正常路径。
+static OSStatus crossGroupCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
+    NSString* team = [LCSharedUtils teamIdentifier];
+    if(!team.length || !containerId.length) return errSecItemNotFound;
+    NSMutableArray* groups = [NSMutableArray array];
+    [groups addObject:[NSNull null]]; // 默认组（无组权限时期写的）
+    for(int i = 0; i < 128; i++) {
+        NSString* g = i == 0
+            ? [NSString stringWithFormat:@"%@.com.kdt.livecontainer.shared", team]
+            : [NSString stringWithFormat:@"%@.com.kdt.livecontainer.shared.%d", team, i];
+        if(![g isEqualToString:accessGroup]) [groups addObject:g];
+    }
+    for(id g in groups) {
+        for(NSNumber* legacy in @[@NO, @YES]) {
+            NSMutableDictionary *q = ((__bridge NSDictionary*)query).mutableCopy;
+            if(legacy.boolValue) {
+                q[@"alis"] = containerId;
+            } else {
+                BOOL saved = useAccessGroup; useAccessGroup = NO;
+                applyIsolation(q, NO); useAccessGroup = saved;
+            }
+            if([g isKindOfClass:NSString.class]) {
+                q[(__bridge id)kSecAttrAccessGroup] = g;
+            } else {
+                [q removeObjectForKey:(__bridge id)kSecAttrAccessGroup];
+            }
+            q[(__bridge id)kSecReturnAttributes] = @YES;
+            q[(__bridge id)kSecReturnData] = @YES;
+            q[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
+            CFTypeRef raw = NULL;
+            OSStatus st = orig_SecItemCopyMatching((__bridge CFDictionaryRef)q, &raw);
+            if(st != errSecSuccess || !raw) continue;
+            id items = (__bridge_transfer id)raw;
+            if(![items isKindOfClass:NSArray.class]) items = @[items];
+            for(NSDictionary* item in items) {
+                if(![item isKindOfClass:NSDictionary.class]) continue;
+                if(![item[@"alis"] isEqual:containerId]) continue;
+                // 迁一份进当前组（命名空间形态）
+                if(item[(__bridge id)kSecValueData]) {
+                    NSMutableDictionary* add = [NSMutableDictionary dictionary];
+                    for(id k in @[(__bridge id)kSecClass,
+                                  (__bridge id)kSecAttrService,
+                                  (__bridge id)kSecAttrAccount,
+                                  (__bridge id)kSecAttrServer,
+                                  (__bridge id)kSecAttrLabel]) {
+                        if(item[k]) add[k] = item[k];
+                    }
+                    if(!add[(__bridge id)kSecClass]) {
+                        add[(__bridge id)kSecClass] =
+                            ((__bridge NSDictionary*)query)[(__bridge id)kSecClass];
+                    }
+                    // 旧无前缀条目迁入时补命名空间
+                    if(legacy.boolValue) {
+                        BOOL saved = useAccessGroup; useAccessGroup = NO;
+                        applyIsolation(add, NO); useAccessGroup = saved;
+                    }
+                    if(useAccessGroup) {
+                        add[(__bridge id)kSecAttrAccessGroup] = accessGroup;
+                    }
+                    add[@"alis"] = containerId;
+                    add[(__bridge id)kSecValueData] = item[(__bridge id)kSecValueData];
+                    orig_SecItemAdd((__bridge CFDictionaryRef)add, NULL);
+                }
+                id shaped = shapeResult(item, (__bridge NSDictionary*)query);
+                if(!shaped) continue;
+                NSLog(@"[LC] V102 keychain item recovered from group %@ legacy=%d", g, legacy.boolValue);
+                if(result) *result = (__bridge_retained CFTypeRef)shaped;
+                return errSecSuccess;
+            }
+        }
+    }
+    return errSecItemNotFound;
+}
+
 // 枚举本容器自己的条目（带属性）。legacy=YES 时查
 // 无前缀旧条目，同样逐条验 alis。
 static NSArray* probeOwnItems(CFDictionaryRef query, BOOL legacy) {
@@ -330,7 +410,10 @@ OSStatus new_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
         status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)isolatedNoGroup(query, NO), result);
     }
     if(status == errSecItemNotFound && namespaceItems) {
-        return legacyCopyMatchingVerified(query, result);
+        OSStatus legacy = legacyCopyMatchingVerified(query, result);
+        if(legacy == errSecSuccess) return legacy;
+        // V102: 当前组没有就跨组找回（覆盖保登录）
+        return crossGroupCopyMatching(query, result);
     }
     if(status == errSecSuccess && namespaceItems && result && *result) {
         id stripped = stripNamespace((__bridge id)*result);

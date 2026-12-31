@@ -22,7 +22,11 @@ class LCContainer : ObservableObject, Hashable {
     @Published var spoofIdentifierForVendor : Bool {
         didSet {
             if spoofIdentifierForVendor && spoofedIdentifier == nil {
-                spoofedIdentifier = UUID().uuidString
+                // V102: 覆盖保数据。伪装 IDFV 按容器文件夹名
+                // 稳定派生，不再随机生成——plist 一旦被重写/
+                // 丢失，随机新 ID 会让服务器认成新设备、登录
+                // 失效。同一容器永远同一个 ID。
+                spoofedIdentifier = LCContainer.stableSpoofedIdentifier(folderName: folderName)
             }
         }
     }
@@ -76,6 +80,24 @@ class LCContainer : ObservableObject, Hashable {
         self.resolvedContainerURL = resolvedContainerURL
     }
     
+    static func stableSpoofedIdentifier(folderName: String) -> String {
+        var bytes: [UInt8] = []
+        var state: UInt64 = 1469598103934665603
+        for i in 0..<16 {
+            for b in folderName.utf8 {
+                state ^= UInt64(b) &+ UInt64(i)
+                state &*= 1099511628211
+                state ^= state >> 29
+            }
+            bytes.append(UInt8(truncatingIfNeeded: state >> 32))
+        }
+        bytes[6] = (bytes[6] & 0x0f) | 0x40
+        bytes[8] = (bytes[8] & 0x3f) | 0x80
+        let hex = bytes.map { String(format: "%02x", $0) }.joined()
+        let i = Array(hex)
+        return "\(String(i[0..<8]))-\(String(i[8..<12]))-\(String(i[12..<16]))-\(String(i[16..<20]))-\(String(i[20..<32]))".uppercased()
+    }
+
     convenience init(infoDict : [String : Any], isShared : Bool) {
         let bookmarkData : Data? = infoDict["bookmarkData"] as? Data
         
@@ -132,10 +154,30 @@ class LCContainer : ObservableObject, Hashable {
     }
     
     func makeLCContainerInfoPlist(appIdentifier : String, keychainGroupId : Int) {
+        // V102: 覆盖保数据。重写容器 plist 前先读旧的，
+        // 隔离标志/伪装 IDFV/旧组号一律保留不丢——以前
+        // 整表覆盖，任一调用方对象没加载全就把
+        // isolateAppGroup/spoofedIdentifier 写没，覆盖
+        // 升级后客人登录就掉。旧值只在新值缺失时兜底，
+        // 显式传入的组号仍以传入为准（-1 除外）。
+        let old = NSDictionary(contentsOf: infoDictUrl) as? [String: Any]
+        if let old {
+            if !isolateAppGroup, let v = old["isolateAppGroup"] as? Bool { isolateAppGroup = v }
+            if spoofedIdentifier == nil { spoofedIdentifier = old["spoofedIdentifierForVendor"] as? String }
+            if !spoofIdentifierForVendor, let v = old["spoofIdentifierForVendor"] as? Bool, v {
+                spoofIdentifierForVendor = true
+                if spoofedIdentifier == nil { spoofedIdentifier = old["spoofedIdentifierForVendor"] as? String }
+            }
+        }
+        if spoofIdentifierForVendor && spoofedIdentifier == nil {
+            spoofedIdentifier = LCContainer.stableSpoofedIdentifier(folderName: folderName)
+        }
+        let effectiveGroup = keychainGroupId >= 0 ? keychainGroupId
+            : (old?["keychainGroupId"] as? Int ?? keychainGroupId)
         infoDict = [
             "appIdentifier" : appIdentifier,
             "name" : name,
-            "keychainGroupId" : keychainGroupId,
+            "keychainGroupId" : effectiveGroup,
             "isolateAppGroup" : isolateAppGroup,
             "spoofIdentifierForVendor": spoofIdentifierForVendor
         ]
