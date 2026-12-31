@@ -182,15 +182,30 @@ extension LCUtils {
     }
     
     public static func removeAppKeychain(dataUUID label: String) {
-        [kSecClassGenericPassword, kSecClassInternetPassword, kSecClassCertificate, kSecClassKey, kSecClassIdentity].forEach {
-          let status = SecItemDelete([
-            kSecClass as String: $0,
-            "alis": label,
-          ] as CFDictionary)
-          if status != errSecSuccess && status != errSecItemNotFound {
-              //Error while removing class $0
-              NSLog("[LC] Failed to find keychain items: \(status)")
-          }
+        // V99: 删容器/软件时把该容器钥匙串条目清干净。
+        // 以前只删默认访问组，shared 组里的条目留着，
+        // 删了重装的新分身还能读到旧登录（串号）。
+        // 现在默认组 + 全部 shared 组逐组删 alis=容器；
+        // 没权限的组删失败忽略。
+        let team = LCSharedUtils.teamIdentifier() ?? ""
+        var groups: [String?] = [nil]
+        if !team.isEmpty {
+            groups.append("\(team).com.kdt.livecontainer.shared")
+            for i in 1..<SharedModel.keychainAccessGroupCount {
+                groups.append("\(team).com.kdt.livecontainer.shared.\(i)")
+            }
+        }
+        for group in groups {
+            for secClass in [kSecClassGenericPassword, kSecClassInternetPassword, kSecClassCertificate, kSecClassKey, kSecClassIdentity] {
+                var query: [String: Any] = [
+                    kSecClass as String: secClass,
+                    "alis": label,
+                ]
+                if let group {
+                    query[kSecAttrAccessGroup as String] = group
+                }
+                SecItemDelete(query as CFDictionary)
+            }
         }
     }
     

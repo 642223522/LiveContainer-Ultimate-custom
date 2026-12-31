@@ -221,6 +221,28 @@ enum LCKeychainGroupAllocator {
             .first { !used.contains($0) }
     }
 
+    /// V99: 同 Bundle ID 已装副本数（按 Applications
+    /// 文件夹名）。只数容器会漏检：分身装了还没打开
+    /// 过就没有容器 plist，先打开的那份检测不到
+    /// 兄弟、isolateAppGroup 不开，App Group 落
+    /// 共用路径。安装命名是 <bundleID>.app 或
+    /// <bundleID>_<时间戳>.app。
+    static func installedCopies(bundleID: String) -> Int {
+        var count = 0
+        for base in [LCPath.bundlePath, LCPath.lcGroupBundlePath] {
+            guard let subs = try? FileManager.default
+                .contentsOfDirectory(atPath: base.path)
+            else { continue }
+            for name in subs where name.hasSuffix(".app") {
+                let stem = String(name.dropLast(4))
+                if stem == bundleID || stem.hasPrefix(bundleID + "_") {
+                    count += 1
+                }
+            }
+        }
+        return count
+    }
+
     /// 容器组缺失（-1）或与同软件其它容器撞组时，换一个
     /// 全局空组并写回。撞组时先启动的那份换组（旧共用
     /// 登录留在另一份），之后每份各登各的、真隔离。
@@ -238,8 +260,14 @@ enum LCKeychainGroupAllocator {
         // isolateAppGroup，App Group 落到本容器目录；
         // 客人侧见此标志同时给钥匙串条目加容器命名空间，
         // 双保险。单份软件不受影响。
-        let forceIsolate = !siblings.isEmpty && !container.isolateAppGroup
-        if current >= 0 && !clash && !forceIsolate { return }
+        let multiClone = !siblings.isEmpty
+            || installedCopies(bundleID: bundleID) > 1
+        let forceIsolate = multiClone && !container.isolateAppGroup
+        // V99: 多开同时强制 IDFV 伪装（每容器一个
+        // 稳定 UUID），不让分身在服务器/设备绑定
+        // 层面看起来是同一台设备同一份应用。
+        let forceSpoof = multiClone && !container.spoofIdentifierForVendor
+        if current >= 0 && !clash && !forceIsolate && !forceSpoof { return }
         var group = current
         if current < 0 || clash {
             guard let free = freeGroup(bundleID: bundleID,
@@ -249,6 +277,9 @@ enum LCKeychainGroupAllocator {
         }
         if forceIsolate {
             container.isolateAppGroup = true
+        }
+        if forceSpoof {
+            container.spoofIdentifierForVendor = true
         }
         container.makeLCContainerInfoPlist(appIdentifier: bundleID,
                                            keychainGroupId: group)

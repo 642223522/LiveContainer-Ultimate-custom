@@ -30,7 +30,11 @@ NSString* containerId = nil;
 // （alis=容器 + service/account/server 加容器前缀），
 // 没权限也各份隔离。
 static BOOL useAccessGroup = YES;
-static BOOL namespaceItems = NO;
+// V99: 命名空间恒开，不再依赖宿主侧多开检测
+// （isolateAppGroup 标志/兄弟容器扫描一旦漏检，
+// 以前就只靠访问组，组撞了直接串号；V98 真机
+// 删了重装仍串）。每个容器条目都加容器前缀。
+static BOOL namespaceItems = YES;
 static NSString* namespacePrefix = nil;
 
 static void applyIsolation(NSMutableDictionary* dict, BOOL isKey) {
@@ -68,6 +72,19 @@ static void applyIsolation(NSMutableDictionary* dict, BOOL isKey) {
     }
 }
 
+// V99: errSecParam 重试也必须隔离。以前回退原始
+// query（无访问组、无命名空间），条目落进宿主
+// 默认组共用区，是串号通道之一。现在重试只去
+// 访问组，命名空间保留。
+static NSMutableDictionary* isolatedNoGroup(CFDictionaryRef query, BOOL isKey) {
+    NSMutableDictionary *copy = ((__bridge NSDictionary *)query).mutableCopy;
+    BOOL saved = useAccessGroup;
+    useAccessGroup = NO;
+    applyIsolation(copy, isKey);
+    useAccessGroup = saved;
+    return copy;
+}
+
 static id stripNamespace(id obj) {
     if([obj isKindOfClass:NSDictionary.class]) {
         NSMutableDictionary* copy = ((NSDictionary*)obj).mutableCopy;
@@ -93,12 +110,14 @@ static id stripNamespace(id obj) {
     return obj;
 }
 
-// V98 覆盖升级保登录：命名空间条目没找到时，回退读
-// 升级前的旧条目（无前缀）。旧条目 Add 时都写了
-// alis=容器，按 alis 只认自己那份——组撞过、条目
-// 共用时也只有先写的那份能迁走，其余份重登一次，
-// 不会再串。迁走后新写入走命名空间，旧条目留着
-// 不删（回退旧版还能用）。
+// V99 覆盖升级保登录（收紧 V98）：命名空间条目
+// 没找到时回退读旧条目，但必须验 alis 归属。
+// V98 只把 alis 放进 query 就信了——alis 若不
+// 是 generic password 的匹配属性，回退会读到
+// 同组里别的分身的旧条目；钥匙串删软件不删，
+// 删了重装的新分身也会把旧登录读回来串号。
+// 现在强制带属性回来逐条验 alis==本容器，
+// 验不过当没找到，各份重登一次也不串。
 static NSMutableDictionary* legacyQuery(CFDictionaryRef query) {
     NSMutableDictionary *copy = ((__bridge NSDictionary *)query).mutableCopy;
     if(useAccessGroup) {
@@ -110,6 +129,62 @@ static NSMutableDictionary* legacyQuery(CFDictionaryRef query) {
     return copy;
 }
 
+// 把带属性的旧条目结果还原成调用方要的形态。
+// 返回 nil 表示归属验不过。
+static id verifiedLegacyResult(id obj, NSDictionary* origQuery) {
+    if([obj isKindOfClass:NSArray.class]) {
+        NSMutableArray* out = [NSMutableArray array];
+        for(id item in (NSArray*)obj) {
+            id v = verifiedLegacyResult(item, origQuery);
+            if(v) [out addObject:v];
+        }
+        return out.count ? out : nil;
+    }
+    if(![obj isKindOfClass:NSDictionary.class]) {
+        return nil;
+    }
+    NSDictionary* dict = obj;
+    if(![dict[@"alis"] isEqual:containerId]) {
+        return nil;
+    }
+    BOOL wantAttrs = [origQuery[(__bridge id)kSecReturnAttributes] boolValue];
+    BOOL wantData = [origQuery[(__bridge id)kSecReturnData] boolValue];
+    BOOL wantRef = [origQuery[(__bridge id)kSecReturnRef] boolValue];
+    BOOL wantPersistent = [origQuery[(__bridge id)kSecReturnPersistentRef] boolValue];
+    if(wantAttrs || (!wantData && !wantRef && !wantPersistent)) {
+        return dict;
+    }
+    if(wantData && dict[(__bridge id)kSecValueData]) {
+        return dict[(__bridge id)kSecValueData];
+    }
+    if(wantRef && dict[(__bridge id)kSecValueRef]) {
+        return dict[(__bridge id)kSecValueRef];
+    }
+    if(wantPersistent && dict[(__bridge id)kSecValuePersistentRef]) {
+        return dict[(__bridge id)kSecValuePersistentRef];
+    }
+    return nil;
+}
+
+static OSStatus legacyCopyMatchingVerified(CFDictionaryRef query, CFTypeRef *result) {
+    NSMutableDictionary *q = legacyQuery(query);
+    q[(__bridge id)kSecReturnAttributes] = @YES;
+    CFTypeRef raw = NULL;
+    OSStatus status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)q, &raw);
+    if(status != errSecSuccess || !raw) {
+        return status == errSecSuccess ? errSecItemNotFound : status;
+    }
+    id verified = verifiedLegacyResult((__bridge id)raw, (__bridge NSDictionary*)query);
+    CFRelease(raw);
+    if(!verified) {
+        return errSecItemNotFound;
+    }
+    if(result) {
+        *result = (__bridge_retained CFTypeRef)verified;
+    }
+    return errSecSuccess;
+}
+
 OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
     NSMutableDictionary *attributesCopy = ((__bridge NSDictionary *)attributes).mutableCopy;
     applyIsolation(attributesCopy, NO);
@@ -118,7 +193,9 @@ OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
 
     OSStatus status = orig_SecItemAdd((__bridge CFDictionaryRef)attributesCopy, result);
     if(status == errSecParam && useAccessGroup) {
-        return orig_SecItemAdd(attributes, result);
+        NSMutableDictionary *retry = isolatedNoGroup(attributes, NO);
+        retry[@"alis"] = containerId;
+        return orig_SecItemAdd((__bridge CFDictionaryRef)retry, result);
     }
     
     return status;
@@ -129,12 +206,12 @@ OSStatus new_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
     applyIsolation(queryCopy, NO);
     OSStatus status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)queryCopy, result);
     if(status == errSecParam && useAccessGroup) {
-        // if this search don't support kSecAttrAccessGroup, we just use the original search
-        return orig_SecItemCopyMatching(query, result);
+        // V99: 不支持访问组的搜索也只去组、保留命名空间，
+        // 不再回退原始 query 进共用区。
+        status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)isolatedNoGroup(query, NO), result);
     }
     if(status == errSecItemNotFound && namespaceItems) {
-        status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)legacyQuery(query), result);
-        return status;
+        return legacyCopyMatchingVerified(query, result);
     }
     if(status == errSecSuccess && namespaceItems && result && *result) {
         id stripped = stripNamespace((__bridge id)*result);
@@ -157,14 +234,31 @@ OSStatus new_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUp
     OSStatus status = orig_SecItemUpdate((__bridge CFDictionaryRef)queryCopy, (__bridge CFDictionaryRef)attrCopy);
 
     if(status == errSecItemNotFound && namespaceItems) {
-        // 旧条目还没迁走：按 alis 更新自己那份旧条目。
-        NSMutableDictionary *legacyAttr = ((__bridge NSDictionary *)attributesToUpdate).mutableCopy;
-        [legacyAttr removeObjectForKey:(__bridge id)kSecAttrAccessGroup];
-        return orig_SecItemUpdate((__bridge CFDictionaryRef)legacyQuery(query),
-                                  (__bridge CFDictionaryRef)legacyAttr);
+        // V99: 不再直接更新旧条目（alis 匹配不可信时
+        // 会改到别的分身）。把 query+更新属性合并成
+        // 命名空间新条目 Add，旧条目留着只读迁移。
+        NSMutableDictionary *addAttrs = ((__bridge NSDictionary *)query).mutableCopy;
+        [addAttrs addEntriesFromDictionary:(__bridge NSDictionary *)attributesToUpdate];
+        for(id k in @[(__bridge id)kSecReturnData,
+                      (__bridge id)kSecReturnAttributes,
+                      (__bridge id)kSecReturnRef,
+                      (__bridge id)kSecReturnPersistentRef,
+                      (__bridge id)kSecMatchLimit,
+                      (__bridge id)kSecMatchCaseInsensitive]) {
+            [addAttrs removeObjectForKey:k];
+        }
+        applyIsolation(addAttrs, NO);
+        addAttrs[@"alis"] = containerId;
+        OSStatus addStatus = orig_SecItemAdd((__bridge CFDictionaryRef)addAttrs, NULL);
+        if(addStatus == errSecDuplicateItem) {
+            return orig_SecItemUpdate((__bridge CFDictionaryRef)queryCopy,
+                                      (__bridge CFDictionaryRef)attrCopy);
+        }
+        return addStatus;
     }
     if(status == errSecParam && useAccessGroup) {
-        return orig_SecItemUpdate(query, attributesToUpdate);
+        return orig_SecItemUpdate((__bridge CFDictionaryRef)isolatedNoGroup(query, NO),
+                                  (__bridge CFDictionaryRef)isolatedNoGroup(attributesToUpdate, NO));
     }
     
     return status;
@@ -174,12 +268,46 @@ OSStatus new_SecItemDelete(CFDictionaryRef query){
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     applyIsolation(queryCopy, NO);
     OSStatus status = orig_SecItemDelete((__bridge CFDictionaryRef)queryCopy);
-    if(status == errSecItemNotFound && namespaceItems) {
-        // 登出删旧条目：只删 alis 是自己那份。
-        return orig_SecItemDelete((__bridge CFDictionaryRef)legacyQuery(query));
+    BOOL legacyDeleted = NO;
+    if(namespaceItems) {
+        // V99: 登出也要删自己那份旧条目，不然回退
+        // 读取会把登录复活。但先验 alis 归属、按
+        // 验过的精确属性删，不盲删。
+        NSMutableDictionary *probe = legacyQuery(query);
+        probe[(__bridge id)kSecReturnAttributes] = @YES;
+        probe[(__bridge id)kSecMatchLimit] = (__bridge id)kSecMatchLimitAll;
+        CFTypeRef raw = NULL;
+        if(orig_SecItemCopyMatching((__bridge CFDictionaryRef)probe, &raw) == errSecSuccess && raw) {
+            id items = (__bridge id)raw;
+            if(![items isKindOfClass:NSArray.class]) items = @[items];
+            for(id item in (NSArray*)items) {
+                if(![item isKindOfClass:NSDictionary.class]) continue;
+                if(![item[@"alis"] isEqual:containerId]) continue;
+                NSMutableDictionary *del = [NSMutableDictionary dictionary];
+                for(id k in @[(__bridge id)kSecClass,
+                              (__bridge id)kSecAttrService,
+                              (__bridge id)kSecAttrAccount,
+                              (__bridge id)kSecAttrServer,
+                              (__bridge id)kSecAttrAccessGroup]) {
+                    if(item[k]) del[k] = item[k];
+                }
+                if(!del[(__bridge id)kSecClass]) {
+                    del[(__bridge id)kSecClass] =
+                        ((__bridge NSDictionary*)query)[(__bridge id)kSecClass];
+                }
+                del[@"alis"] = containerId;
+                if(orig_SecItemDelete((__bridge CFDictionaryRef)del) == errSecSuccess) {
+                    legacyDeleted = YES;
+                }
+            }
+            CFRelease(raw);
+        }
+        if(status == errSecSuccess || legacyDeleted) {
+            return errSecSuccess;
+        }
     }
     if(status == errSecParam && useAccessGroup) {
-        return orig_SecItemDelete(query);
+        return orig_SecItemDelete((__bridge CFDictionaryRef)isolatedNoGroup(query, NO));
     }
     
     return status;
@@ -192,7 +320,7 @@ SecKeyRef new_SecKeyCreateRandomKey(CFDictionaryRef parameters, CFErrorRef *erro
     if(!key && error && *error && useAccessGroup) {
         CFRelease(*error);
         *error = NULL;
-        key = orig_SecKeyCreateRandomKey(parameters, error);
+        key = orig_SecKeyCreateRandomKey((__bridge CFDictionaryRef)isolatedNoGroup(parameters, YES), error);
     }
     
     return key;
@@ -205,7 +333,7 @@ SecKeyRef new_SecKeyCreateWithData(CFDataRef keyData, CFDictionaryRef parameters
     if(!key && error && *error && useAccessGroup) {
         CFRelease(*error);
         *error = NULL;
-        key = orig_SecKeyCreateWithData(keyData, parameters, error);
+        key = orig_SecKeyCreateWithData(keyData, (__bridge CFDictionaryRef)isolatedNoGroup(parameters, YES), error);
     }
     
     return key;
@@ -216,7 +344,7 @@ OSStatus new_SecKeyGeneratePair(CFDictionaryRef parameters, SecKeyRef *publicKey
     applyIsolation(queryCopy, YES);
     OSStatus status = orig_SecKeyGeneratePair((__bridge CFDictionaryRef)queryCopy, publicKey, privateKey);
     if(status == errSecParam && useAccessGroup) {
-        return orig_SecKeyGeneratePair(parameters, publicKey, privateKey);
+        return orig_SecKeyGeneratePair((__bridge CFDictionaryRef)isolatedNoGroup(parameters, YES), publicKey, privateKey);
     }
     
     return status;
@@ -261,14 +389,13 @@ void SecItemGuestHooksInit(void)  {
         useAccessGroup = NO;
         namespaceItems = YES;
     }
-    // V98: isolateAppGroup 容器（宿主对多开强制开）
-    // 即使组权限在，也加容器命名空间双保险。
-    if([infoDict[@"isolateAppGroup"] boolValue]) {
-        namespaceItems = YES;
-    }
-    if(namespaceItems) {
-        namespacePrefix = [NSString stringWithFormat:@"LCISO:%@:", containerId];
-    }
+    // V99: 命名空间恒开（见文件头），不依赖
+    // isolateAppGroup 标志是否被宿主写上。
+    namespaceItems = YES;
+    namespacePrefix = [NSString stringWithFormat:@"LCISO:%@:", containerId];
+    NSLog(@"[LC] isolation container=%@ group=%@ useAccessGroup=%d isolateAppGroup=%d",
+          containerId, accessGroup, useAccessGroup,
+          [infoDict[@"isolateAppGroup"] boolValue]);
     
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemAdd, new_SecItemAdd, nil);
     litehook_rebind_symbol(LITEHOOK_REBIND_GLOBAL, SecItemCopyMatching, new_SecItemCopyMatching, nil);
