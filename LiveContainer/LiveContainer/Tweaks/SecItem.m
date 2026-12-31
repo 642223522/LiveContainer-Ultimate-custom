@@ -93,6 +93,23 @@ static id stripNamespace(id obj) {
     return obj;
 }
 
+// V98 覆盖升级保登录：命名空间条目没找到时，回退读
+// 升级前的旧条目（无前缀）。旧条目 Add 时都写了
+// alis=容器，按 alis 只认自己那份——组撞过、条目
+// 共用时也只有先写的那份能迁走，其余份重登一次，
+// 不会再串。迁走后新写入走命名空间，旧条目留着
+// 不删（回退旧版还能用）。
+static NSMutableDictionary* legacyQuery(CFDictionaryRef query) {
+    NSMutableDictionary *copy = ((__bridge NSDictionary *)query).mutableCopy;
+    if(useAccessGroup) {
+        copy[(__bridge id)kSecAttrAccessGroup] = accessGroup;
+    } else {
+        [copy removeObjectForKey:(__bridge id)kSecAttrAccessGroup];
+    }
+    copy[@"alis"] = containerId;
+    return copy;
+}
+
 OSStatus new_SecItemAdd(CFDictionaryRef attributes, CFTypeRef *result) {
     NSMutableDictionary *attributesCopy = ((__bridge NSDictionary *)attributes).mutableCopy;
     applyIsolation(attributesCopy, NO);
@@ -115,6 +132,10 @@ OSStatus new_SecItemCopyMatching(CFDictionaryRef query, CFTypeRef *result) {
         // if this search don't support kSecAttrAccessGroup, we just use the original search
         return orig_SecItemCopyMatching(query, result);
     }
+    if(status == errSecItemNotFound && namespaceItems) {
+        status = orig_SecItemCopyMatching((__bridge CFDictionaryRef)legacyQuery(query), result);
+        return status;
+    }
     if(status == errSecSuccess && namespaceItems && result && *result) {
         id stripped = stripNamespace((__bridge id)*result);
         if(stripped != (__bridge id)*result) {
@@ -135,6 +156,13 @@ OSStatus new_SecItemUpdate(CFDictionaryRef query, CFDictionaryRef attributesToUp
 
     OSStatus status = orig_SecItemUpdate((__bridge CFDictionaryRef)queryCopy, (__bridge CFDictionaryRef)attrCopy);
 
+    if(status == errSecItemNotFound && namespaceItems) {
+        // 旧条目还没迁走：按 alis 更新自己那份旧条目。
+        NSMutableDictionary *legacyAttr = ((__bridge NSDictionary *)attributesToUpdate).mutableCopy;
+        [legacyAttr removeObjectForKey:(__bridge id)kSecAttrAccessGroup];
+        return orig_SecItemUpdate((__bridge CFDictionaryRef)legacyQuery(query),
+                                  (__bridge CFDictionaryRef)legacyAttr);
+    }
     if(status == errSecParam && useAccessGroup) {
         return orig_SecItemUpdate(query, attributesToUpdate);
     }
@@ -146,6 +174,10 @@ OSStatus new_SecItemDelete(CFDictionaryRef query){
     NSMutableDictionary *queryCopy = ((__bridge NSDictionary *)query).mutableCopy;
     applyIsolation(queryCopy, NO);
     OSStatus status = orig_SecItemDelete((__bridge CFDictionaryRef)queryCopy);
+    if(status == errSecItemNotFound && namespaceItems) {
+        // 登出删旧条目：只删 alis 是自己那份。
+        return orig_SecItemDelete((__bridge CFDictionaryRef)legacyQuery(query));
+    }
     if(status == errSecParam && useAccessGroup) {
         return orig_SecItemDelete(query);
     }
