@@ -294,7 +294,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     var pagingGridContent: some View {
         GeometryReader { geo in
             let columns = max(1, Int((geo.size.width - 32 + 12) / 88))
-            let rows = max(1, Int((geo.size.height - 70 + 16) / 114))
+            let rows = max(3, Int((geo.size.height - 56 + 8) / 90)) // V96: 上下间隔缩小，至少显示三排
             let perPage = max(1, columns * rows)
             let apps = filteredApps + (sharedModel.isHiddenAppUnlocked ? filteredHiddenApps : [])
             let pages: [[LCAppModel]] = stride(from: 0, to: max(apps.count, 1), by: perPage).map {
@@ -304,7 +304,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 TabView(selection: $gridPage) {
                     ForEach(Array(pages.enumerated()), id: \.offset) { index, pageApps in
                         LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 12), count: columns),
-                                  alignment: .leading, spacing: 16) {
+                                  alignment: .leading, spacing: 8) { // V96
                             ForEach(pageApps, id: \.self) { app in
                                 LCV23AppGridCell(model: app)
                                     .onTapGesture { launchGuest(app) }

@@ -122,7 +122,7 @@ struct LCV23AppGridCell: View {
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
 
     var body: some View {
-        VStack(spacing: 6) {
+        VStack(spacing: 4) { // V96 上下间隔缩小
             ZStack(alignment: .topTrailing) {
                 if let icon = model.appInfo.iconIsDarkIcon(darkModeIcon) {
                     Image(uiImage: icon)
@@ -165,9 +165,9 @@ struct LCV23AppGridCell: View {
                     .foregroundStyle(wallpaper.hasWallpaper ? Color.white : Color.primary)
                     .shadow(color: wallpaper.hasWallpaper ? Color.black.opacity(0.6) : Color.clear, radius: 2)
             }
-            .lineLimit(2)
+            .lineLimit(1)
             .multilineTextAlignment(.center)
-            .frame(height: 30, alignment: .top)
+            .frame(height: 16, alignment: .top) // V96
         }
         .frame(maxWidth: .infinity)
         .contentShape(Rectangle())
