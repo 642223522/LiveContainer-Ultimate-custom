@@ -293,8 +293,11 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @ViewBuilder
     var pagingGridContent: some View {
         GeometryReader { geo in
-            let columns = max(1, Int((geo.size.width - 32 + 12) / 88))
-            let rows = max(3, Int((geo.size.height - 56 + 8) / 90)) // V96: 上下间隔缩小，至少显示三排
+            // V97: 几何尺寸非有限时 Int() 转换会 trap，先兜底再算
+            let gridWidth = geo.size.width.isFinite ? geo.size.width : 352
+            let gridHeight = geo.size.height.isFinite ? geo.size.height : 270
+            let columns = max(1, Int((gridWidth - 32 + 12) / 88))
+            let rows = max(3, Int((gridHeight - 56 + 8) / 90)) // V96: 上下间隔缩小，至少显示三排
             let perPage = max(1, columns * rows)
             let apps = filteredApps + (sharedModel.isHiddenAppUnlocked ? filteredHiddenApps : [])
             let pages: [[LCAppModel]] = stride(from: 0, to: max(apps.count, 1), by: perPage).map {

@@ -114,10 +114,15 @@ struct LCV23AppGridCell: View {
 
     /// V96: 运行中框持久——读客人存活登记表，不读启动中标志
     /// isAppRunning（启动完就复位，框只闪一下）。
+    /// V97: dataUUID 是 ObjC 无标注 NSString*（Swift 隐式解包），
+    /// 没设 LCDataUUID 的应用是 nil，直接塞数组渲染即崩（V96 闪退）。
+    /// 先落 Optional 再拼，nil 跳过。
     private var isRunning: Bool {
-        model.isAppRunning || runningGuests.isRunning(
-            dataUUIDs: [model.appInfo.dataUUID]
-                + model.uiContainers.map(\.folderName))
+        if model.isAppRunning { return true }
+        var ids = model.uiContainers.map(\.folderName)
+        let uuid: String? = model.appInfo.dataUUID
+        if let uuid { ids.append(uuid) }
+        return runningGuests.isRunning(dataUUIDs: ids)
     }
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
 
@@ -182,10 +187,13 @@ struct LCV23AppListCard: View {
     @ObservedObject private var sizeCache = LCV23AppSizeCache.shared
 
     /// V96: 同网格——运行中框读客人存活登记表，持久显示。
+    /// V97: dataUUID 可为 nil（见网格单元注释），先落 Optional。
     private var isRunning: Bool {
-        model.isAppRunning || runningGuests.isRunning(
-            dataUUIDs: [model.appInfo.dataUUID]
-                + model.uiContainers.map(\.folderName))
+        if model.isAppRunning { return true }
+        var ids = model.uiContainers.map(\.folderName)
+        let uuid: String? = model.appInfo.dataUUID
+        if let uuid { ids.append(uuid) }
+        return runningGuests.isRunning(dataUUIDs: ids)
     }
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
