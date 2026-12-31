@@ -280,6 +280,47 @@ enum LCOwnInstalledRegistry {
         if changed { save(apps) }
     }
 
+    /// V101: 只认本机还装着的应用。桌面删掉的应用旧
+    /// 记录还在清单里，刷新会卡在给不存在的应用注入
+    /// 描述文件上。明确没装的：旧记录清掉，刚登记
+    /// 不久（1 小时内，可能正在安装）只跳过不清；
+    /// 查不了（nil）保留照常。宿主自己查不到已装
+    /// 说明判定不可靠，整批不清、照旧返回。
+    /// 返回 (保留清单, 本次跳过的应用名)。
+    static func loadPruningUninstalled(
+        hostID: String
+    ) -> (apps: [LCOwnInstalledApp], skipped: [LCOwnInstalledApp]) {
+        let apps = load()
+        guard LCHostSignManager.isAppInstalled(bundleID: hostID) == true
+        else { return (apps, []) }
+        var kept: [LCOwnInstalledApp] = []
+        var skipped: [LCOwnInstalledApp] = []
+        var removed = 0
+        for app in apps {
+            if app.isHostApp
+                || app.bundleID.caseInsensitiveCompare(hostID) == .orderedSame
+                || LCHostSignManager.isAppInstalled(
+                    bundleID: app.bundleID) != false {
+                kept.append(app)
+                continue
+            }
+            skipped.append(app)
+            if Date().timeIntervalSince(app.installedDate) < 3600 {
+                kept.append(app) // 刚登记，只跳过不清记录
+            } else {
+                removed += 1
+            }
+        }
+        if removed > 0 {
+            save(kept)
+            LCV22LogWrite(
+                "已清理本机未安装应用的旧记录 \(removed) 个："
+                    + skipped.map { $0.appName }.joined(separator: "、"),
+                category: .signing)
+        }
+        return (kept, skipped)
+    }
+
     static func recordRoute(_ route: LCSigningRoute, bundleID: String) {
         var routes = UserDefaults.standard.dictionary(forKey: routesKey)
             as? [String: String] ?? [:]
@@ -428,9 +469,15 @@ enum LCOwnRefresh {
         let hostID = Bundle.main.bundleIdentifier ?? "com.kdt.livecontainer"
         var targets: [Target] = []
         var seen = Set<String>()
-        for app in LCOwnInstalledRegistry.load()
+        // V101: 只刷新本机还装着的 ID 签名应用；已删
+        // 应用跳过并清旧记录，不再卡在它身上。
+        let pruned = LCOwnInstalledRegistry.loadPruningUninstalled(
+            hostID: hostID)
+        let skippedIDs = Set(pruned.skipped.map { $0.bundleID.lowercased() })
+        for app in pruned.apps
         where !app.isHostApp && !app.isInactive
             && app.bundleID.caseInsensitiveCompare(hostID) != .orderedSame
+            && !skippedIDs.contains(app.bundleID.lowercased())
             && LCOwnInstalledRegistry.route(for: app) == .appleID {
             let lower = app.bundleID.lowercased()
             guard !seen.contains(lower) else { continue }
@@ -440,6 +487,11 @@ enum LCOwnRefresh {
         }
         let extensions = hostExtensionTargets(phase: phase)
         let total = targets.count + 1
+        if !pruned.skipped.isEmpty {
+            stage("已跳过本机未安装的应用："
+                  + pruned.skipped.map { "《\($0.appName)》" }
+                      .joined(separator: "、"))
+        }
         stage("本次刷新共 \(total) 个应用："
               + (targets.map { "《\($0.name)》" } + ["《缝合怪》"]).joined(separator: "、")
               + "，逐个刷新…")

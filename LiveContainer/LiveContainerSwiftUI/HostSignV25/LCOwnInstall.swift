@@ -268,7 +268,9 @@ enum LCOwnInstall {
         // 免费账号桌面活跃上限 3：新占槽位且已满时先停，
         // 不申请 App ID/profile 烧配额；覆盖已在管应用不拦。
         if !isHost {
-            let installed = LCOwnInstalledRegistry.load()
+            // V101: 已删应用的旧记录先清，不误占 3 名额。
+            let installed = LCOwnInstalledRegistry
+                .loadPruningUninstalled(hostID: hostID).apps
             let alreadyManaged = installed.contains {
                 !$0.isInactive
                     && $0.bundleID.caseInsensitiveCompare(finalBundleID) == .orderedSame
