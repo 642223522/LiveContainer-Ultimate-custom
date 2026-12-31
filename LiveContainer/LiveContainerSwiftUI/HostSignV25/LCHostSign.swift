@@ -808,7 +808,7 @@ final class LCHostSignManager: ObservableObject {
     /// 刷不弹窗；等整轮跑完把真实结果回给快捷指令。
     func refreshViaShortcut() async -> (success: Bool, message: String) {
         guard session != nil else {
-            return (false, "还没登录 Apple ID。打开缝合怪，点容器搜索栏右边的「登录」胶囊登录后再试。")
+            return (false, "还没登录 Apple ID。打开缝合怪，点容器右上角 ⚡️ 前面的「登录」登录后再试。")
         }
         guard !busy, pipelineTask == nil else {
             return (false, "已有刷新/签名任务在跑，等它跑完再试。")

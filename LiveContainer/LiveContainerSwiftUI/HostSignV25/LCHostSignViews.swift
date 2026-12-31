@@ -15,6 +15,8 @@ import Security
 /// 剩余天数（读 embedded.mobileprovision 到期，不编数；
 /// 读不到到期显示「已登录」）。
 struct LCHostSignCapsule: View {
+    /// V104: 工具栏内紧凑形态（无自带胶囊底，靠工具栏胶囊）。
+    var compact: Bool = false
     @ObservedObject private var sign = LCHostSignManager.shared
     @State private var pushIDPage = false
     @State private var handledCertLimitNonce = 0
@@ -29,9 +31,11 @@ struct LCHostSignCapsule: View {
                     .font(.system(size: 13, weight: .medium))
                     .lineLimit(1)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 8)
-            .background(Capsule().fill(Color(UIColor.secondarySystemBackground)))
+            .padding(.horizontal, compact ? 2 : 10)
+            .padding(.vertical, compact ? 2 : 8)
+            .background(compact ? Color.clear
+                                : Color(UIColor.secondarySystemBackground),
+                        in: Capsule())
             .foregroundColor(Color(UIColor.label))
         }
         .buttonStyle(.plain)

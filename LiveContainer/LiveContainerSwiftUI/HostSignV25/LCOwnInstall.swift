@@ -222,7 +222,7 @@ enum LCOwnInstall {
         let console = LCOwnConsole.shared
         guard let session = LCHostSignManager.shared.session else {
             throw LCHostSignError.server(
-                "先登录 Apple ID：点搜索栏右边的「登录」胶囊，登录后再用 ID 签名安装。")
+                "先登录 Apple ID：点右上角 ⚡️ 前面的「登录」，登录后再用 ID 签名安装。")
         }
         console.stage("正在连接开发者门户…", progress: 0.2)
         let anisette = try await LCAnisetteV3.shared.fetchHeaders(

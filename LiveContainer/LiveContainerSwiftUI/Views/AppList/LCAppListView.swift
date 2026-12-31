@@ -624,7 +624,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             return
         }
         if route == .appleID, !LCHostSignManager.shared.isLoggedIn {
-            idSignMessage = "先登录 Apple ID：点搜索栏右边的「登录」胶囊，登录后再用 ID 签名安装。"
+            idSignMessage = "先登录 Apple ID：点右上角 ⚡️ 前面的「登录」，登录后再用 ID 签名安装。"
             return
         }
         guard var fileURL = URL(string: urlStr), fileURL.isFileURL else {
@@ -743,10 +743,8 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             ZStack {
                 LCV22WallpaperBackground()
                 VStack(spacing: 10) {
-                    LCV22ContainerHeaderView(
-                        query: $searchContext.query,
-                        onWallpaper: wallpaper.hasWallpaper
-                    )
+                    // V104: 搜索栏整行删除（证书/ID 胶囊移到
+                    // 右上 ⚡️ 前面）；query 恒空，列表不过滤。
                     extensionDirectRow
                     chipsRow
                     NavigationLink(
@@ -808,6 +806,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                 // 源 / 网格·列表 / 添加 stay top-right too.
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: 18) {
+                        // V104: 证书/ID 入口（原搜索栏右侧胶囊，
+                        // 同一个 view、同一接线）放到 ⚡️ 前面。
+                        LCHostSignCapsule(compact: true)
                         Button { showJIT = true } label: { LCV22BoltIcon().frame(width: 22, height: 22) }
                             .accessibilityLabel("JIT")
                         // V35: 扩展入口在 ⚡️ 和补丁模块中间
@@ -858,7 +859,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                                     if LCHostSignManager.shared.isLoggedIn {
                                         choosingIDSignIPA = true
                                     } else {
-                                        idSignMessage = "先登录 Apple ID：点搜索栏右边的「登录」胶囊，登录后再用 ID 签名安装。"
+                                        idSignMessage = "先登录 Apple ID：点右上角 ⚡️ 前面的「登录」，登录后再用 ID 签名安装。"
                                     }
                                 }
                             } label: {
