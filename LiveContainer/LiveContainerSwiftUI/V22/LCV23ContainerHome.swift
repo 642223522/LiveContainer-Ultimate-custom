@@ -109,7 +109,16 @@ enum LCV23DynamicColor {
 
 struct LCV23AppGridCell: View {
     @ObservedObject var model: LCAppModel
+    @ObservedObject private var runningGuests = LCRunningGuestRegistry.shared
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
+
+    /// V96: 运行中框持久——读客人存活登记表，不读启动中标志
+    /// isAppRunning（启动完就复位，框只闪一下）。
+    private var isRunning: Bool {
+        model.isAppRunning || runningGuests.isRunning(
+            dataUUIDs: [model.appInfo.dataUUID]
+                + model.uiContainers.map(\.folderName))
+    }
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
 
     var body: some View {
@@ -130,7 +139,7 @@ struct LCV23AppGridCell: View {
                                 .foregroundStyle(.secondary)
                         )
                 }
-                if model.isAppRunning {
+                if isRunning {
                     RoundedRectangle(cornerRadius: 14)
                         .stroke(Color.yellow, lineWidth: 2)
                         .frame(width: 62, height: 62)
@@ -148,7 +157,7 @@ struct LCV23AppGridCell: View {
                 }
             }
             HStack(spacing: 3) {
-                if model.isAppRunning {
+                if isRunning {
                     Circle().fill(Color.green).frame(width: 6, height: 6)
                 }
                 Text(model.containerDisplayName)
@@ -169,7 +178,15 @@ struct LCV23AppGridCell: View {
 
 struct LCV23AppListCard: View {
     @ObservedObject var model: LCAppModel
+    @ObservedObject private var runningGuests = LCRunningGuestRegistry.shared
     @ObservedObject private var sizeCache = LCV23AppSizeCache.shared
+
+    /// V96: 同网格——运行中框读客人存活登记表，持久显示。
+    private var isRunning: Bool {
+        model.isAppRunning || runningGuests.isRunning(
+            dataUUIDs: [model.appInfo.dataUUID]
+                + model.uiContainers.map(\.folderName))
+    }
     @AppStorage("darkModeIcon", store: LCUtils.appGroupUserDefault) private var darkModeIcon = false
     @AppStorage("dynamicColors", store: LCUtils.appGroupUserDefault) private var dynamicColors = true
     let onLaunch: () -> Void
@@ -196,7 +213,7 @@ struct LCV23AppListCard: View {
                         .fill(Color(uiColor: UIColor.secondarySystemBackground))
                         .frame(width: 54, height: 54)
                 }
-                if model.isAppRunning {
+                if isRunning {
                     RoundedRectangle(cornerRadius: 12)
                         .stroke(Color.yellow, lineWidth: 2)
                         .frame(width: 54, height: 54)
@@ -215,13 +232,13 @@ struct LCV23AppListCard: View {
             }
             VStack(alignment: .leading, spacing: 3) {
                 HStack(spacing: 5) {
-                    if model.isAppRunning {
+                    if isRunning {
                         Circle().fill(Color.green).frame(width: 7, height: 7)
                     }
                     Text(model.containerDisplayName)
                         .font(.system(size: 16, weight: .semibold))
                         .lineLimit(1)
-                    if model.isAppRunning {
+                    if isRunning {
                         Text("运行中")
                             .font(.system(size: 11, weight: .semibold))
                             .foregroundStyle(.green)
