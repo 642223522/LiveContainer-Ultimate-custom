@@ -8,6 +8,7 @@
 #include <mach-o/dyld.h>
 #include <mach-o/dyld_images.h>
 #include <objc/runtime.h>
+#include <objc/message.h>
 
 #include <dlfcn.h>
 #include <execinfo.h>
@@ -34,6 +35,15 @@ bool isLiveProcess = false;
 bool isSharedBundle = false;
 bool isSideStore = false;
 bool sideStoreExist = false;
+
+// V103: 单开全屏手势。单开客人是杀宿主进程后在主
+// 进程里 invokeAppMain 跑客人 main，宿主 SwiftUI 和
+// 内置 LCSwitcher 都没加载，V102 宿主边缘条够不着
+// 客人全屏窗口。客人进程里补装 LCSwitcher + 左右
+// 边缘条，运行中就能唤出任务管理。
+static void LCFHGSeedSwitcherEdgeSwipe(void);
+static void LCFHGInstallSwitcherSettingsTrim(void);
+static void LCFHGInstallGuestEdgeSummoner(void);
 
 @implementation NSUserDefaults(LiveContainer)
 + (instancetype)lcUserDefaults {
@@ -755,6 +765,16 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
     if(![guestAppInfo[@"dontInjectTweakLoader"] boolValue]) {
         tweakLoaderLoaded = true;
     }
+    // V103: 单开客人进程补装内置 LCSwitcher。先置
+    // env，TweakLoader 跳过 Tweaks 文件夹里的副本防
+    // 双加载；builtin 本体在客人 dlopen 后、main 前
+    // 装（见下）。多任务客人（LiveProcess）不装，
+    // 宿主抽屉照旧；关了注入的客人尊重设置不装。
+    BOOL lcfhgGuestSwitcher = !isLiveProcess && !isSideStore
+        && ![guestAppInfo[@"dontInjectTweakLoader"] boolValue];
+    if(lcfhgGuestSwitcher) {
+        setenv("LC_BUILTIN_LCSWITCHER", "1", 1);
+    }
     
     // Preload executable to bypass RT_NOLOAD
     appMainImageIndex = _dyld_image_count();
@@ -807,6 +827,26 @@ static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContaine
         }
     }
     
+    // V103: 单开全屏手势——客人进程装内置
+    // LCSwitcher（它本来就是客人进程用的，
+    // SingleTaskQuickSwitcher）+ 咱们左右边缘条，
+    // 游戏运行中左右滑唤出任务管理。装失败只打
+    // 日志，不挡客人启动。
+    if(lcfhgGuestSwitcher) {
+        LCFHGSeedSwitcherEdgeSwipe();
+        NSString *switcherPath = [lcMainBundle.bundlePath
+            stringByAppendingPathComponent:@"Frameworks/LCSwitcher.dylib"];
+        void *switcherHandle = dlopen(switcherPath.UTF8String,
+                                      RTLD_LAZY | RTLD_GLOBAL);
+        if(switcherHandle) {
+            LCFHGInstallSwitcherSettingsTrim();
+            LCFHGInstallGuestEdgeSummoner();
+            NSLog(@"[缝合怪] 单开客人已装 LCSwitcher + 左右边缘手势（V103）");
+        } else {
+            NSLog(@"[缝合怪] 单开客人 LCSwitcher 加载失败: %s", dlerror());
+        }
+    }
+
     // Fix dynamic properties of some apps
     [NSUserDefaults performSelector:@selector(initialize)];
 
@@ -873,7 +913,13 @@ static void LCFHGSeedSwitcherEdgeSwipe(void) {
             break;
         }
     }
-    NSString *docs = NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
+    // V103: 客人进程 HOME 已换成客人容器，配置 plist
+    // 必须写宿主 Documents（LC_HOME_PATH），和宿主
+    // 种子同一份，客人 LCSwitcher 读的也是这份。
+    const char *lcHome = getenv("LC_HOME_PATH");
+    NSString *docs = (lcHome && lcHome[0])
+        ? [@(lcHome) stringByAppendingPathComponent:@"Documents"]
+        : NSSearchPathForDirectoriesInDomains(NSDocumentDirectory, NSUserDomainMask, YES).firstObject;
     NSString *dir = [docs stringByAppendingPathComponent:@"MultitaskControl"];
     NSString *path = [dir stringByAppendingPathComponent:@"lcswitcher_config.plist"];
     NSData *raw = [NSData dataWithContentsOfFile:path];
@@ -980,6 +1026,256 @@ static void LCFHGInstallSwitcherSettingsTrim(void) {
         }));
     }
     NSLog(@"[缝合怪] LCSwitcher 液态边框设置已删（只留网格/单开）");
+}
+
+// V103: 单开客人左右边缘条（宿主 Swift 版的 ObjC
+// 对应物，客人进程没有 SwiftUI 框架）。条宽 24pt、
+// 全高、透明，只吃边缘手势；唤出走 LCSwitcher
+// overlayController，左滑左边出、右滑右边出，
+// 手势设置（左右开关/距离）读 app group 同一份。
+// 无全屏悬浮窗：条直接挂客人窗口，overlay 独立窗
+// 降到 normal+80 不压状态栏（V79/V91 教训照守）。
+@interface LCFHGGuestEdgeSummoner : NSObject <UIGestureRecognizerDelegate>
++ (instancetype)shared;
+- (void)install;
+- (BOOL)isDrawerOpen;
+@end
+
+@interface LCFHGGuestEdgeStripView : UIView
+@end
+
+@implementation LCFHGGuestEdgeStripView
+- (UIView *)hitTest:(CGPoint)point withEvent:(UIEvent *)event {
+    if ([LCFHGGuestEdgeSummoner.shared isDrawerOpen]) return nil;
+    return [super hitTest:point withEvent:event];
+}
+@end
+
+@implementation LCFHGGuestEdgeSummoner {
+    NSMutableDictionary<NSValue *, NSArray<UIView *> *> *_stripsByWindow;
+    BOOL _triggered;
+    BOOL _installed;
+}
+
++ (instancetype)shared {
+    static LCFHGGuestEdgeSummoner *instance;
+    static dispatch_once_t once;
+    dispatch_once(&once, ^{ instance = [LCFHGGuestEdgeSummoner new]; });
+    return instance;
+}
+
+- (void)install {
+    if (_installed) return;
+    _installed = YES;
+    _stripsByWindow = [NSMutableDictionary dictionary];
+    NSNotificationCenter *nc = NSNotificationCenter.defaultCenter;
+    for (NSNotificationName name in @[UIApplicationDidBecomeActiveNotification,
+                                      UIWindowDidBecomeKeyNotification,
+                                      UIWindowDidBecomeVisibleNotification,
+                                      UISceneDidActivateNotification]) {
+        [nc addObserver:self selector:@selector(ensureAttached)
+                   name:name object:nil];
+    }
+    // 游戏窗口可能晚建/换根视图，低频扫描补挂；
+    // common modes 防游戏 runloop tracking 时停摆。
+    NSTimer *timer = [NSTimer timerWithTimeInterval:1.5
+                                             target:self
+                                           selector:@selector(ensureAttached)
+                                           userInfo:nil repeats:YES];
+    [NSRunLoop.mainRunLoop addTimer:timer forMode:NSRunLoopCommonModes];
+    for (NSNumber *delay in @[@0.5, @2.0]) {
+        dispatch_after(dispatch_time(DISPATCH_TIME_NOW,
+                       (int64_t)(delay.doubleValue * NSEC_PER_SEC)),
+                       dispatch_get_main_queue(), ^{
+            [self ensureAttached];
+        });
+    }
+}
+
+- (NSArray<UIWindow *> *)guestWindows {
+    NSMutableArray<UIWindow *> *out = [NSMutableArray array];
+    for (UIScene *scene in UIApplication.sharedApplication.connectedScenes) {
+        if (![scene isKindOfClass:UIWindowScene.class]) continue;
+        for (UIWindow *win in ((UIWindowScene *)scene).windows) {
+            if (win.hidden || win.windowLevel >= UIWindowLevelStatusBar) continue;
+            NSString *cls = NSStringFromClass(win.class);
+            if ([cls isEqualToString:@"LCSwitcherOverlayWindow"] ||
+                [cls containsString:@"Keyboard"] ||
+                [cls containsString:@"TextEffects"]) continue;
+            if (win.bounds.size.width < 100) continue;
+            [out addObject:win];
+        }
+    }
+    return out;
+}
+
+- (void)ensureAttached {
+    if (UIApplication.sharedApplication.applicationState != UIApplicationStateActive) return;
+    [self demoteOverlayWindow];
+    NSArray<UIWindow *> *windows = [self guestWindows];
+    NSMutableSet<NSValue *> *live = [NSMutableSet set];
+    for (UIWindow *win in windows) {
+        [live addObject:[NSValue valueWithPointer:(__bridge void *)win]];
+    }
+    for (NSValue *key in _stripsByWindow.allKeys) {
+        if (![live containsObject:key]) {
+            for (UIView *strip in _stripsByWindow[key]) {
+                [strip removeFromSuperview];
+            }
+            [_stripsByWindow removeObjectForKey:key];
+        }
+    }
+    for (UIWindow *win in windows) {
+        NSValue *key = [NSValue valueWithPointer:(__bridge void *)win];
+        NSArray<UIView *> *strips = _stripsByWindow[key];
+        if (!strips) {
+            NSMutableArray<UIView *> *made = [NSMutableArray array];
+            for (NSNumber *rightNum in @[@NO, @YES]) {
+                LCFHGGuestEdgeStripView *strip = [LCFHGGuestEdgeStripView new];
+                strip.backgroundColor = UIColor.clearColor;
+                strip.opaque = NO;
+                strip.tag = rightNum.boolValue ? 2 : 1;
+                UIPanGestureRecognizer *pan = [[UIPanGestureRecognizer alloc]
+                    initWithTarget:self action:@selector(handleEdgePan:)];
+                pan.maximumNumberOfTouches = 1;
+                pan.delegate = self;
+                pan.cancelsTouchesInView = NO;
+                [strip addGestureRecognizer:pan];
+                [made addObject:strip];
+            }
+            strips = made;
+            _stripsByWindow[key] = strips;
+        }
+        CGFloat w = win.bounds.size.width;
+        CGFloat h = win.bounds.size.height;
+        for (UIView *strip in strips) {
+            BOOL isRight = strip.tag == 2;
+            if (strip.superview != win) {
+                [strip removeFromSuperview];
+                [win addSubview:strip];
+            }
+            strip.frame = CGRectMake(isRight ? w - 24 : 0, 0, 24, h);
+            strip.autoresizingMask = UIViewAutoresizingFlexibleHeight |
+                (isRight ? UIViewAutoresizingFlexibleLeftMargin
+                         : UIViewAutoresizingFlexibleRightMargin);
+            [win bringSubviewToFront:strip];
+        }
+    }
+}
+
+- (NSObject *)switcherManager {
+    Class cls = NSClassFromString(@"LCSwitcher");
+    SEL sel = NSSelectorFromString(@"sharedManager");
+    if (!cls || ![cls respondsToSelector:sel]) return nil;
+    return ((id (*)(id, SEL))objc_msgSend)(cls, sel);
+}
+
+- (NSObject *)overlayController {
+    NSObject *manager = [self switcherManager];
+    if (!manager || ![manager respondsToSelector:
+            NSSelectorFromString(@"overlayController")]) return nil;
+    return [manager valueForKey:@"overlayController"];
+}
+
+- (BOOL)isDrawerOpen {
+    NSObject *overlay = [self overlayController];
+    if (!overlay || ![overlay respondsToSelector:
+            NSSelectorFromString(@"isDrawerOpen")]) return NO;
+    return [[overlay valueForKey:@"isDrawerOpen"] boolValue];
+}
+
+- (void)demoteOverlayWindow {
+    NSObject *manager = [self switcherManager];
+    if (!manager || ![manager respondsToSelector:
+            NSSelectorFromString(@"overlayWindow")]) return;
+    UIWindow *win = [manager valueForKey:@"overlayWindow"];
+    if (![win isKindOfClass:UIWindow.class]) return;
+    UIWindowLevel target = UIWindowLevelNormal + 80;
+    if (win.windowLevel != target) {
+        win.windowLevel = target;
+        win.opaque = NO;
+    }
+}
+
+- (BOOL)gestureRecognizer:(UIGestureRecognizer *)gestureRecognizer
+    shouldRecognizeSimultaneouslyWithGestureRecognizer:
+        (UIGestureRecognizer *)otherGestureRecognizer {
+    return YES;
+}
+
+- (void)handleEdgePan:(UIPanGestureRecognizer *)gesture {
+    BOOL isRight = gesture.view.tag == 2;
+    NSUserDefaults *defaults = NSUserDefaults.lcSharedDefaults;
+    NSString *enabledKey = isRight ? @"LCFHGEdgeGestureRight"
+                                   : @"LCFHGEdgeGestureLeft";
+    if ([defaults objectForKey:enabledKey] &&
+        ![defaults boolForKey:enabledKey]) {
+        return;
+    }
+    if (gesture.state == UIGestureRecognizerStateBegan) {
+        _triggered = NO;
+    } else if (gesture.state == UIGestureRecognizerStateChanged && !_triggered) {
+        CGPoint t = [gesture translationInView:gesture.view];
+        CGFloat inward = isRight ? -t.x : t.x;
+        double stored = [defaults doubleForKey:@"LCFHGEdgeGestureDistance"];
+        CGFloat threshold = MIN(stored > 0 ? stored : 28, 40);
+        CGPoint v = [gesture velocityInView:gesture.view];
+        CGFloat inwardVelocity = isRight ? -v.x : v.x;
+        if ((inward > threshold ||
+             (inward > 12 && inwardVelocity > 500)) &&
+            fabs(t.x) > fabs(t.y)) {
+            _triggered = YES;
+            [self openDrawerFromRight:isRight];
+        }
+    }
+}
+
+- (void)openDrawerFromRight:(BOOL)fromRight {
+    NSObject *overlay = [self overlayController];
+    if (!overlay) {
+        NSLog(@"[缝合怪] 单开客人 LCSwitcher overlay 未就绪，边缘手势无目标");
+        return;
+    }
+    SEL reloadSel = NSSelectorFromString(@"reloadSharedConfig");
+    if ([overlay respondsToSelector:reloadSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(overlay, reloadSel);
+    }
+    [self demoteOverlayWindow];
+    // 钉出侧必须在 reload 之后、开抽屉之前（V82）
+    [overlay setValue:@(fromRight) forKey:@"isBeadPinnedRight"];
+    if ([overlay respondsToSelector:NSSelectorFromString(@"beadView")]) {
+        UIView *bead = [overlay valueForKey:@"beadView"];
+        if ([bead isKindOfClass:UIView.class]) {
+            bead.hidden = YES;
+            bead.alpha = 0;
+            @try {
+                [bead setValue:@(fromRight) forKey:@"isPinnedRight"];
+            } @catch (__unused NSException *e) {}
+        }
+    }
+    SEL layoutSel = NSSelectorFromString(@"updateLayoutForCanvasSize:");
+    if ([overlay isKindOfClass:UIViewController.class] &&
+        [overlay respondsToSelector:layoutSel]) {
+        CGSize size = ((UIViewController *)overlay).view.bounds.size;
+        if (size.width <= 0) size = UIScreen.mainScreen.bounds.size;
+        ((void (*)(id, SEL, CGSize))objc_msgSend)(overlay, layoutSel, size);
+    }
+    SEL saveSel = NSSelectorFromString(@"saveBeadPosition");
+    if ([overlay respondsToSelector:saveSel]) {
+        ((void (*)(id, SEL))objc_msgSend)(overlay, saveSel);
+    }
+    SEL sel = NSSelectorFromString(@"setDrawerOpen:animated:");
+    if (![overlay respondsToSelector:sel]) {
+        NSLog(@"[缝合怪] 单开客人 LCSwitcher 无 setDrawerOpen:animated:");
+        return;
+    }
+    ((void (*)(id, SEL, BOOL, BOOL))objc_msgSend)(overlay, sel, YES, YES);
+}
+
+@end
+
+static void LCFHGInstallGuestEdgeSummoner(void) {
+    [LCFHGGuestEdgeSummoner.shared install];
 }
 
 int LiveContainerMain(int argc, char *argv[]) {
