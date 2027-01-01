@@ -121,6 +121,10 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
     @ObservedObject private var wallpaper = LCV22Wallpaper.shared
     /// 经典模式内置 JIT attach 已失败：弹窗按钮改「无 JIT 启动」明说。
     @State private var jitAttachFailed = false
+    /// V109: 经典模式内置 JIT attach 已成功。成功即自动
+    /// 启动客人，不再停在等待页让用户点写着「不带 JIT
+    /// 启动」的按钮（看着像 JIT 没开起来）。
+    @State private var jitAttached = false
     
     @State private var isViewAppeared = false
     
@@ -1162,7 +1166,9 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
                     Button {
                         jitAlert.close(result: true)
                     } label: {
-                        Text(jitAttachFailed ? "无 JIT 启动" : "lc.appBanner.jitLaunchNow".loc)
+                        Text(jitAttachFailed ? "无 JIT 启动"
+                             : jitAttached ? "JIT 启动"
+                             : "lc.appBanner.jitLaunchNow".loc)
                     }
                 }
             }
@@ -1715,6 +1721,7 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
         await MainActor.run {
             jitLog = ""
             jitAttachFailed = false
+            jitAttached = false
         }
         let enableJITTask = Task {
             let ok = await LCUtils.askForJIT(withScript: script, appName: appName, classicMode: classicMode) { newMsg in
@@ -1725,6 +1732,16 @@ struct LCAppListView : View, LCAppBannerDelegate, LCAppModelDelegate {
             // 内置 JIT 的 askForJIT 返回真 attach 结果，失败不许丢：
             // 弹窗按钮变「无 JIT 启动」+ 日志明说。外部启动器返回
             // false 是「已跳外部、等手动确认」的既有口径，不算失败。
+            // V109: 内置 JIT attach 成功就自动启动客人，
+            // 不停在等待页（按钮文案「不带 JIT 启动」误导，
+            // 单任务看着像 JIT 开不起来）。外部启动器照旧
+            // 等用户手动确认。
+            if ok, JITEnablerType.resolved == .BuiltInScript {
+                await MainActor.run {
+                    self.jitAttached = true
+                    self.jitAlert.close(result: true)
+                }
+            }
             if !ok, JITEnablerType.resolved == .BuiltInScript {
                 LCV22LogWrite("经典模式内置 JIT attach 失败，弹窗改为无 JIT 启动（\(appName)）",
                               category: .jit, level: .warning)

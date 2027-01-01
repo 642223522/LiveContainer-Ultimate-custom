@@ -395,7 +395,7 @@ extension LCUtils {
             }
             onServerMessage?("内置 JIT：RSD 隧道连接/挂载 DDI/attach 中…")
             let ok = await LCRSDJITManager.shared.attach(pid: Int(getpid()))
-            onServerMessage?(ok ? "JIT 已 attach，点右上角启动。"
+            onServerMessage?(ok ? "JIT 已 attach，正在启动…"
                                 : "JIT attach 失败，看 ⚡️ 页远程 JIT 状态。")
             return ok
         } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC {
