@@ -20,6 +20,11 @@ import Network
             GnoixDeveloperServicesRegistry.shared.provider =
                 LCDeveloperServicesBridge.shared
         }
+        // V107: 双槽配对同步到插件读的 SecureStore
+        // 备份轨（定位插件找宿主配对凭证用）。
+        Task { @MainActor in
+            LCDeveloperServicesBridge.syncPairingBackupForPlugins()
+        }
         // V74: V28 一次性残留清理已删——它的完成标记在
         // UserDefaults，换签名/沙盒后标记丢失会重跑并删掉
         // 现行 host.session，睡一觉覆盖安装登录就掉。

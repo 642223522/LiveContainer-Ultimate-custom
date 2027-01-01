@@ -29,4 +29,25 @@ final class LCDeveloperServicesBridge: GnoixDeveloperServicesProviding {
     func ensureDeveloperDiskImageMounted() async throws {
         try await GnoixDeveloperDiskImageManager.shared.ensureMounted()
     }
+
+    /// V107：定位插件从 SecureStore 的
+    /// gnoix_pairing_backup_v1 读宿主配对凭证（Gnoix
+    /// 宿主的备份轨），咱们的配对在双槽里、从没写过
+    /// 那个 key，插件报「未找到宿主配对凭证」。
+    /// 启动时把双槽合并的配对同步一份过去；凭证没变
+    /// 就跳过，不每次启动都写钥匙串。
+    @MainActor
+    static func syncPairingBackupForPlugins() {
+        guard let pairing = LCGnoixJITBridge.currentPairingFile() else {
+            return
+        }
+        if let existing = LCPairingKeychainStore.restore(),
+           existing.udid == pairing.udid,
+           existing.ed25519PrivateKeyData == pairing.ed25519PrivateKeyData,
+           existing.hostPrivateKeyData == pairing.hostPrivateKeyData,
+           existing.rawData == pairing.rawData {
+            return
+        }
+        _ = LCPairingKeychainStore.save(pairing)
+    }
 }
