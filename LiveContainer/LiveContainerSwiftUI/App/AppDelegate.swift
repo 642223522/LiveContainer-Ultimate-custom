@@ -14,6 +14,12 @@ import Network
         MainActor.assumeIsolated { LCAutoRefreshScheduler.shared.register() }
         // V79: 内置 LCSwitcher 只留左右边缘手势唤出（无液态边框/悬浮珠）
         LCSwitcherEdgeSummoner.shared.install()
+        // V105: 开发者服务桥接（定位插件经 PluginKit
+        // 注册表请求宿主挂载 DDI），接已有 DDI 管理器。
+        MainActor.assumeIsolated {
+            GnoixDeveloperServicesRegistry.shared.provider =
+                LCDeveloperServicesBridge.shared
+        }
         // V74: V28 一次性残留清理已删——它的完成标记在
         // UserDefaults，换签名/沙盒后标记丢失会重跑并删掉
         // 现行 host.session，睡一觉覆盖安装登录就掉。

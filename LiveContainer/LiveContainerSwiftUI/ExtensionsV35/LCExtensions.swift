@@ -910,7 +910,7 @@ struct LCExtensionsView: View {
                         Label("本地导入扩展", systemImage: "square.and.arrow.down")
                     }
                 } footer: {
-                    Text("支持 .gnoixplugin、.fhgplugin、.framework 和内含扩展的 zip。扩展在宿主进程内运行，扩展自身崩溃会带崩宿主；外部动态库加载受签名限制，共享证书签的宿主可能加载失败。已启用已加载的扩展会出现在容器页搜索栏下方直达行，导入/启停/删除后彻底退出重启生效。")
+                    Text("支持 .gnoixplugin、.fhgplugin、.framework 和内含扩展的 zip。扩展在宿主进程内运行，扩展自身崩溃会带崩宿主；外部动态库加载受签名限制，共享证书签的宿主可能加载失败。已启用已加载的扩展会出现在容器页直达行，导入/启停/删除后彻底退出重启生效。")
                 }
 
                 // V39: 模块备份（ModuleBackupRegistry，照 Gnoix
