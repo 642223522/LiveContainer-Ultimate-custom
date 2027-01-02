@@ -422,9 +422,14 @@
         CGFloat trailingReserve = 0;
         if (self.view.window) {
             UIEdgeInsets safe = self.view.window.safeAreaInsets;
-            BOOL touchesRight = CGRectGetMaxX(self.view.frame) >= self.view.window.bounds.size.width - 2;
-            BOOL inStatusZone = self.view.frame.origin.y < safe.top + headerH;
-            if (touchesRight && inStatusZone) trailingReserve = safe.right;
+            // 时间/信号块在右上角约 130pt 高；标题栏进入这块
+            // 高度内时，功能钮按超出安全区右边的量左移，
+            // 跟客人内容避安全区一个道理，拖出屏幕也不丢钮。
+            BOOL inStatusZone = self.view.frame.origin.y < MAX(safe.top + headerH, 130);
+            CGFloat safeRightEdge = self.view.window.bounds.size.width - safe.right;
+            if (inStatusZone) {
+                trailingReserve = MAX(0, CGRectGetMaxX(self.view.frame) - safeRightEdge);
+            }
         }
         CGFloat rightX = width - 8 - trailingReserve;
         for (UIButton *btn in buttons) {
