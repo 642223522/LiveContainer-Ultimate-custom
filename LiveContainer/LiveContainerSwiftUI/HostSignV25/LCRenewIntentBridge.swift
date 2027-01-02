@@ -35,6 +35,23 @@ public final class LCRenewIntentBridge: NSObject {
         }
     }
 
+    /// V110: 经典模式客人进程自 attach。LCBootstrap 在
+    /// guest main 前 dlopen 本框架后按类名调用；attach
+    /// 本进程置 CS_DEBUGGED，客人随后同 pid 跑 main。
+    @objc public static func attachSelfJIT(
+        completion: @escaping (Bool, NSString) -> Void
+    ) {
+        Task { @MainActor in
+            let ok = await LCRSDJITManager.shared.attach(
+                pid: Int(getpid()))
+            completion(
+                ok,
+                (ok ? "客人进程 JIT 已 attach"
+                    : "客人进程 JIT attach 失败：\(LCRSDJITManager.shared.state.label)")
+                    as NSString)
+        }
+    }
+
     @objc public static func cellularRefresh(
         completion: @escaping (NSString) -> Void
     ) {

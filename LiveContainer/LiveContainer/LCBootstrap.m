@@ -426,8 +426,54 @@ static void LCRestoreSandboxLibraryDir(NSString *libraryPath,
     [fm moveItemAtPath:backup toPath:dir error:nil];
 }
 
+// V110: 经典模式内置 JIT。宿主 attach 的 CS_DEBUGGED
+// 带不过进程重启（宿主被杀、新进程跑客人 main），客人
+// 进程必须在 guest main 前自 attach。宿主启动前种
+// LCFHGClassicJITPending 时间戳，这里认领：dlopen 宿主
+// 框架调 LCRenewIntentBridge attachSelfJIT，泵 runloop
+// 等完成（MainActor 任务要主 runloop），超时放行客人
+// 无 JIT 启动并留结果给宿主看。
+static void LCFHGAttachClassicJITIfPending(void) {
+    if (isLiveProcess || isSideStore) return;
+    NSTimeInterval pending = [lcUserDefaults doubleForKey:@"LCFHGClassicJITPending"];
+    if (pending <= 0) return;
+    [lcUserDefaults removeObjectForKey:@"LCFHGClassicJITPending"];
+    if (NSDate.date.timeIntervalSince1970 - pending > 180) return;
+    if (checkJITEnabled()) return;
+    void *handle = dlopen("@executable_path/Frameworks/LiveContainerSwiftUI.framework/LiveContainerSwiftUI", RTLD_LAZY);
+    if (!handle) {
+        [lcUserDefaults setObject:@"客人进程 JIT attach 失败：宿主框架加载不了" forKey:@"LCFHGClassicJITResult"];
+        return;
+    }
+    Class bridge = NSClassFromString(@"LCRenewIntentBridge");
+    if (!bridge) {
+        [lcUserDefaults setObject:@"客人进程 JIT attach 失败：桥接类不存在" forKey:@"LCFHGClassicJITResult"];
+        return;
+    }
+    __block BOOL done = NO;
+    __block BOOL ok = NO;
+    __block NSString *message = nil;
+    void (^completion)(BOOL, NSString *) = ^(BOOL success, NSString *msg) {
+        ok = success;
+        message = msg;
+        done = YES;
+    };
+    [bridge performSelector:@selector(attachSelfJITWithCompletion:) withObject:completion];
+    NSDate *deadline = [NSDate dateWithTimeIntervalSinceNow:25];
+    while (!done && deadline.timeIntervalSinceNow > 0) {
+        CFRunLoopRunInMode(kCFRunLoopDefaultMode, 0.1, false);
+    }
+    NSString *result = done
+        ? (message ?: (ok ? @"客人进程 JIT 已 attach" : @"客人进程 JIT attach 失败"))
+        : @"客人进程 JIT attach 超时（25 秒），无 JIT 启动";
+    NSLog(@"[缝合怪] %@", result);
+    [lcUserDefaults setObject:result forKey:@"LCFHGClassicJITResult"];
+    [lcUserDefaults synchronize];
+}
+
 static NSString* invokeAppMain(NSString *selectedApp, NSString *selectedContainer, int argc, char *argv[]) {
     NSString *appError = nil;
+    LCFHGAttachClassicJITIfPending();
     if([[lcUserDefaults objectForKey:@"LCWaitForDebugger"] boolValue]) {
         sleep(100);
     }

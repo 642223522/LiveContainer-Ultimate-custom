@@ -393,10 +393,22 @@ extension LCUtils {
                 LCV22LogWrite("JIT 启动失败：内置 JIT 无配对，未导入配对文件", category: .pairing, level: .warning)
                 return false
             }
-            onServerMessage?("内置 JIT：RSD 隧道连接/挂载 DDI/attach 中…")
-            let ok = await LCRSDJITManager.shared.attach(pid: Int(getpid()))
-            onServerMessage?(ok ? "JIT 已 attach，正在启动…"
-                                : "JIT attach 失败，看 ⚡️ 页远程 JIT 状态。")
+            // V110: 经典模式启动客人会杀宿主进程、新进程跑
+            // 客人 main，宿主进程 attach 的 CS_DEBUGGED 带不
+            // 过去（V109 真机：attach 成功进客人仍 JIT 不可
+            // 用）。宿主只挂 DDI + 种待办标记，客人进程在
+            // guest main 前自 attach（LCBootstrap 认领）。
+            onServerMessage?("内置 JIT：RSD 隧道连接/挂载 DDI 中…")
+            let ok = await LCRSDJITManager.shared.mountDDI()
+            if ok {
+                UserDefaults.standard.set(
+                    Date().timeIntervalSince1970,
+                    forKey: "LCFHGClassicJITPending")
+                UserDefaults.standard.synchronize()
+                onServerMessage?("DDI 已挂载，启动后在客人进程 attach JIT…")
+            } else {
+                onServerMessage?("DDI 挂载失败，看 ⚡️ 页远程 JIT 状态。")
+            }
             return ok
         } else if jitEnabler == .StikJIT || jitEnabler == .StikJITLC {
             // V24: script arrives already resolved by LCAppModel
