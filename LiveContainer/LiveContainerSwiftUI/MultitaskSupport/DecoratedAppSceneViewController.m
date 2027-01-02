@@ -417,7 +417,16 @@
     } else {
         self.titleIconView.frame = CGRectMake(10, 9, 20, 20);
         self.statusDotView.frame = CGRectMake(35, 15.5, 7, 7);
-        CGFloat rightX = width - 8;
+        // V111: 窗口贴右上角（最大化横屏/拖到顶）时，
+        // 功能钮左移避开系统状态栏区（Duo 状态栏在右侧）。
+        CGFloat trailingReserve = 0;
+        if (self.view.window) {
+            UIEdgeInsets safe = self.view.window.safeAreaInsets;
+            BOOL touchesRight = CGRectGetMaxX(self.view.frame) >= self.view.window.bounds.size.width - 2;
+            BOOL inStatusZone = self.view.frame.origin.y < safe.top + headerH;
+            if (touchesRight && inStatusZone) trailingReserve = safe.right;
+        }
+        CGFloat rightX = width - 8 - trailingReserve;
         for (UIButton *btn in buttons) {
             rightX -= btnSize;
             btn.frame = CGRectMake(rightX, (headerH - btnSize) * 0.5, btnSize, btnSize);
@@ -949,6 +958,18 @@
     [sender setTranslation:CGPointZero inView:self.view];
 
     self.view.center = CGPointMake(self.view.center.x + point.x, self.view.center.y + point.y);
+    // V111: 标题栏在顶部时窗口不许拖进系统状态栏区，
+    // 不然右上角功能钮被时间/电量挡住点不到。
+    BOOL bottomBar = [NSUserDefaults.lcSharedDefaults boolForKey:@"LCMultitaskBottomWindowBar"];
+    if (!bottomBar && self.view.window) {
+        CGFloat minY = self.view.window.safeAreaInsets.top;
+        if (self.view.frame.origin.y < minY) {
+            CGRect frame = self.view.frame;
+            frame.origin.y = minY;
+            self.view.frame = frame;
+        }
+    }
+    [self layoutTitleBar];
     [self updateOriginalFrame];
 }
 

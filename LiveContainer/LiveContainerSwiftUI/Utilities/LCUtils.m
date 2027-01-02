@@ -414,7 +414,7 @@
 }
 
 + (NSString *)getVersionInfo {
-    return [NSString stringWithFormat:@"缝合怪 V110 (LC %@)",
+    return [NSString stringWithFormat:@"缝合怪 V111 (LC %@)",
             NSBundle.mainBundle.infoDictionary[@"CFBundleShortVersionString"]];
 }
 
